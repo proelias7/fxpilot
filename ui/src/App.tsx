@@ -169,11 +169,17 @@ export default function App() {
 
   useEffect(() => {
     if (!docked) return;
-    const observer = new ResizeObserver(() => void place());
+    // Arrastar a janela gera dezenas de eventos por segundo: junta tudo em no máximo um encaixe por quadro.
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), void place()));
+    };
+    const observer = new ResizeObserver(schedule);
     observer.observe(stageRef.current!);
     const win = getCurrentWindow();
-    const off = [win.onMoved(() => void place()), win.onResized(() => void place())];
+    const off = [win.onMoved(schedule), win.onResized(schedule)];
     return () => {
+      cancelAnimationFrame(frame);
       observer.disconnect();
       off.forEach((p) => p.then((f) => f()));
     };
