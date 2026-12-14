@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>fxpilot — o copiloto de IA do seu servidor FiveM</title>
-<meta name="description" content="Ambiente local de desenvolvimento FiveM para agentes de IA: sobe banco, FXServer e client, junta os logs e dá ao agente um MCP para controlar o game e as NUIs sem tomar teclado, mouse nem foco." />
-<meta property="og:title" content="fxpilot — o copiloto de IA do seu servidor FiveM" />
-<meta property="og:description" content="Um MCP para o agente controlar o game e as NUIs sem tomar o seu teclado, mouse nem foco." />
+<title>fxpilot — the AI copilot for your FiveM server</title>
+<meta name="description" content="Local FiveM development environment for AI agents: starts the database, FXServer and client, gathers the logs and gives the agent an MCP to drive the game and NUIs without taking your keyboard, mouse or focus." />
+<meta property="og:title" content="fxpilot — the AI copilot for your FiveM server" />
+<meta property="og:description" content="An MCP for your agent to drive the game and NUIs without taking your keyboard, mouse or focus." />
 <meta name="theme-color" content="#0d0f14" />
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -21,9 +21,9 @@
     --text: #eef1ef;
     --muted: #98a2a6;
     --faint: #667075;
-    --mint: #7ee0b4;
-    --mint-deep: #34c69a;
-    --amber: #f2b45a;
+    --accent: #f78135;
+    --accent-deep: #d9661c;
+    --amber: #6cc4f5;
     --pink: #ff8fd6;
     --red: #ff7b8a;
     --font: "Nunito", ui-sans-serif, system-ui, sans-serif;
@@ -33,7 +33,7 @@
   html { scroll-behavior: smooth; }
   body { margin: 0; background: var(--ink); color: var(--text); font-family: var(--font); font-size: 17px; line-height: 1.5; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
   a { color: inherit; }
-  :focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; border-radius: 8px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
   .wrap { width: 100%; max-width: 1120px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
 
   /* nav */
@@ -46,10 +46,6 @@
   @media (max-width: 640px) { .nav .wrap { gap: 16px; } }
   .nav a { text-decoration: none; }
   .nav a:hover { color: var(--text); }
-  .lang { display: inline-flex; padding: 3px; border: 1px solid var(--line); border-radius: 999px; }
-  .lang button { all: unset; cursor: pointer; padding: 3px 11px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--muted); }
-  .lang button[aria-pressed="true"] { background: var(--text); color: var(--ink); }
-  .lang button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
   @media (max-width: 640px) { .nav .opt { display: none; } }
 
   /* hero */
@@ -60,8 +56,8 @@
   .btn { display: inline-flex; align-items: center; gap: 10px; height: 52px; padding: 0 22px; border-radius: 999px; font-weight: 600; font-size: 16px; text-decoration: none;
     border: 1px solid var(--line-2); transition: background .15s ease, border-color .15s ease; }
   .btn:hover { border-color: rgba(255, 255, 255, 0.3); background: rgba(255, 255, 255, 0.04); }
-  .btn.primary { background: var(--mint); color: #08251a; border-color: var(--mint); }
-  .btn.primary:hover { background: #95e9c3; }
+  .btn.primary { background: var(--accent); color: #2a1206; border-color: var(--accent); }
+  .btn.primary:hover { background: #f99a5c; }
   .btn svg { width: 18px; height: 18px; flex: none; }
   .btn .count { font-family: var(--mono); font-size: 13px; color: var(--muted); }
   button.btn { font-family: var(--font); cursor: pointer; }
@@ -76,48 +72,48 @@
   .tgroups { display: flex; flex-wrap: wrap; gap: 8px; }
   .tgroups button { all: unset; cursor: pointer; padding: 9px 16px; border-radius: 999px; border: 1px solid var(--line-2); font-weight: 600; font-size: 15px; color: var(--muted); transition: .25s ease; }
   .tgroups button:hover { color: var(--text); }
-  .tgroups button[aria-pressed="true"] { color: #08251a; background: var(--mint); border-color: var(--mint); }
-  .tgroups button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+  .tgroups button[aria-pressed="true"] { color: #2a1206; background: var(--accent); border-color: var(--accent); }
+  .tgroups button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .tdesc { margin: 22px 0 0; min-height: 3em; color: var(--muted); font-size: 15.5px; }
   .tchips { display: flex; flex-wrap: wrap; gap: 8px; min-height: 84px; margin-top: 12px; align-content: flex-start; }
-  .tchips code { font-family: var(--mono); font-size: 13.5px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(126,224,180,.4); color: #cfd6d3; background: rgba(126,224,180,.06);
+  .tchips code { font-family: var(--mono); font-size: 13.5px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(247,129,53,.4); color: #cfd6d3; background: rgba(247,129,53,.06);
     animation: pop .45s cubic-bezier(.2,.8,.2,1.2) both; animation-delay: calc(var(--i) * 70ms); }
   @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.9); } }
   .hub { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font); }
-  .hub-orbit { fill: none; stroke: rgba(126,224,180,.12); stroke-dasharray: 2 8; }
-  .hub-core { fill: #0f191a; stroke: rgba(126,224,180,.45); }
+  .hub-orbit { fill: none; stroke: rgba(247,129,53,.12); stroke-dasharray: 2 8; }
+  .hub-core { fill: #1a130e; stroke: rgba(247,129,53,.45); }
   .hub-name { fill: var(--text); font: 800 22px var(--font); letter-spacing: -.03em; text-anchor: middle; }
   .hub-sub { fill: var(--faint); font: 12px var(--mono); text-anchor: middle; }
   .spoke { fill: none; stroke: rgba(255,255,255,.08); stroke-width: 1.4; transition: stroke .3s; }
-  .spoke.on { stroke: var(--mint); filter: drop-shadow(0 0 5px rgba(126,224,180,.6)); }
-  .spoke-pkt { fill: var(--mint); visibility: hidden; }
+  .spoke.on { stroke: var(--accent); filter: drop-shadow(0 0 5px rgba(247,129,53,.6)); }
+  .spoke-pkt { fill: var(--accent); visibility: hidden; }
   .spoke-pkt.on { visibility: visible; }
   .hnode { cursor: pointer; }
   .hnode circle { fill: #131821; stroke: rgba(255,255,255,.14); transition: fill .3s, stroke .3s; }
   .hnode text { fill: var(--muted); font-size: 15px; font-weight: 600; text-anchor: middle; transition: fill .3s; }
   .hnode .hn-count { font: 600 15px var(--mono); fill: var(--faint); }
-  .hnode.on circle { fill: rgba(126,224,180,.14); stroke: var(--mint); }
-  .hnode.on text { fill: var(--text); } .hnode.on .hn-count { fill: var(--mint); }
+  .hnode.on circle { fill: rgba(247,129,53,.14); stroke: var(--accent); }
+  .hnode.on text { fill: var(--text); } .hnode.on .hn-count { fill: var(--accent); }
   .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; margin: 80px 0 0; }
   .stats div { display: grid; gap: 6px; }
   .stats dt { order: 2; color: var(--muted); font-size: 15.5px; }
-  .stats dd { margin: 0; font-size: clamp(48px, 6vw, 76px); font-weight: 800; letter-spacing: -0.05em; line-height: 1; color: var(--mint); font-variant-numeric: tabular-nums; }
+  .stats dd { margin: 0; font-size: clamp(48px, 6vw, 76px); font-weight: 800; letter-spacing: -0.05em; line-height: 1; color: var(--accent); font-variant-numeric: tabular-nums; }
   .stats dd small { font-size: .5em; letter-spacing: -.02em; margin-left: 4px; }
 
   /* flow: a test run rides the track through four tool gates */
   .pipe { display: block; width: 100%; height: auto; overflow: visible; margin-bottom: 28px; }
   .pipe-track { stroke: rgba(255,255,255,.08); stroke-width: 3; stroke-linecap: round; }
-  .pipe-fill { stroke: var(--mint); stroke-width: 3; stroke-linecap: round; filter: drop-shadow(0 0 5px rgba(126,224,180,.6)); }
-  .pc-bg { fill: #131c20; stroke: rgba(255,255,255,.2); }
-  .pc-t { fill: var(--mint); font: 600 11px var(--mono); text-anchor: middle; }
-  .pc-ok { opacity: 0; transition: opacity .3s; } .pc-ok circle { fill: var(--mint); } .pc-ok path { fill: none; stroke: #08251a; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
-  .pipe.done .pc-ok { opacity: 1; } .pipe.done .pc-bg { stroke: var(--mint); }
-  .gate rect { fill: rgba(126,224,180,.02); stroke: rgba(255,255,255,.14); stroke-width: 1.5; transition: stroke .3s, fill .3s; }
+  .pipe-fill { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; filter: drop-shadow(0 0 5px rgba(247,129,53,.6)); }
+  .pc-bg { fill: #1c1612; stroke: rgba(255,255,255,.2); }
+  .pc-t { fill: var(--accent); font: 600 11px var(--mono); text-anchor: middle; }
+  .pc-ok { opacity: 0; transition: opacity .3s; } .pc-ok circle { fill: var(--accent); } .pc-ok path { fill: none; stroke: #2a1206; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .pipe.done .pc-ok { opacity: 1; } .pipe.done .pc-bg { stroke: var(--accent); }
+  .gate rect { fill: rgba(247,129,53,.02); stroke: rgba(255,255,255,.14); stroke-width: 1.5; transition: stroke .3s, fill .3s; }
   .gate text { fill: var(--faint); font: 15px var(--mono); text-anchor: middle; transition: fill .3s; }
-  .gate.on rect { stroke: var(--mint); fill: rgba(126,224,180,.08); } .gate.on text { fill: var(--mint); }
+  .gate.on rect { stroke: var(--accent); fill: rgba(247,129,53,.08); } .gate.on text { fill: var(--accent); }
   .packs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 28px; }
   .pack { border-top: 2px solid var(--line-2); padding-top: 18px; opacity: .45; transition: opacity .4s, border-color .4s; }
-  .pack.on { opacity: 1; border-top-color: var(--mint); }
+  .pack.on { opacity: 1; border-top-color: var(--accent); }
   .pack h3 { margin: 0 0 10px; font-size: clamp(20px, 2vw, 26px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; }
   .pack p { margin: 0; color: var(--muted); font-size: 15.5px; }
 
@@ -126,7 +122,7 @@
   .m-win { fill: #0f1418; stroke: var(--line-2); }
   .m-box { fill: #131821; stroke: rgba(255,255,255,.1); transition: stroke .3s, fill .3s; }
   .m-t { fill: var(--text); font-size: 12px; } .m-b { font-weight: 700; }
-  .m-dim { fill: var(--muted); } .m-faint { fill: var(--faint); } .m-mint { fill: var(--mint); } .m-red { fill: var(--red); } .m-amber { fill: var(--amber); }
+  .m-dim { fill: var(--muted); } .m-faint { fill: var(--faint); } .m-mint { fill: var(--accent); } .m-red { fill: var(--red); } .m-amber { fill: var(--amber); }
   .m-mono { font-family: var(--mono); font-size: 10.5px; }
   .m-k { font: 600 9.5px var(--mono); letter-spacing: 1.3px; }
   .m-end { text-anchor: end; } .m-mid { text-anchor: middle; }
@@ -134,16 +130,16 @@
   .m-dot { fill: #2a3338; transition: fill .3s; }
   .m-game { fill: #11191c; stroke: rgba(255,255,255,.1); transition: stroke .3s; }
   .m-sky { fill: url(#sky); }
-  .hl .m-box, .hl.m-game { stroke: var(--mint); fill: rgba(126,224,180,.06); }
-  .mock.s0 .m-dot, .mock.s1 .m-dot, .mock.s2 .m-dot, .mock.s3 .m-dot, .mock.s4 .m-dot { fill: var(--mint); }
+  .hl .m-box, .hl.m-game { stroke: var(--accent); fill: rgba(247,129,53,.06); }
+  .mock.s0 .m-dot, .mock.s1 .m-dot, .mock.s2 .m-dot, .mock.s3 .m-dot, .mock.s4 .m-dot { fill: var(--accent); }
   .scene { opacity: 0; visibility: hidden; transition: opacity .35s ease, visibility .35s; }
   .scene.on { opacity: 1; visibility: visible; }
   .scene.on .a { animation: m-rise .5s cubic-bezier(.2,.7,.2,1) both; animation-delay: var(--dl, 0s); }
   .scene.on .a-pulse { animation: m-pulse 1.6s ease-in-out infinite; }
   @keyframes m-rise { from { opacity: 0; transform: translateY(10px); } }
   @keyframes m-pulse { 50% { opacity: .35; } }
-  .m-pill { fill: #101c1a; stroke: rgba(126,224,180,.55); }
-  .m-pill-amber { fill: #1a1610; stroke: rgba(242,180,90,.6); }
+  .m-pill { fill: #1c140f; stroke: rgba(247,129,53,.55); }
+  .m-pill-amber { fill: #0f171c; stroke: rgba(108,196,245,.6); }
 
   @media (max-width: 760px) {
     .tools-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
@@ -155,11 +151,11 @@
 
   /* install */
   .cmd { display: flex; align-items: center; gap: 12px; max-width: 600px; margin: 0; padding: 8px 8px 8px 22px; border-radius: 999px;
-    border: 1px solid rgba(126, 224, 180, 0.45); background: rgba(126, 224, 180, 0.06); font-family: var(--mono); font-size: 15px; text-align: left; }
+    border: 1px solid rgba(247,129,53, 0.45); background: rgba(247,129,53, 0.06); font-family: var(--mono); font-size: 15px; text-align: left; }
   .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
   .cmd code::-webkit-scrollbar { display: none; }
-  .copy { all: unset; cursor: pointer; flex: none; padding: 10px 18px; border-radius: 999px; background: var(--mint); color: #08251a; font-family: var(--font); font-weight: 700; font-size: 14.5px; }
-  .copy:hover { background: #95e9c3; }
+  .copy { all: unset; cursor: pointer; flex: none; padding: 10px 18px; border-radius: 999px; background: var(--accent); color: #2a1206; font-family: var(--font); font-weight: 700; font-size: 14.5px; }
+  .copy:hover { background: #f99a5c; }
   .copy:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   .installbox { width: min(680px, calc(100vw - 32px)); max-height: calc(100svh - 32px); padding: 44px 24px 24px; border: 1px solid var(--line-2); border-radius: 24px;
     background: var(--ink-2); color: var(--text); text-align: center; }
@@ -167,19 +163,19 @@
   .installbox::backdrop { background: rgba(5, 7, 10, .72); backdrop-filter: blur(4px); }
   .installbox .close { all: unset; cursor: pointer; position: absolute; top: 10px; right: 14px; width: 32px; height: 32px; border-radius: 999px; text-align: center; font-size: 22px; line-height: 32px; color: var(--muted); }
   .installbox .close:hover { color: var(--text); background: rgba(255,255,255,.06); }
-  .installbox .close:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+  .installbox .close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .itabs { display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 18px; border-radius: 999px; border: 1px solid var(--line); }
   .itabs button { all: unset; cursor: pointer; padding: 8px 16px; border-radius: 999px; font-family: var(--font); font-weight: 600; font-size: 14.5px; color: var(--muted); }
-  .itabs button[aria-pressed="true"] { background: var(--mint); color: #08251a; }
-  .itabs button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
-  .pbox { position: relative; border-radius: 18px; border: 1px solid rgba(126, 224, 180, 0.45); background: rgba(126, 224, 180, 0.06); text-align: left; }
+  .itabs button[aria-pressed="true"] { background: var(--accent); color: #2a1206; }
+  .itabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .pbox { position: relative; border-radius: 18px; border: 1px solid rgba(247,129,53, 0.45); background: rgba(247,129,53, 0.06); text-align: left; }
   .pbox pre { margin: 0; padding: 18px 20px 62px; font-family: var(--mono); font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
   .pbox .copy { position: absolute; right: 10px; bottom: 10px; }
   @keyframes reveal { from { opacity: 0; transform: translateY(-6px); } }
   .req { margin: 14px 0 0; color: var(--faint); font-size: 14.5px; }
   .req a { color: var(--muted); }
-  .req a:hover { color: var(--mint); }
-  .warn { display: flex; gap: 14px; align-items: flex-start; max-width: 760px; margin-top: 56px; padding: 18px 22px; border-radius: 18px; border: 1px solid rgba(242,180,90,.4); background: rgba(242,180,90,.06); color: var(--muted); font-size: 15.5px; }
+  .req a:hover { color: var(--accent); }
+  .warn { display: flex; gap: 14px; align-items: flex-start; max-width: 760px; margin-top: 56px; padding: 18px 22px; border-radius: 18px; border: 1px solid rgba(108,196,245,.4); background: rgba(108,196,245,.06); color: var(--muted); font-size: 15.5px; }
   .warn b { color: var(--amber); }
 
   footer { padding-top: 30px; padding-bottom: 40px; color: var(--faint); font-size: 14.5px; }
@@ -189,7 +185,7 @@
 
   /* scroll: page progress, hero entrance, section reveals */
   .progress { position: fixed; z-index: 10; left: 0; top: 0; width: 100%; height: 2px; pointer-events: none; transform-origin: left;
-    transform: scaleX(var(--page, 0)); background: linear-gradient(90deg, var(--mint), var(--amber), var(--pink)); }
+    transform: scaleX(var(--page, 0)); background: linear-gradient(90deg, var(--accent), var(--amber), var(--pink)); }
   @keyframes rise { from { opacity: 0; transform: translateY(18px); } }
   @keyframes fadein { from { opacity: 0; } }
   @keyframes bob { 50% { transform: translateY(5px); } }
@@ -202,7 +198,7 @@
   /* hero story: the agent drives the daemon, the daemon raises the stack and plays the game */
   .story-pin { position: sticky; top: 0; height: 100vh; height: 100svh; display: flex; align-items: center; overflow: hidden; }
   .story-pin::before { content: ""; position: absolute; z-index: -1; left: 50%; top: 50%; width: 1100px; height: 760px; transform: translate(-50%, -50%);
-    background: radial-gradient(closest-side, rgba(126, 224, 180, 0.09), transparent 72%); }
+    background: radial-gradient(closest-side, rgba(247,129,53, 0.09), transparent 72%); }
   .story-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 40px; align-items: center; }
   .story-copy { order: -1; }
   .steps { list-style: none; margin: 40px 0 0; padding: 0; display: grid; }
@@ -215,7 +211,7 @@
   .step p { margin: 0; color: var(--muted); max-width: 26em; }
   .step-bars { display: flex; gap: 8px; margin-top: 26px; }
   .step-bars i { position: relative; flex: 1; max-width: 64px; height: 3px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,.08); }
-  .step-bars i::after { content: ""; position: absolute; inset: 0; background: var(--mint); transform-origin: left; transform: scaleX(var(--t, 0)); }
+  .step-bars i::after { content: ""; position: absolute; inset: 0; background: var(--accent); transform-origin: left; transform: scaleX(var(--t, 0)); }
   .step-bars i:nth-child(2)::after { background: var(--amber); }
   .step-bars i:nth-child(4)::after { background: var(--pink); }
   .stage { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font); }
@@ -223,12 +219,12 @@
   .stage .bn-agent circle { fill: #131821; stroke: rgba(255,255,255,.14); }
   .stage .pkt { filter: drop-shadow(0 0 6px rgba(255,255,255,.55)); }
   .stage .trail { fill: none; stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--t, 0)); stroke-width: 2.4; }
-  .trail.mint { stroke: var(--mint); filter: drop-shadow(0 0 5px rgba(126,224,180,.7)); }
-  .trail.amber { stroke: var(--amber); filter: drop-shadow(0 0 5px rgba(242,180,90,.7)); }
+  .trail.mint { stroke: var(--accent); filter: drop-shadow(0 0 5px rgba(247,129,53,.7)); }
+  .trail.amber { stroke: var(--amber); filter: drop-shadow(0 0 5px rgba(108,196,245,.7)); }
   .trail.red { stroke: var(--red); filter: drop-shadow(0 0 5px rgba(255,123,138,.7)); }
-  .core-glow { fill: var(--mint); opacity: 0; transform-box: fill-box; transform-origin: center; }
+  .core-glow { fill: var(--accent); opacity: 0; transform-box: fill-box; transform-origin: center; }
   .core.on .core-glow { opacity: .2; animation: neu-pulse 2.4s ease-in-out infinite; }
-  .core-c { fill: #0f191a; stroke: rgba(126,224,180,.45); stroke-width: 1.4; }
+  .core-c { fill: #1a130e; stroke: rgba(247,129,53,.45); stroke-width: 1.4; }
   .core-n { fill: var(--text); font: 800 17px var(--font); letter-spacing: -.03em; text-anchor: middle; }
   .core-s { fill: var(--faint); font: 10.5px var(--mono); text-anchor: middle; }
   @keyframes neu-pulse { 50% { transform: scale(1.4); opacity: .06; } }
@@ -236,8 +232,8 @@
   .proc circle { fill: #2a3338; transition: fill .3s; }
   .proc text { fill: var(--muted); font: 600 14px var(--font); transition: fill .3s; }
   .proc .ps { font: 10px var(--mono); fill: var(--faint); }
-  .proc.on rect { stroke: var(--mint); fill: rgba(126,224,180,.08); }
-  .proc.on circle { fill: var(--mint); } .proc.on text { fill: var(--text); } .proc.on .ps { fill: var(--mint); }
+  .proc.on rect { stroke: var(--accent); fill: rgba(247,129,53,.08); }
+  .proc.on circle { fill: var(--accent); } .proc.on text { fill: var(--text); } .proc.on .ps { fill: var(--accent); }
   .gw { fill: #0f1418; stroke: rgba(255,255,255,.16); }
   .gw-bar { fill: #131821; }
   .gw-k { font: 600 9.5px var(--mono); letter-spacing: 1.3px; fill: var(--faint); }
@@ -245,29 +241,29 @@
   .nui-btn { fill: #1b2129; stroke: rgba(255,255,255,.12); }
   .nui-btn.hit { fill: rgba(255,143,214,.18); stroke: var(--pink); }
   .ring { fill: none; stroke: var(--pink); stroke-width: 2; }
-  .st-card { fill: #10171a; stroke: rgba(126,224,180,.55); }
-  .st-k { font: 600 9.5px var(--mono); letter-spacing: 1.3px; fill: var(--mint); }
+  .st-card { fill: #18120e; stroke: rgba(247,129,53,.55); }
+  .st-k { font: 600 9.5px var(--mono); letter-spacing: 1.3px; fill: var(--accent); }
   .st-v { font: 11px var(--mono); fill: var(--text); }
   .lg-line { fill: #2a3338; }
   .lg-err { fill: var(--red); }
   .lg-t { font: 10px var(--mono); fill: var(--faint); }
   .lg-et { font: 10px var(--mono); fill: var(--red); }
-  .tag-bg { fill: #101c1a; stroke: rgba(126,224,180,.55); }
-  .tag-bg.amber { fill: #1a1610; stroke: rgba(242,180,90,.6); }
+  .tag-bg { fill: #1c140f; stroke: rgba(247,129,53,.55); }
+  .tag-bg.amber { fill: #0f171c; stroke: rgba(108,196,245,.6); }
   .tag-bg.pink { fill: #1c1119; stroke: rgba(255,143,214,.6); }
   .tag-bg.red { fill: #1c1013; stroke: rgba(255,123,138,.6); }
-  .tag-t { font: 600 11.5px var(--mono); fill: var(--mint); text-anchor: middle; }
+  .tag-t { font: 600 11.5px var(--mono); fill: var(--accent); text-anchor: middle; }
   .tag-t.amber { fill: var(--amber); } .tag-t.pink { fill: var(--pink); } .tag-t.red { fill: var(--red); }
   .stage .fade { opacity: var(--t, 0); transform: translateY(calc((1 - var(--t, 0)) * 10px)); }
   #stScene { opacity: calc(1 - var(--c, 0)); transform: scale(calc(1 - var(--c, 0) * .2)); transform-origin: 310px 200px; }
   #stChart { opacity: var(--c, 0); transform: translateY(calc((1 - var(--c, 0)) * 24px)); pointer-events: none; }
-  .ch-num { font: 800 64px var(--font); letter-spacing: -.05em; fill: var(--mint); }
+  .ch-num { font: 800 64px var(--font); letter-spacing: -.05em; fill: var(--accent); }
   .ch-num.amber { fill: var(--amber); } .ch-num.pink { fill: var(--pink); }
   .ch-big { font: 700 18px var(--font); fill: var(--text); }
   .ch-l { font: 15px var(--font); fill: var(--muted); }
   .ch-foot { font: 13px var(--mono); fill: var(--faint); }
   .ch-bar { transform-box: fill-box; transform-origin: left; transform: scaleX(clamp(0, calc(var(--c, 0) * 1.6 - var(--k)), 1)); }
-  .ch-bar.b1 { fill: var(--mint); } .ch-bar.b2 { fill: var(--amber); } .ch-bar.b3 { fill: var(--pink); }
+  .ch-bar.b1 { fill: var(--accent); } .ch-bar.b2 { fill: var(--amber); } .ch-bar.b3 { fill: var(--pink); }
   @media (max-width: 760px) {
     .story-grid { grid-template-columns: 1fr; gap: 8px; }
     .story-copy { order: 0; }
@@ -294,16 +290,12 @@
 <div class="progress" aria-hidden="true"></div>
 
 <header class="nav">
-  <nav class="wrap" aria-label="Principal">
+  <nav class="wrap" aria-label="Main">
     <a class="brand" href="#top" aria-label="fxpilot"><img src="assets/logo.svg" alt="" width="30" height="30" />fxpilot</a>
-    <a class="opt" href="#tools" data-i18n="nav.tools">Tools</a>
-    <a class="opt" href="#flow" data-i18n="nav.flow">Como funciona</a>
-    <a class="opt" href="#ui" data-i18n="nav.ui">Interface</a>
+    <a class="opt" href="#tools">Tools</a>
+    <a class="opt" href="#flow">How it works</a>
+    <a class="opt" href="#ui">Interface</a>
     <a href="https://github.com/proelias7/fxpilot">GitHub</a>
-    <div class="lang" role="group" aria-label="Idioma">
-      <button type="button" data-lang="en" aria-pressed="false">EN</button>
-      <button type="button" data-lang="pt" aria-pressed="true">PT</button>
-    </div>
   </nav>
 </header>
 
@@ -312,12 +304,12 @@
     <div class="story-pin">
       <div class="wrap story-grid">
       <svg class="stage" id="stage" viewBox="-110 -80 760 540" role="img" aria-labelledby="stageTitle">
-        <title id="stageTitle" data-i18n="st.aria">Um agente de IA chama o fxpilot. O daemon sobe banco, FXServer e client, fala direto com o game e com as NUIs, e devolve ao agente os erros dos logs.</title>
+        <title id="stageTitle">An AI agent calls fxpilot. The daemon starts the database, FXServer and client, talks straight to the game and its NUIs, and sends the log errors back to the agent.</title>
         <defs>
           <symbol id="lg-claude" viewBox="0 0 24 24"><path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></symbol>
           <symbol id="lg-cursor" viewBox="0 0 24 24"><path d="M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23"/></symbol>
           <symbol id="lg-openai" viewBox="0 0 24 24"><path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></symbol>
-          <radialGradient id="st-halo"><stop offset="0" stop-color="#7ee0b4" stop-opacity=".16"/><stop offset="1" stop-color="#7ee0b4" stop-opacity="0"/></radialGradient>
+          <radialGradient id="st-halo"><stop offset="0" stop-color="#f78135" stop-opacity=".16"/><stop offset="1" stop-color="#f78135" stop-opacity="0"/></radialGradient>
           <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a2a33"/><stop offset="1" stop-color="#121a1f"/></linearGradient>
         </defs>
         <g id="stScene">
@@ -346,9 +338,9 @@
         </g>
 
         <!-- processes -->
-        <g class="proc" id="pDb" transform="translate(250 60)"><rect width="120" height="40" rx="20"/><circle cx="20" cy="20" r="5"/><text x="34" y="20">MariaDB</text><text class="ps" x="34" y="32" data-i18n="st.up">rodando</text></g>
-        <g class="proc" id="pSrv" transform="translate(250 180)"><rect width="120" height="40" rx="20"/><circle cx="20" cy="20" r="5"/><text x="34" y="20">FXServer</text><text class="ps" x="34" y="32" data-i18n="st.up">rodando</text></g>
-        <g class="proc" id="pCli" transform="translate(250 300)"><rect width="120" height="40" rx="20"/><circle cx="20" cy="20" r="5"/><text x="34" y="20">FiveM</text><text class="ps" x="34" y="32" data-i18n="st.up">rodando</text></g>
+        <g class="proc" id="pDb" transform="translate(250 60)"><rect width="120" height="40" rx="20"/><circle cx="20" cy="20" r="5"/><text x="34" y="20">MariaDB</text><text class="ps" x="34" y="32">running</text></g>
+        <g class="proc" id="pSrv" transform="translate(250 180)"><rect width="120" height="40" rx="20"/><circle cx="20" cy="20" r="5"/><text x="34" y="20">FXServer</text><text class="ps" x="34" y="32">running</text></g>
+        <g class="proc" id="pCli" transform="translate(250 300)"><rect width="120" height="40" rx="20"/><circle cx="20" cy="20" r="5"/><text x="34" y="20">FiveM</text><text class="ps" x="34" y="32">running</text></g>
 
         <!-- game window -->
         <g class="fade" data-a=".18 .24">
@@ -357,8 +349,8 @@
           <text class="gw-k" x="434" y="37">GAME</text>
           <rect class="m-sky" x="430" y="54" width="210" height="246" rx="6"/>
           <path d="M430 240L480 205L520 225L570 190L640 230L640 300L430 300Z" fill="#17232a"/>
-          <circle cx="490" cy="262" r="5" fill="#7ee0b4"/>
-          <path d="M490 252L490 246" stroke="#7ee0b4" stroke-width="2"/>
+          <circle cx="490" cy="262" r="5" fill="#f78135"/>
+          <path d="M490 252L490 246" stroke="#f78135" stroke-width="2"/>
         </g>
         <!-- game_state readout -->
         <g transform="translate(436 62)"><g class="fade" data-a=".3 .35 .44 .48">
@@ -402,21 +394,21 @@
           <rect class="tag-bg" width="130" height="30" rx="15"/><text class="tag-t" x="65" y="20">DevTools · 10 ms</text>
         </g></g>
         <g transform="translate(268 240)"><g class="fade" data-a=".34 .38 .44 .48">
-          <rect class="tag-bg amber" width="140" height="30" rx="15"/><text class="tag-t amber" x="70" y="20" data-i18n="st.lua">Lua server · 50 ms</text>
+          <rect class="tag-bg amber" width="140" height="30" rx="15"/><text class="tag-t amber" x="70" y="20">server Lua · 50 ms</text>
         </g></g>
         <g transform="translate(220 -50)"><g class="fade" data-a=".52 .56 .68 .72">
-          <rect class="tag-bg pink" width="196" height="30" rx="15"/><text class="tag-t pink" x="98" y="20" data-i18n="st.nofocus">nui_click · sem mouse</text>
+          <rect class="tag-bg pink" width="196" height="30" rx="15"/><text class="tag-t pink" x="98" y="20">nui_click · no mouse</text>
         </g></g>
         <g transform="translate(70 430)"><g class="fade" data-a=".86 .9">
-          <rect class="tag-bg red" width="220" height="30" rx="15"/><text class="tag-t red" x="110" y="20" data-i18n="st.back">erro devolvido ao agente</text>
+          <rect class="tag-bg red" width="220" height="30" rx="15"/><text class="tag-t red" x="110" y="20">error sent to the agent</text>
         </g></g>
 
         <g id="stPkts"></g>
-        <circle class="pkt" r="5" fill="#7ee0b4" data-path="wDb" data-a=".1 .14"/>
-        <circle class="pkt" r="5" fill="#7ee0b4" data-path="wSrv" data-a=".13 .17"/>
-        <circle class="pkt" r="5" fill="#7ee0b4" data-path="wCli" data-a=".16 .2"/>
-        <circle class="pkt" r="6" fill="#7ee0b4" data-path="wDev" data-a=".25 .33"/>
-        <circle class="pkt" r="5" fill="#f2b45a" data-path="wLua" data-a=".38 .42"/>
+        <circle class="pkt" r="5" fill="#f78135" data-path="wDb" data-a=".1 .14"/>
+        <circle class="pkt" r="5" fill="#f78135" data-path="wSrv" data-a=".13 .17"/>
+        <circle class="pkt" r="5" fill="#f78135" data-path="wCli" data-a=".16 .2"/>
+        <circle class="pkt" r="6" fill="#f78135" data-path="wDev" data-a=".25 .33"/>
+        <circle class="pkt" r="5" fill="#6cc4f5" data-path="wLua" data-a=".38 .42"/>
         <circle class="pkt" r="6" fill="#ff8fd6" data-path="wDev" data-a=".5 .56"/>
         <circle class="pkt" r="6" fill="#ff7b8a" data-path="wBack" data-a=".8 .92"/>
         </g>
@@ -424,69 +416,69 @@
         <!-- final phase: the scene turns into the measurements -->
         <g id="stChart" aria-hidden="true">
           <text class="ch-num" x="-80" y="40">10 ms</text>
-          <text class="ch-big" x="-80" y="72" data-i18n="ch.state">por leitura de estado do game.</text>
+          <text class="ch-big" x="-80" y="72">per game state read.</text>
           <text class="ch-num amber" x="340" y="40">50 ms</text>
-          <text class="ch-big" x="340" y="72" data-i18n="ch.lua">por Lua executado no servidor.</text>
-          <text class="ch-l" x="-80" y="150" data-i18n="ch.b1">game_state, nui_click, nui_type</text>
+          <text class="ch-big" x="340" y="72">per Lua run on the server.</text>
+          <text class="ch-l" x="-80" y="150">game_state, nui_click, nui_type</text>
           <rect class="ch-bar b1" x="-80" y="162" width="30" height="14" rx="7" style="--k:0"/>
-          <text class="ch-l" x="-80" y="210" data-i18n="ch.b2">game_lua no servidor</text>
+          <text class="ch-l" x="-80" y="210">game_lua on the server</text>
           <rect class="ch-bar b2" x="-80" y="222" width="150" height="14" rx="7" style="--k:.15"/>
           <text class="ch-num pink" x="340" y="190">11 MB</text>
-          <text class="ch-big" x="340" y="222" data-i18n="ch.mem">de memória em repouso.</text>
-          <text class="ch-l" x="-80" y="290" data-i18n="ch.l">Sem entrada simulada: o game roda sem foco e o seu teclado continua seu.</text>
-          <text class="ch-foot" x="-80" y="330" data-i18n="ch.foot">Medições do núcleo em ambiente local.</text>
+          <text class="ch-big" x="340" y="222">of memory at rest.</text>
+          <text class="ch-l" x="-80" y="290">No simulated input: the game runs unfocused and your keyboard stays yours.</text>
+          <text class="ch-foot" x="-80" y="330">Core measurements on a local setup.</text>
         </g>
       </svg>
 
       <div class="story-copy">
       <h1>fxpilot</h1>
-      <p class="sub" data-i18n="sub">O copiloto de IA do seu servidor FiveM.</p>
+      <p class="sub">The AI copilot for your FiveM server.</p>
       <div class="ctas">
-        <button class="btn primary" type="button" id="installBtn" aria-haspopup="dialog" aria-controls="installBox" data-i18n="cta.install">Instalar</button>
+        <button class="btn primary" type="button" id="installBtn" aria-haspopup="dialog" aria-controls="installBox">Install</button>
         <a class="btn" href="https://github.com/proelias7/fxpilot">
           <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-          <span data-i18n="cta.star">Estrela</span><span class="count" id="stars" hidden></span>
+          <span>Star</span><span class="count" id="stars" hidden></span>
         </a>
       </div>
         <ol class="steps">
-          <li class="step hint on"><span data-i18n="st.hint">Role para ver como funciona</span><span class="arrow" aria-hidden="true">↓</span></li>
-          <li class="step"><span class="step-n">01</span><h3 data-i18n="st.s1">Sobe o ambiente inteiro.</h3><p data-i18n="st.s1d">Banco, FXServer e client, nessa ordem, com uma chamada. Nada para iniciar à mão.</p></li>
-          <li class="step"><span class="step-n">02</span><h3 data-i18n="st.s2">Fala direto com o game.</h3><p data-i18n="st.s2d">Estado do player pelo DevTools da NUI em 10 ms; Lua no servidor por uma rota local com token em 50 ms.</p></li>
-          <li class="step"><span class="step-n">03</span><h3 data-i18n="st.s3">Clica nas NUIs sem mouse.</h3><p data-i18n="st.s3d">Clique, tecla e leitura de DOM sem mover o cursor nem roubar o foco da janela.</p></li>
-          <li class="step"><span class="step-n">04</span><h3 data-i18n="st.s4">O erro chega sozinho.</h3><p data-i18n="st.s4d">Logs do servidor, do client e das NUIs juntos; cada ação devolve o que quebrou.</p></li>
-          <li class="step"><span class="step-n">05</span><h3 data-i18n="st.s5">Em milissegundos, não segundos.</h3><p data-i18n="st.s5d">Sem teclado e mouse simulados: o game roda em segundo plano enquanto você programa.</p></li>
+          <li class="step hint on"><span>Scroll to see how it works</span><span class="arrow" aria-hidden="true">↓</span></li>
+          <li class="step"><span class="step-n">01</span><h3>Starts the whole stack.</h3><p>Database, FXServer and client, in that order, with one call. Nothing to start by hand.</p></li>
+          <li class="step"><span class="step-n">02</span><h3>Talks straight to the game.</h3><p>Player state through the NUI DevTools in 10 ms; server Lua through a local token-guarded route in 50 ms.</p></li>
+          <li class="step"><span class="step-n">03</span><h3>Clicks NUIs without a mouse.</h3><p>Clicks, keys and DOM reads without moving the cursor or stealing window focus.</p></li>
+          <li class="step"><span class="step-n">04</span><h3>Errors come to you.</h3><p>Server, client and NUI logs in one place; every action returns what broke.</p></li>
+          <li class="step"><span class="step-n">05</span><h3>Milliseconds, not seconds.</h3><p>No simulated keyboard or mouse: the game runs in the background while you code.</p></li>
         </ol>
         <div class="step-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       </div>
       </div>
     </div>
       <dialog class="installbox" id="installBox" aria-labelledby="installBtn">
-        <button class="close" type="button" data-i18n-aria="close" aria-label="Fechar">×</button>
-        <div class="itabs" role="group" aria-label="Forma">
-          <button type="button" data-mode="release" aria-pressed="true" data-i18n="it.release">Release</button>
-          <button type="button" data-mode="build" aria-pressed="false" data-i18n="it.build">Compilar</button>
-          <button type="button" data-mode="prompt" aria-pressed="false" data-i18n="it.prompt">Prompt</button>
+        <button class="close" type="button" aria-label="Close">×</button>
+        <div class="itabs" role="group" aria-label="Format">
+          <button type="button" data-mode="release" aria-pressed="true">Release</button>
+          <button type="button" data-mode="build" aria-pressed="false">Build</button>
+          <button type="button" data-mode="prompt" aria-pressed="false">Prompt</button>
         </div>
-        <div class="pbox"><pre id="cmdOut" aria-live="polite"></pre><button class="copy" type="button" data-copy="cmdOut" data-i18n="copy">Copiar</button></div>
-        <p class="req"><span data-i18n="install.req">Windows · FXServer local · MariaDB ou MySQL · client FiveM</span> · <a href="https://github.com/proelias7/fxpilot#instalação-instruções-para-o-agente" data-i18n="install.ref">Guia completo</a></p>
+        <div class="pbox"><pre id="cmdOut" aria-live="polite"></pre><button class="copy" type="button" data-copy="cmdOut">Copy</button></div>
+        <p class="req"><span>Windows · local FXServer · MariaDB or MySQL · FiveM client</span> · <a href="https://github.com/proelias7/fxpilot#installation-instructions-for-the-agent">Full guide</a></p>
       </dialog>
   </section>
 
   <section class="sec" id="tools">
     <div class="wrap tools-grid">
       <div>
-        <h2 data-i18n="tools.t">20 tools para o seu agente jogar.</h2>
-        <div class="tgroups" role="group" data-i18n-aria="tools.t" aria-label="Grupos de tools">
-          <button type="button" aria-pressed="true" data-tools="game_state game_lua game_run game_screenshot game_connect"><span data-i18n="g.game">Game</span></button>
-          <button type="button" aria-pressed="false" data-tools="nui_list nui_snapshot nui_click nui_type nui_key nui_eval nui_screenshot"><span data-i18n="g.nui">NUI</span></button>
-          <button type="button" aria-pressed="false" data-tools="env_status env_control server_command logs"><span data-i18n="g.env">Ambiente</span></button>
-          <button type="button" aria-pressed="false" data-tools="db_query db_snapshot db_restore db_snapshots"><span data-i18n="g.db">Banco</span></button>
+        <h2>20 tools for your agent to play.</h2>
+        <div class="tgroups" role="group" aria-label="20 tools for your agent to play.">
+          <button type="button" aria-pressed="true" data-tools="game_state game_lua game_run game_screenshot game_connect"><span>Game</span></button>
+          <button type="button" aria-pressed="false" data-tools="nui_list nui_snapshot nui_click nui_type nui_key nui_eval nui_screenshot"><span>NUI</span></button>
+          <button type="button" aria-pressed="false" data-tools="env_status env_control server_command logs"><span>Environment</span></button>
+          <button type="button" aria-pressed="false" data-tools="db_query db_snapshot db_restore db_snapshots"><span>Database</span></button>
         </div>
         <p class="tdesc" aria-live="polite">
-          <span data-i18n="g.game.d">Lê posição e vida, roda Lua no client ou no servidor e encadeia vários passos numa chamada.</span>
-          <span data-i18n="g.nui.d" hidden>Lista as NUIs, lê o DOM, clica, digita e tira print sem tocar no cursor.</span>
-          <span data-i18n="g.env.d" hidden>Sobe, para e reinicia banco, servidor e client; manda comandos e lê os três logs.</span>
-          <span data-i18n="g.db.d" hidden>Consulta o banco e tira snapshots para resetar um teste em segundos.</span>
+          <span>Reads position and health, runs Lua on the client or server, and chains several steps in one call.</span>
+          <span hidden>Lists NUIs, reads the DOM, clicks, types and screenshots without touching the cursor.</span>
+          <span hidden>Starts, stops and restarts database, server and client; sends commands and reads all three logs.</span>
+          <span hidden>Queries the database and takes snapshots to reset a test in seconds.</span>
         </p>
         <div class="tchips" id="toolChips" aria-live="polite"></div>
       </div>
@@ -503,17 +495,17 @@
     </div>
     <div class="wrap">
       <dl class="stats">
-        <div><dt data-i18n="ft.tools">Tools MCP</dt><dd>20</dd></div>
-        <div><dt data-i18n="ft.procs">Processos supervisionados</dt><dd>3</dd></div>
-        <div><dt data-i18n="ft.state">Por leitura de estado</dt><dd>10<small>ms</small></dd></div>
-        <div><dt data-i18n="ft.mem">De memória em repouso</dt><dd>11<small>MB</small></dd></div>
+        <div><dt>MCP tools</dt><dd>20</dd></div>
+        <div><dt>Supervised processes</dt><dd>3</dd></div>
+        <div><dt>Per state read</dt><dd>10<small>ms</small></dd></div>
+        <div><dt>Of memory at rest</dt><dd>11<small>MB</small></dd></div>
       </dl>
     </div>
   </section>
 
   <section class="sec" id="flow">
     <div class="wrap">
-      <h2 data-i18n="flow.t">Um teste inteiro, sem tirar a mão do editor.</h2>
+      <h2>A whole test, without leaving your editor.</h2>
       <!-- a test run rides the track through four tools -->
       <svg class="pipe" id="pipe" viewBox="0 0 1000 200" aria-hidden="true">
         <line class="pipe-track" x1="40" y1="100" x2="960" y2="100"/>
@@ -524,15 +516,15 @@
         <g class="gate" transform="translate(875 100)"><rect x="-90" y="-26" width="180" height="52" rx="26"/><text y="5">db_restore</text></g>
         <g id="pipeCard" transform="translate(40 100)">
           <rect class="pc-bg" x="-36" y="-62" width="72" height="30" rx="15"/>
-          <text class="pc-t" y="-42">teste</text>
+          <text class="pc-t" y="-42">test</text>
           <g class="pc-ok" transform="translate(26 -58)"><circle r="9"/><path d="M-4 0l3 3 5-6"/></g>
         </g>
       </svg>
       <div class="packs">
-        <div class="pack"><h3 data-i18n="f1.t">Sobe sozinho</h3><p data-i18n="f1.d">O MCP inicia o daemon, que sobe banco, servidor e client na ordem certa.</p></div>
-        <div class="pack"><h3 data-i18n="f2.t">Conecta e instala</h3><p data-i18n="f2.d">Abre o FiveM, entra no servidor e instala a bridge Lua, que vai embutida no binário.</p></div>
-        <div class="pack"><h3 data-i18n="f3.t">Vários passos, uma chamada</h3><p data-i18n="f3.d">Para no primeiro passo que falha e devolve o estado final e os erros novos dos três logs.</p></div>
-        <div class="pack"><h3 data-i18n="f4.t">Banco descartável</h3><p data-i18n="f4.d">Um snapshot antes, um restore depois: cada teste começa do mesmo lugar.</p></div>
+        <div class="pack"><h3>Starts itself</h3><p>The MCP starts the daemon, which brings up database, server and client in the right order.</p></div>
+        <div class="pack"><h3>Connects and installs</h3><p>Opens FiveM, joins the server and installs the Lua bridge, which ships inside the binary.</p></div>
+        <div class="pack"><h3>Many steps, one call</h3><p>Stops at the first failing step and returns the final state and the new errors from all three logs.</p></div>
+        <div class="pack"><h3>Disposable database</h3><p>A snapshot before, a restore after: every test starts from the same place.</p></div>
       </div>
     </div>
   </section>
@@ -540,21 +532,21 @@
   <section class="sec" id="ui">
     <div class="wrap tools-grid">
       <div>
-        <h2 data-i18n="ui.t">Uma janela ao lado do editor.</h2>
-        <p class="lead" data-i18n="ui.d">Interface em Tauri que mostra os processos, os logs e o game encaixado. Abre só quando você quer ver.</p>
-        <div class="tgroups mtabs" role="group" data-i18n-aria="ui.t" aria-label="Partes da interface">
-          <button type="button" aria-pressed="true" data-chips="MariaDB~FXServer~FiveM"><span data-i18n="u.procs">Processos</span></button>
-          <button type="button" aria-pressed="false" data-chips="server~client~NUI" data-chips-en="server~client~NUI"><span data-i18n="u.logs">Logs</span></button>
-          <button type="button" aria-pressed="false" data-chips="preview~sem foco" data-chips-en="preview~no focus"><span data-i18n="u.game">Game encaixado</span></button>
-          <button type="button" aria-pressed="false" data-chips="Controlar~Ctrl+Alt" data-chips-en="Control~Ctrl+Alt"><span data-i18n="u.ctrl">Controlar</span></button>
-          <button type="button" aria-pressed="false" data-chips="/coords~/tp~F8"><span data-i18n="u.client">Console</span></button>
+        <h2>A window next to your editor.</h2>
+        <p class="lead">A Tauri interface with the processes, the logs and the docked game. Open it only when you want to look.</p>
+        <div class="tgroups mtabs" role="group" aria-label="A window next to your editor.">
+          <button type="button" aria-pressed="true" data-chips="MariaDB~FXServer~FiveM"><span>Processes</span></button>
+          <button type="button" aria-pressed="false" data-chips="server~client~NUI"><span>Logs</span></button>
+          <button type="button" aria-pressed="false" data-chips="preview~no focus"><span>Docked game</span></button>
+          <button type="button" aria-pressed="false" data-chips="Control~Ctrl+Alt"><span>Control</span></button>
+          <button type="button" aria-pressed="false" data-chips="/coords~/tp~F8"><span>Console</span></button>
         </div>
         <p class="tdesc" aria-live="polite">
-          <span data-i18n="u.procs.d">Estado e origem de cada processo; inicia, para e reinicia um ou todos.</span>
-          <span data-i18n="u.logs.d" hidden>Servidor, client e console das NUIs, com leitura incremental e filtro por texto.</span>
-          <span data-i18n="u.game.d" hidden>A janela do FiveM encaixada na interface, em preview, sem tomar o foco.</span>
-          <span data-i18n="u.ctrl.d" hidden>Passa teclado e mouse ao game encaixado; Ctrl+Alt esquerdos devolvem ao preview.</span>
-          <span data-i18n="u.client.d" hidden>Campo de comando na aba Client, que executa como no F8.</span>
+          <span>State and origin of each process; start, stop and restart one or all.</span>
+          <span hidden>Server, client and NUI console, read incrementally with a text filter.</span>
+          <span hidden>The FiveM window docked in the interface, as a preview, without taking focus.</span>
+          <span hidden>Hands keyboard and mouse to the docked game; left Ctrl+Alt returns to preview.</span>
+          <span hidden>A command field in the Client tab that runs like F8.</span>
         </p>
         <div class="tchips" id="uiChips"></div>
       </div>
@@ -568,53 +560,53 @@
         <g id="uiProcs">
           <g><rect class="m-box" x="16" y="46" width="130" height="40" rx="10"/><circle class="m-dot" cx="32" cy="66" r="4"/><text class="m-t" x="44" y="64">MariaDB</text><text class="m-mono m-faint" x="44" y="77">fxpilot</text></g>
           <g><rect class="m-box" x="16" y="94" width="130" height="40" rx="10"/><circle class="m-dot" cx="32" cy="114" r="4"/><text class="m-t" x="44" y="112">FXServer</text><text class="m-mono m-faint" x="44" y="125">fxpilot</text></g>
-          <g><rect class="m-box" x="16" y="142" width="130" height="40" rx="10"/><circle class="m-dot" cx="32" cy="162" r="4"/><text class="m-t" x="44" y="160">FiveM</text><text class="m-mono m-faint" x="44" y="173" data-i18n="u.ext">por fora</text></g>
-          <rect class="m-box" x="16" y="190" width="62" height="24" rx="12"/><text class="m-t m-mid" x="47" y="206" style="font-size:10.5px" data-i18n="u.start">Iniciar</text>
-          <rect class="m-box" x="84" y="190" width="62" height="24" rx="12"/><text class="m-t m-mid" x="115" y="206" style="font-size:10.5px" data-i18n="u.stop">Parar</text>
+          <g><rect class="m-box" x="16" y="142" width="130" height="40" rx="10"/><circle class="m-dot" cx="32" cy="162" r="4"/><text class="m-t" x="44" y="160">FiveM</text><text class="m-mono m-faint" x="44" y="173">external</text></g>
+          <rect class="m-box" x="16" y="190" width="62" height="24" rx="12"/><text class="m-t m-mid" x="47" y="206" style="font-size:10.5px">Start</text>
+          <rect class="m-box" x="84" y="190" width="62" height="24" rx="12"/><text class="m-t m-mid" x="115" y="206" style="font-size:10.5px">Stop</text>
         </g>
 
         <!-- game area -->
         <rect class="m-game" id="uiGame" x="158" y="46" width="306" height="168" rx="10"/>
         <rect class="m-sky" x="164" y="52" width="294" height="156" rx="6"/>
         <path d="M164 170L210 140L250 156L300 128L360 150L410 124L458 150L458 208L164 208Z" fill="#17232a"/>
-        <circle cx="300" cy="176" r="5" fill="#7ee0b4"/>
+        <circle cx="300" cy="176" r="5" fill="#f78135"/>
 
         <!-- logs -->
         <g id="uiLogs">
           <rect class="m-box" x="16" y="224" width="448" height="120" rx="10"/>
           <text class="m-k m-mint" x="30" y="244">SERVER</text><text class="m-k m-faint" x="88" y="244">CLIENT</text><text class="m-k m-faint" x="146" y="244">NUI</text>
-          <rect class="m-box" x="330" y="232" width="120" height="18" rx="9"/><text class="m-mono m-faint" x="340" y="245" data-i18n="u.filter">filtrar…</text>
+          <rect class="m-box" x="330" y="232" width="120" height="18" rx="9"/><text class="m-mono m-faint" x="340" y="245">filter…</text>
           <text class="m-mono m-dim" x="30" y="266">[script:shop] started</text>
           <text class="m-mono m-dim" x="30" y="282">[agent_bridge] ready</text>
           <text class="m-mono m-red" x="30" y="298">SCRIPT ERROR: shop.lua:42</text>
-          <text class="m-mono m-dim" x="30" y="314">[db] snapshot salvo</text>
+          <text class="m-mono m-dim" x="30" y="314">[db] snapshot saved</text>
           <text class="m-mono m-faint" x="30" y="332">&gt; _</text>
         </g>
 
         <!-- scene overlays -->
         <g class="scene on">
-          <rect x="12" y="42" width="138" height="176" rx="13" fill="none" stroke="#7ee0b4" stroke-width="1.5" class="a"/>
+          <rect x="12" y="42" width="138" height="176" rx="13" fill="none" stroke="#f78135" stroke-width="1.5" class="a"/>
         </g>
         <g class="scene">
-          <rect x="12" y="220" width="456" height="128" rx="13" fill="none" stroke="#7ee0b4" stroke-width="1.5" class="a"/>
+          <rect x="12" y="220" width="456" height="128" rx="13" fill="none" stroke="#f78135" stroke-width="1.5" class="a"/>
           <rect x="26" y="288" width="200" height="14" rx="4" fill="rgba(255,123,138,.12)" class="a a-pulse"/>
         </g>
         <g class="scene">
-          <rect x="154" y="42" width="314" height="176" rx="13" fill="none" stroke="#7ee0b4" stroke-width="1.5" class="a"/>
+          <rect x="154" y="42" width="314" height="176" rx="13" fill="none" stroke="#f78135" stroke-width="1.5" class="a"/>
           <g class="a" style="--dl:.3s"><rect class="m-pill" x="172" y="60" width="96" height="24" rx="12"/><text class="m-k m-mint" x="220" y="76" text-anchor="middle">PREVIEW</text></g>
         </g>
         <g class="scene">
-          <rect x="154" y="42" width="314" height="176" rx="13" fill="none" stroke="#f2b45a" stroke-width="1.5" class="a"/>
-          <g class="a" style="--dl:.3s"><rect class="m-pill-amber" x="172" y="60" width="200" height="24" rx="12"/><text class="m-k m-amber" x="272" y="76" text-anchor="middle" data-i18n="u.ctrlk">CONTROLANDO · CTRL+ALT SAI</text></g>
+          <rect x="154" y="42" width="314" height="176" rx="13" fill="none" stroke="#6cc4f5" stroke-width="1.5" class="a"/>
+          <g class="a" style="--dl:.3s"><rect class="m-pill-amber" x="172" y="60" width="200" height="24" rx="12"/><text class="m-k m-amber" x="272" y="76" text-anchor="middle">CONTROLLING · CTRL+ALT EXITS</text></g>
         </g>
         <g class="scene">
-          <rect x="12" y="318" width="456" height="26" rx="8" fill="none" stroke="#7ee0b4" stroke-width="1.5" class="a"/>
+          <rect x="12" y="318" width="456" height="26" rx="8" fill="none" stroke="#f78135" stroke-width="1.5" class="a"/>
           <text class="m-mono m-mint a" x="44" y="332" style="--dl:.3s">/coords</text>
         </g>
       </svg>
     </div>
     <div class="wrap">
-      <div class="warn"><b>!</b><span data-i18n="warn">Só para desenvolvimento local. A bridge executa Lua arbitrário no servidor e no client, ouve só em 127.0.0.1, exige token e server_mode "development". Nunca use em produção.</span></div>
+      <div class="warn"><b>!</b><span>Local development only. The bridge runs arbitrary Lua on the server and client, listens only on 127.0.0.1, and requires a token and server_mode "development". Never use it in production.</span></div>
     </div>
   </section>
 </main>
@@ -622,9 +614,9 @@
 <footer>
   <div class="wrap">
     <span>MIT · <a href="https://github.com/proelias7">proelias7</a></span>
-    <nav aria-label="Rodapé">
-      <a href="https://github.com/proelias7/fxpilot/releases/latest" data-i18n="foot.rel">Última release</a>
-      <a href="https://github.com/proelias7/fxpilot/issues" data-i18n="foot.bug">Reportar um bug</a>
+    <nav aria-label="Footer">
+      <a href="https://github.com/proelias7/fxpilot/releases/latest">Latest release</a>
+      <a href="https://github.com/proelias7/fxpilot/issues">Report a bug</a>
       <a href="https://github.com/proelias7/fxpilot">GitHub</a>
     </nav>
   </div>
@@ -632,88 +624,14 @@
 
 <script>
 (() => {
-  // PT is the text in the page; EN overrides it key by key.
-  const EN = {
-    _title: "fxpilot — the AI copilot for your FiveM server",
-    "nav.tools": "Tools", "nav.flow": "How it works", "nav.ui": "Interface",
-    "sub": "The AI copilot for your FiveM server.",
-    "cta.install": "Install", "cta.star": "Star", "close": "Close", "copy": "Copy", "copied": "Copied",
-    "st.aria": "An AI agent calls fxpilot. The daemon starts the database, FXServer and client, talks straight to the game and its NUIs, and sends the log errors back to the agent.",
-    "st.hint": "Scroll to see how it works",
-    "st.s1": "Starts the whole stack.", "st.s1d": "Database, FXServer and client, in that order, with one call. Nothing to start by hand.",
-    "st.s2": "Talks straight to the game.", "st.s2d": "Player state through the NUI DevTools in 10 ms; server Lua through a local token-guarded route in 50 ms.",
-    "st.s3": "Clicks NUIs without a mouse.", "st.s3d": "Clicks, keys and DOM reads without moving the cursor or stealing window focus.",
-    "st.s4": "Errors come to you.", "st.s4d": "Server, client and NUI logs in one place; every action returns what broke.",
-    "st.s5": "Milliseconds, not seconds.", "st.s5d": "No simulated keyboard or mouse: the game runs in the background while you code.",
-    "st.up": "running", "st.lua": "server Lua · 50 ms", "st.nofocus": "nui_click · no mouse", "st.back": "error sent to the agent",
-    "ch.state": "per game state read.", "ch.lua": "per Lua run on the server.", "ch.mem": "of memory at rest.",
-    "ch.b1": "game_state, nui_click, nui_type", "ch.b2": "game_lua on the server",
-    "ch.l": "No simulated input: the game runs unfocused and your keyboard stays yours.",
-    "ch.foot": "Core measurements on a local setup.",
-    "it.release": "Release", "it.build": "Build", "it.prompt": "Prompt",
-    "install.req": "Windows · local FXServer · MariaDB or MySQL · FiveM client", "install.ref": "Full guide",
-    "tools.t": "20 tools for your agent to play.",
-    "g.game": "Game", "g.nui": "NUI", "g.env": "Environment", "g.db": "Database",
-    "g.game.d": "Reads position and health, runs Lua on the client or server, and chains several steps in one call.",
-    "g.nui.d": "Lists NUIs, reads the DOM, clicks, types and screenshots without touching the cursor.",
-    "g.env.d": "Starts, stops and restarts database, server and client; sends commands and reads all three logs.",
-    "g.db.d": "Queries the database and takes snapshots to reset a test in seconds.",
-    "ft.tools": "MCP tools", "ft.procs": "Supervised processes", "ft.state": "Per state read", "ft.mem": "Of memory at rest",
-    "flow.t": "A whole test, without leaving your editor.",
-    "f1.t": "Starts itself", "f1.d": "The MCP starts the daemon, which brings up database, server and client in the right order.",
-    "f2.t": "Connects and installs", "f2.d": "Opens FiveM, joins the server and installs the Lua bridge, which ships inside the binary.",
-    "f3.t": "Many steps, one call", "f3.d": "Stops at the first failing step and returns the final state and the new errors from all three logs.",
-    "f4.t": "Disposable database", "f4.d": "A snapshot before, a restore after: every test starts from the same place.",
-    "ui.t": "A window next to your editor.", "ui.d": "A Tauri interface with the processes, the logs and the docked game. Open it only when you want to look.",
-    "u.procs": "Processes", "u.logs": "Logs", "u.game": "Docked game", "u.ctrl": "Control", "u.client": "Console",
-    "u.procs.d": "State and origin of each process; start, stop and restart one or all.",
-    "u.logs.d": "Server, client and NUI console, read incrementally with a text filter.",
-    "u.game.d": "The FiveM window docked in the interface, as a preview, without taking focus.",
-    "u.ctrl.d": "Hands keyboard and mouse to the docked game; left Ctrl+Alt returns to preview.",
-    "u.client.d": "A command field in the Client tab that runs like F8.",
-    "u.ext": "external", "u.start": "Start", "u.stop": "Stop", "u.filter": "filter…", "u.ctrlk": "CONTROLLING · CTRL+ALT EXITS",
-    "warn": "Local development only. The bridge runs arbitrary Lua on the server and client, listens only on 127.0.0.1, and requires a token and server_mode \"development\". Never use it in production.",
-    "foot.rel": "Latest release", "foot.bug": "Report a bug",
-  };
-  const PT = { _title: document.title, copy: "Copiar", copied: "Copiado" };
-  document.querySelectorAll("[data-i18n]").forEach((el) => { if (!(el.dataset.i18n in PT)) PT[el.dataset.i18n] = el.textContent; });
-  document.querySelectorAll("[data-i18n-aria]").forEach((el) => { PT[el.dataset.i18nAria] ??= el.getAttribute("aria-label"); });
-  PT.close = "Fechar";
-  const T = { en: EN, pt: PT };
-
   const CMD = {
-    release: {
-      pt: "# 1. Baixe e extraia o zip da última release\nhttps://github.com/proelias7/fxpilot/releases/latest\n\n# 2. Na pasta extraída, crie o fxpilot.toml e troque cada <...>\nCopy-Item fxpilot.example.toml fxpilot.toml\n\n# 3. Na pasta do seu servidor, registre o MCP no Claude Code\nclaude mcp add fxpilot --scope local -- \"<pasta>\\fxpilot.exe\" --config \"<pasta>\\fxpilot.toml\" mcp",
-      en: "# 1. Download and extract the latest release zip\nhttps://github.com/proelias7/fxpilot/releases/latest\n\n# 2. In the extracted folder, create fxpilot.toml and fill in each <...>\nCopy-Item fxpilot.example.toml fxpilot.toml\n\n# 3. In your server project, register the MCP in Claude Code\nclaude mcp add fxpilot --scope local -- \"<folder>\\fxpilot.exe\" --config \"<folder>\\fxpilot.toml\" mcp",
-    },
-    build: {
-      pt: "git clone https://github.com/proelias7/fxpilot.git\ncd fxpilot\ncargo build --release\n\n# interface (opcional)\ncd ui; npm install; npm run tauri build",
-      en: "git clone https://github.com/proelias7/fxpilot.git\ncd fxpilot\ncargo build --release\n\n# interface (optional)\ncd ui; npm install; npm run tauri build",
-    },
-    prompt: {
-      pt: "Instale o fxpilot nesta máquina seguindo a seção \"Instalação (instruções para o agente)\" do README: https://github.com/proelias7/fxpilot\nPeça permissão antes de instalar qualquer coisa e não invente caminhos, senhas nem nomes de banco: o que não der para descobrir, me pergunte.",
-      en: "Install fxpilot on this machine following the \"Instalação (instruções para o agente)\" section of the README: https://github.com/proelias7/fxpilot\nAsk before installing anything and never make up paths, passwords or database names: ask me for whatever you cannot find out.",
-    },
+    release: "# 1. Download and extract the latest release zip\nhttps://github.com/proelias7/fxpilot/releases/latest\n\n# 2. In the extracted folder, create fxpilot.toml and fill in each <...>\nCopy-Item fxpilot.example.toml fxpilot.toml\n\n# 3. In your server project, register the MCP in Claude Code\nclaude mcp add fxpilot --scope local -- \"<folder>\\fxpilot.exe\" --config \"<folder>\\fxpilot.toml\" mcp",
+    build: "git clone https://github.com/proelias7/fxpilot.git\ncd fxpilot\ncargo build --release\n\n# interface (optional)\ncd ui; npm install; npm run tauri build",
+    prompt: "Install fxpilot on this machine following the \"Installation (instructions for the agent)\" section of the README: https://github.com/proelias7/fxpilot\nAsk before installing anything and never make up paths, passwords or database names: ask me for whatever you cannot find out.",
   };
   let mode = "release";
-  const renderCmd = () => { document.getElementById("cmdOut").textContent = CMD[mode][lang]; };
-
-  let lang = "";
-  try { lang = localStorage.getItem("fxpilot-lang") || ""; } catch {}
-  if (!T[lang]) lang = "pt";
-  function apply(next) {
-    lang = next;
-    const d = T[lang];
-    document.documentElement.lang = lang === "pt" ? "pt-BR" : "en";
-    document.title = d._title;
-    document.querySelectorAll("[data-i18n]").forEach((el) => { const v = d[el.dataset.i18n]; if (v) el.textContent = v; });
-    document.querySelectorAll("[data-i18n-aria]").forEach((el) => { const v = d[el.dataset.i18nAria]; if (v) el.setAttribute("aria-label", v); });
-    document.querySelectorAll(".lang button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
-    renderCmd();
-    try { localStorage.setItem("fxpilot-lang", lang); } catch {}
-  }
-  document.querySelectorAll(".lang button").forEach((b) => b.addEventListener("click", () => apply(b.dataset.lang)));
-  apply(lang);
+  const renderCmd = () => { document.getElementById("cmdOut").textContent = CMD[mode]; };
+  renderCmd();
 
   document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
     const text = document.getElementById(b.dataset.copy).textContent.trim();
@@ -722,8 +640,8 @@
       const ta = Object.assign(document.createElement("textarea"), { value: text });
       document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
     }
-    b.textContent = T[lang].copied;
-    setTimeout(() => { b.textContent = T[lang].copy; }, 1600);
+    b.textContent = "Copied";
+    setTimeout(() => { b.textContent = "Copy"; }, 1600);
   }));
 
   const ib = document.getElementById("installBtn"), box = document.getElementById("installBox");
@@ -770,7 +688,7 @@
     const g = mk("g", { class: "hnode", transform: `translate(${x} ${y})` }, hub.querySelector("#hubNodes"));
     mk("circle", { r: 34 }, g);
     mk("text", { class: "hn-count", y: 6 }, g).textContent = btn.dataset.tools.split(" ").length;
-    const label = mk("text", { y: y < 220 ? -46 : 56, "data-i18n": btn.firstElementChild.dataset.i18n }, g);
+    const label = mk("text", { y: y < 220 ? -46 : 56 }, g);
     label.textContent = btn.textContent;
     g.addEventListener("click", () => select(i, true));
     return [g, spoke, pkt];
@@ -813,7 +731,7 @@
     scenes.forEach((s, j) => s.classList.toggle("on", j === i));
     mdescs.forEach((d, j) => { d.hidden = j !== i; });
     uiSvg.setAttribute("class", `mock rv in s${i}`);
-    const list = ((lang === "en" && mtabs[i].dataset.chipsEn) || mtabs[i].dataset.chips).split("~");
+    const list = mtabs[i].dataset.chips.split("~");
     mchips.replaceChildren(...list.map((text, k) => {
       const chip = document.createElement("code");
       chip.style.setProperty("--i", k); chip.textContent = text;
@@ -821,7 +739,6 @@
     }));
   }
   mtabs.forEach((b, i) => b.addEventListener("click", () => showScene(i, true)));
-  document.querySelectorAll(".lang button").forEach((b) => b.addEventListener("click", () => showScene(scene)));
   showScene(0);
   if (!rm) setInterval(() => { if (!scenePaused && !document.hidden) showScene((scene + 1) % mtabs.length); }, 5500);
 
@@ -835,7 +752,7 @@
     mk("circle", { r: 22 }, g);
     mk("use", { href: `#${logo}`, x: -12, y: -12, width: 24, height: 24, style: `fill:${fill || "#eef1ef"}` }, g);
     const s = 0.02 + i * 0.02;
-    mk("circle", { class: "pkt", r: 5, fill: fill || "#7ee0b4", "data-path": `sig${i}`, "data-a": `${s} ${s + 0.07}` }, pktG);
+    mk("circle", { class: "pkt", r: 5, fill: fill || "#f78135", "data-path": `sig${i}`, "data-a": `${s} ${s + 0.07}` }, pktG);
   });
   const anims = [...stage.querySelectorAll("[data-a]")].map((el) => [el, el.dataset.a.split(" ").map(Number), el.dataset.path && document.getElementById(el.dataset.path)]);
   const steps = story.querySelectorAll(".step"), bars = story.querySelectorAll(".step-bars i");

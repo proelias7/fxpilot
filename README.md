@@ -1,126 +1,128 @@
 # fxpilot
 
-Ambiente local de desenvolvimento FiveM para trabalhar com agentes de IA. Sobe banco, FXServer e client, junta os logs e dá ao agente um MCP para controlar o game e as NUIs sem usar teclado, mouse nem o foco da janela.
+Local FiveM development environment for working with AI agents. It starts the database, FXServer and client, gathers the logs, and gives the agent an MCP to drive the game and the NUIs without using your keyboard, mouse or window focus.
 
-Uso exclusivo em desenvolvimento local. A bridge executa Lua arbitrário no servidor e no client.
+**Website:** https://proelias7.github.io/fxpilot/
 
-## Partes
+For local development only. The bridge runs arbitrary Lua on the server and the client.
 
-| Parte | Onde | O que faz |
+## Parts
+
+| Part | Where | What it does |
 |---|---|---|
-| Núcleo | `src/` (Rust) | Um binário com três modos: `mcp`, `daemon` e `install` |
-| Bridge | `bridge/agent_bridge/` (Lua) | Resource que executa as ações no game; vai embutida no binário |
-| Interface | `ui/` (Tauri + React) | Janela com estado dos processos, logs e o game encaixado |
+| Core | `src/` (Rust) | One binary with three modes: `mcp`, `daemon` and `install` |
+| Bridge | `bridge/agent_bridge/` (Lua) | Resource that runs the actions in the game; embedded in the binary |
+| Interface | `ui/` (Tauri + React) | Window with process state, logs and the docked game |
 
-## Como funciona
+## How it works
 
-- **Ações no client:** o núcleo fala com o DevTools da NUI do FiveM (`localhost:13172`) e chama um NUI callback da bridge. Não passa pelo servidor; cerca de 10 ms por chamada.
-- **Lua no servidor:** rota HTTP da bridge em `http://127.0.0.1:30120/agent_bridge/`, protegida por token e restrita a `127.0.0.1` e a `server_mode "development"`. Cerca de 50 ms.
-- **NUI:** clique, tecla e leitura de DOM vão pelo DevTools, sem mover o cursor.
-- **Daemon:** processo residente, dono do banco e do FXServer que ele iniciar. Expõe uma API local (`daemon.listen`) usada pelo MCP e pela interface. O MCP o inicia sozinho quando precisa.
-- **Logs do servidor:** completos quando o fxpilot inicia o servidor (saída do processo, também gravada em `logs/server.log`). Com o servidor iniciado por fora, só o que a bridge capturou desde que subiu.
+- **Client actions:** the core talks to the FiveM NUI DevTools (`localhost:13172`) and calls a bridge NUI callback. It does not go through the server; about 10 ms per call.
+- **Server Lua:** bridge HTTP route at `http://127.0.0.1:30120/agent_bridge/`, guarded by a token and restricted to `127.0.0.1` and `server_mode "development"`. About 50 ms.
+- **NUI:** clicks, keys and DOM reads go through DevTools, without moving the cursor.
+- **Daemon:** resident process that owns the database and any FXServer it starts. It exposes a local API (`daemon.listen`) used by the MCP and the interface. The MCP starts it on its own when needed.
+- **Server logs:** complete when fxpilot starts the server (process output, also written to `logs/server.log`). With a server started elsewhere, only what the bridge captured since it came up.
 
-## Instalação (instruções para o agente)
+## Installation (instructions for the agent)
 
-Siga na ordem. O fxpilot só roda em Windows (usa `.exe`, PowerShell e o protocolo `fivem://`). Todos os comandos são em PowerShell, a partir da pasta do repositório, salvo quando indicado. Não versione `fxpilot.toml`: ele tem os caminhos da máquina e já está no `.gitignore`.
+Follow these steps in order. fxpilot only runs on Windows (it uses `.exe`, PowerShell and the `fivem://` protocol). All commands are PowerShell, run from the repository folder unless stated otherwise. Do not commit `fxpilot.toml`: it holds the machine's paths and is already in `.gitignore`.
 
-Nunca invente caminhos, senhas ou nomes de banco. O que não der para descobrir com os comandos abaixo, pergunte ao usuário.
+Never make up paths, passwords or database names. Whatever you cannot find out with the commands below, ask the user.
 
-### 1. Pré-requisitos
+### 1. Prerequisites
 
-Confira cada um e instale o que faltar, pedindo permissão ao usuário antes de instalar:
+Check each one and install what is missing, asking the user for permission before installing:
 
-| Item | Como conferir | Se faltar |
+| Item | How to check | If missing |
 |---|---|---|
 | Git | `git --version` | `winget install Git.Git` |
-| Visual Studio Build Tools (C++), exigido pelo Rust no Windows | `& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath` (sem saída = falta) | `winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
+| Visual Studio Build Tools (C++), required by Rust on Windows | `& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath` (no output = missing) | `winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
 | Rust | `cargo --version` | `winget install Rustlang.Rustup` |
-| Node.js 20+ (só para a interface e os testes) | `node --version` | `winget install OpenJS.NodeJS.LTS` |
-| Servidor FiveM local com FXServer | pergunte a pasta ao usuário (é a que tem `server.cfg` e `resources/`) | — |
-| MariaDB ou MySQL | `Get-Command mysqld -ErrorAction SilentlyContinue` ou `Get-ChildItem "$env:ProgramFiles\MariaDB*\bin\mysqld.exe"`; se não achar, pergunte ao usuário | — |
-| Client FiveM | `Test-Path "$env:LOCALAPPDATA\FiveM\FiveM.exe"` | — |
+| Node.js 20+ (only for the interface and the tests) | `node --version` | `winget install OpenJS.NodeJS.LTS` |
+| Local FiveM server with FXServer | ask the user for the folder (the one with `server.cfg` and `resources/`) | — |
+| MariaDB or MySQL | `Get-Command mysqld -ErrorAction SilentlyContinue` or `Get-ChildItem "$env:ProgramFiles\MariaDB*\bin\mysqld.exe"`; if not found, ask the user | — |
+| FiveM client | `Test-Path "$env:LOCALAPPDATA\FiveM\FiveM.exe"` | — |
 
-Depois de instalar Rust ou Node, abra um novo PowerShell para o `PATH` ser atualizado.
+After installing Rust or Node, open a new PowerShell so the `PATH` is updated.
 
-### 1.1 Baixar o repositório
+### 1.1 Get the repository
 
-Se ainda não estiver nele:
+If you are not in it yet:
 
 ```powershell
 git clone https://github.com/proelias7/fxpilot.git
 cd fxpilot
 ```
 
-### 2. Conferir o cfg do servidor
+### 2. Check the server cfg
 
-O cfg que o servidor carrega no `+exec` precisa ter estas três linhas. Não invente valores: se alguma faltar, mostre ao usuário e peça para ele definir.
+The cfg the server loads with `+exec` must have these three lines. Do not make up values: if any is missing, show it to the user and ask them to set it.
 
 ```cfg
-set rcon_password "uma-senha"
-set mysql_connection_string "server=127.0.0.1;uid=root;password=;database=nome_do_banco;port=3306"
+set rcon_password "a-password"
+set mysql_connection_string "server=127.0.0.1;uid=root;password=;database=database_name;port=3306"
 set server_mode "development"
 ```
 
-Sem `server_mode "development"` a bridge não abre a rota de Lua no servidor. Nunca ponha essa linha num cfg de produção.
+Without `server_mode "development"` the bridge does not open the server Lua route. Never put this line in a production cfg.
 
-Para `game_screenshot`, o servidor precisa da resource `screenshot-basic` iniciada.
+For `game_screenshot`, the server needs the `screenshot-basic` resource started.
 
-### 3. Criar o `fxpilot.toml`
+### 3. Create `fxpilot.toml`
 
 ```powershell
 Copy-Item fxpilot.example.toml fxpilot.toml
 ```
 
-Troque cada `<...>` pelo caminho real, usando `/`, e confira as demais chaves. Para converter um caminho do Windows:
+Replace each `<...>` with the real path, using `/`, and check the other keys. To convert a Windows path:
 
 ```powershell
 "$env:LOCALAPPDATA\FiveM\FiveM.exe" -replace '\\', '/'
 ```
 
-Chaves:
+Keys:
 
-| Chave | Valor |
+| Key | Value |
 |---|---|
-| `server.dir` | pasta do servidor |
-| `server.exe` | FXServer relativo a `server.dir` |
-| `server.args` | os mesmos argumentos que o usuário já usa para subir o servidor (veja o `.bat`/`.cmd` dele) |
-| `server.cfg` | o cfg do `+exec`, relativo a `server.dir` |
-| `server.endpoint` | `127.0.0.1:<porta do endpoint_add_tcp>` |
-| `server.bridge_dir` | uma pasta dentro de `resources/`; o fxpilot cria `agent_bridge` nela |
-| `db.bin_dir` | pasta que contém `mysqld.exe`, `mysqldump.exe` e `mysql.exe` |
-| `client.exe` | caminho completo do `FiveM.exe` |
-| `client.devtools` | deixe `127.0.0.1:13172` (DevTools da NUI do FiveM) |
-| `daemon.listen` | deixe `127.0.0.1:30125`, ou outra porta livre |
+| `server.dir` | server folder |
+| `server.exe` | FXServer, relative to `server.dir` |
+| `server.args` | the same arguments the user already uses to start the server (see their `.bat`/`.cmd`) |
+| `server.cfg` | the `+exec` cfg, relative to `server.dir` |
+| `server.endpoint` | `127.0.0.1:<endpoint_add_tcp port>` |
+| `server.bridge_dir` | a folder inside `resources/`; fxpilot creates `agent_bridge` in it |
+| `db.bin_dir` | folder that contains `mysqld.exe`, `mysqldump.exe` and `mysql.exe` |
+| `client.exe` | full path to `FiveM.exe` |
+| `client.devtools` | leave `127.0.0.1:13172` (FiveM NUI DevTools) |
+| `daemon.listen` | leave `127.0.0.1:30125`, or another free port |
 
-O fxpilot grava ao lado do `fxpilot.toml` o token (`.bridge-token`), os logs (`logs/`) e os snapshots do banco (`snapshots/`). Sem `--config`, ele procura `fxpilot.toml` na pasta atual.
+Next to `fxpilot.toml`, fxpilot writes the token (`.bridge-token`), the logs (`logs/`) and the database snapshots (`snapshots/`). Without `--config`, it looks for `fxpilot.toml` in the current folder.
 
-### 4. Compilar
+### 4. Build
 
-Para pular a compilação, baixe o zip da [última release](https://github.com/proelias7/fxpilot/releases/latest): ele traz `fxpilot.exe`, `fxpilot-ui.exe` e o `fxpilot.example.toml`. Extraia numa pasta, crie o `fxpilot.toml` ao lado dos executáveis e use essa pasta como `<repo>\target\release` nos passos seguintes (o `--config` aponta para o `fxpilot.toml` dela). Nesse caso Rust e Node não são necessários.
+To skip building, download the zip from the [latest release](https://github.com/proelias7/fxpilot/releases/latest): it ships `fxpilot.exe`, `fxpilot-ui.exe` and `fxpilot.example.toml`. Extract it to a folder, create `fxpilot.toml` next to the executables, and use that folder as `<repo>\target\release` in the next steps (`--config` points to its `fxpilot.toml`). In that case Rust and Node are not needed.
 
 ```powershell
 cargo build --release
 ```
 
-Interface (opcional, precisa de Node.js e do WebView2, que já vem no Windows 10/11 atualizado):
+Interface (optional, needs Node.js and WebView2, which ships with an up-to-date Windows 10/11):
 
 ```powershell
 cd ui; npm install; npm run tauri build
 ```
 
-O núcleo sai em `target/release/fxpilot.exe` e a interface em `ui/src-tauri/target/release/fxpilot-ui.exe`. A interface acha o `fxpilot.toml` subindo as pastas a partir do executável, ou pela variável `FXPILOT_CONFIG`.
+The core ends up in `target/release/fxpilot.exe` and the interface in `ui/src-tauri/target/release/fxpilot-ui.exe`. The interface finds `fxpilot.toml` by walking up the folders from the executable, or through the `FXPILOT_CONFIG` variable.
 
-### 5. Registrar o MCP no Claude Code
+### 5. Register the MCP in Claude Code
 
-Rode na pasta do projeto do servidor, com os caminhos absolutos deste repositório:
+Run it in the server project folder, with this repository's absolute paths:
 
 ```powershell
 claude mcp add fxpilot --scope local -- "<repo>\target\release\fxpilot.exe" --config "<repo>\fxpilot.toml" mcp
 ```
 
-Troque `<repo>` pelo caminho absoluto deste repositório (`(Get-Location).Path` dentro dele).
+Replace `<repo>` with this repository's absolute path (`(Get-Location).Path` inside it).
 
-Outros clientes MCP (transporte stdio), por exemplo num `.mcp.json`:
+Other MCP clients (stdio transport), for example in a `.mcp.json`:
 
 ```json
 {
@@ -133,35 +135,35 @@ Outros clientes MCP (transporte stdio), por exemplo num `.mcp.json`:
 }
 ```
 
-### 6. Verificar
+### 6. Verify
 
-O MCP só aparece depois de reiniciar a sessão do cliente. Então, pelas tools:
+The MCP only shows up after the client session restarts. Then, through the tools:
 
-1. `env_status` — mostra banco, servidor e client.
-2. Se o banco não estiver no ar, `env_control` com `target: db`, `action: start`. Depois, se o servidor não estiver no ar, `target: server`, `action: start`. (`target: all` sobe banco, servidor e client, nessa ordem.)
-3. `game_connect` — abre o FiveM, conecta e instala a bridge. O usuário escolhe o personagem, ou use `nui_snapshot` e `nui_click` na tela de seleção.
-4. `game_state` — deve devolver posição e vida do player.
+1. `env_status` — shows database, server and client.
+2. If the database is not up, `env_control` with `target: db`, `action: start`. Then, if the server is not up, `target: server`, `action: start`. (`target: all` starts database, server and client, in that order.)
+3. `game_connect` — opens FiveM, connects and installs the bridge. The user picks the character, or use `nui_snapshot` and `nui_click` on the selection screen.
+4. `game_state` — should return the player's position and health.
 
-Se o servidor já estiver rodando por fora, `fxpilot.exe --config fxpilot.toml install` só instala a bridge.
+If the server is already running on its own, `fxpilot.exe --config fxpilot.toml install` only installs the bridge.
 
-## Tools do MCP
+## MCP tools
 
-| Grupo | Tools |
+| Group | Tools |
 |---|---|
 | Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect` |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
-| Ambiente | `env_status`, `env_control`, `server_command`, `logs` |
-| Banco | `db_query`, `db_snapshot`, `db_restore`, `db_snapshots` |
+| Environment | `env_status`, `env_control`, `server_command`, `logs` |
+| Database | `db_query`, `db_snapshot`, `db_restore`, `db_snapshots` |
 
-`game_run` executa vários passos numa chamada, para no primeiro que falha e devolve o estado final do player e os erros novos dos três logs.
+`game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs.
 
-## Cuidados
+## Caveats
 
-- Número vindo de JSON chega ao Lua como inteiro. Antes de passar a uma native com parâmetro float, some `+ 0.0`.
-- Parar o daemon com o servidor iniciado por ele deixa o FXServer sem ter para onde escrever. Pare o servidor antes (`env_control`).
-- `db_restore` sobrescreve o banco atual com o snapshot.
+- A number coming from JSON reaches Lua as an integer. Before passing it to a native with a float parameter, add `+ 0.0`.
+- Stopping the daemon while it owns the server leaves FXServer with nowhere to write. Stop the server first (`env_control`).
+- `db_restore` overwrites the current database with the snapshot.
 
-## Testes
+## Tests
 
 ```powershell
 cargo test
@@ -171,20 +173,20 @@ cargo test
 node tests/e2e.mjs --reconnect
 ```
 
-`cargo test` cobre as partes puras do núcleo. `tests/e2e.mjs` exercita as tools pelo MCP e exige o ambiente no ar, com o personagem dentro do jogo. Ele foi escrito contra um servidor específico (painel, comandos e tela de login próprios): em outro servidor, parte dos testes precisa de ajuste. Com `--reconnect` ele também derruba o client pelo servidor e testa a volta, escolhendo no login o personagem de `FXPILOT_E2E_CHARACTER`.
+`cargo test` covers the pure parts of the core. `tests/e2e.mjs` exercises the tools through the MCP and needs the environment up, with the character in game. It was written against a specific server (its own panel, commands and login screen): on another server, some tests need adjusting. With `--reconnect` it also drops the client from the server and tests the way back, picking the `FXPILOT_E2E_CHARACTER` character at login.
 
 ## Releases
 
-Atualize a versão em `Cargo.toml`, `ui/src-tauri/Cargo.toml`, `ui/src-tauri/tauri.conf.json` e `ui/package.json`, registre no `CHANGELOG.md` e crie a tag:
+Update the version in `Cargo.toml`, `ui/src-tauri/Cargo.toml`, `ui/src-tauri/tauri.conf.json` and `ui/package.json`, add it to `CHANGELOG.md` and create the tag:
 
 ```powershell
 git tag v0.1.1; git push origin v0.1.1
 ```
 
-Ou, sem push de tag: Actions → Release → Run workflow, com `tag` = `v0.1.1` (o workflow cria a tag no commit escolhido).
+Or, without pushing a tag: Actions → Release → Run workflow, with `tag` = `v0.1.1` (the workflow creates the tag on the chosen commit).
 
-O workflow `Release` compila no Windows e publica o zip com `fxpilot.exe` e `fxpilot-ui.exe`.
+The `Release` workflow builds on Windows and publishes the zip with `fxpilot.exe` and `fxpilot-ui.exe`.
 
-## Licença
+## License
 
-[MIT](LICENSE). Contribuições são bem-vindas por issues e pull requests.
+[MIT](LICENSE). Contributions are welcome through issues and pull requests.
