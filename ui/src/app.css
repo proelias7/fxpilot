@@ -60,19 +60,26 @@ input {
   height: 100%;
 }
 
-/* Barra de processos */
-.bar {
+/* Área de cima: estados na lateral esquerda, preview do game à direita. Os logs ficam embaixo. */
+.workspace {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  padding: 7px 10px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  flex: 0 0 58%;
+  min-height: 0;
+  gap: 8px;
+  padding: 8px;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 0 210px;
+  min-height: 0;
+  overflow: auto;
 }
 
 .brand {
-  margin: 0;
+  margin: 2px 2px 2px;
   font-size: 13px;
   font-weight: 650;
   letter-spacing: 0.01em;
@@ -80,28 +87,34 @@ input {
 
 .procs {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 6px;
+  flex-direction: column;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
-  flex: 1;
 }
 
 .proc {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 4px 0 9px;
+  gap: 9px;
+  padding: 8px 6px 8px 11px;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--ground);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.proc-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
 }
 
 .dot {
-  width: 7px;
-  height: 7px;
+  flex: none;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--down);
 }
@@ -116,12 +129,20 @@ input {
 
 .proc-state {
   color: var(--muted);
-  font-size: 12px;
+  font: 11px/1.4 var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .proc-actions {
   display: flex;
-  margin-left: 2px;
+}
+
+.side-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
 }
 
 .icon-btn {
@@ -214,16 +235,20 @@ button:disabled {
   color: oklch(0.93 0.03 25);
 }
 
-/* Palco do game */
-/* O palco tem a proporção do game (16:9) na largura da janela; em janela larga, para em 45% da altura. */
+/* Palco do game: ocupa o resto da área de cima; o game encaixa em 16:9 centralizado nele. */
 .stage {
   position: relative;
-  flex: none;
-  aspect-ratio: 16 / 9;
-  max-height: 45%;
+  flex: 1;
+  min-width: 0;
   display: grid;
   place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
   background: oklch(0.16 0.006 255);
+}
+
+.stage[data-docked] {
+  border-color: var(--up);
 }
 
 .stage-empty {
@@ -258,8 +283,11 @@ button:disabled {
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  margin: 0 8px 8px;
   background: var(--panel);
-  border-top: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
 }
 
 .logs-bar {
