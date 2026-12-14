@@ -3,6 +3,7 @@
 
 use crate::config::Config;
 use crate::logbuf::{LogBuf, clean};
+use crate::proc::NoWindow;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -14,9 +15,6 @@ use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
-
-/// Sem janela de console para os processos filhos.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct Supervisor {
     cfg: Arc<Config>,
@@ -50,7 +48,7 @@ async fn kill_under(dir: &str) -> Result<()> {
         "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', 'OrdinalIgnoreCase') }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
         dir.replace('/', "\\").replace('\'', "''")
     );
-    Command::new("powershell").args(["-NoProfile", "-Command", &script]).creation_flags(CREATE_NO_WINDOW).status().await?;
+    Command::new("powershell").args(["-NoProfile", "-Command", &script]).no_window().status().await?;
     Ok(())
 }
 
@@ -105,7 +103,7 @@ impl Supervisor {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
+            .no_window()
             .spawn()
             .context("não iniciei o mysqld")?;
         *self.db.lock().await = Some(child);
@@ -126,7 +124,7 @@ impl Supervisor {
             .args(["-h", m.get("server").map_or("127.0.0.1", String::as_str), "-P", m.get("port").map_or("3306", String::as_str)])
             .args(["-u", m.get("uid").map_or("root", String::as_str), "shutdown"])
             .env("MYSQL_PWD", m.get("password").map_or("", String::as_str))
-            .creation_flags(CREATE_NO_WINDOW)
+            .no_window()
             .status()
             .await
             .context("não rodei o mysqladmin")?;
@@ -143,14 +141,15 @@ impl Supervisor {
             return Ok("o servidor já estava rodando");
         }
         std::fs::create_dir_all(self.cfg.dir.join("logs"))?;
-        let file = Arc::new(StdMutex::new(std::fs::OpenOptions::new().create(true).append(true).open(self.cfg.dir.join("logs/server.log"))?));
+        let file =
+            Arc::new(StdMutex::new(std::fs::OpenOptions::new().create(true).append(true).open(self.cfg.dir.join("logs/server.log"))?));
         let mut child = Command::new(self.cfg.server.dir.join(&self.cfg.server.exe))
             .args(&self.cfg.server.args)
             .current_dir(&self.cfg.server.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
+            .no_window()
             .spawn()
             .context("não iniciei o FXServer")?;
         self.server_log.lock().unwrap().push("──────── fxpilot: servidor iniciado ────────".into());
@@ -203,7 +202,11 @@ impl Supervisor {
             return Ok("o FiveM já estava aberto (use game_connect para entrar no servidor)");
         }
         // Pelo Explorer: o FiveM se recusa a abrir como processo filho de outro programa.
-        Command::new("explorer.exe").arg(format!("fivem://connect/{}", self.cfg.server.endpoint)).status().await.context("não abri o FiveM")?;
+        Command::new("explorer.exe")
+            .arg(format!("fivem://connect/{}", self.cfg.server.endpoint))
+            .status()
+            .await
+            .context("não abri o FiveM")?;
         if !wait_port(&self.cfg.client.devtools, true, 120).await {
             bail!("o FiveM não abriu em 120 s");
         }

@@ -107,7 +107,9 @@ mod tests {
 
     #[test]
     fn le_convars_do_cfg_do_servidor() {
-        let cfg = config_com_cfg("# comentario\nset rcon_password \"segredo\"\n  set mysql_connection_string \"server=127.0.0.1;uid=root;password=p=1;database=fivem;port=3307\"\n");
+        let cfg = config_com_cfg(
+            "# comentario\nset rcon_password \"segredo\"\n  set mysql_connection_string \"server=127.0.0.1;uid=root;password=p=1;database=fivem;port=3307\"\n",
+        );
         assert_eq!(cfg.convar("rcon_password").unwrap(), "segredo");
         let m = cfg.mysql().unwrap();
         assert_eq!(m["server"], "127.0.0.1");

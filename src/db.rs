@@ -1,6 +1,7 @@
 //! Banco do servidor local: consulta SQL e snapshots (mysqldump) para resetar o estado de um teste.
 
 use crate::config::Config;
+use crate::proc::NoWindow;
 use anyhow::{Context, Result, bail};
 use mysql_async::prelude::Queryable;
 use serde_json::{Value, json};
@@ -8,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::process::Command;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_ROWS: usize = 500;
 
 pub struct Db {
@@ -59,11 +59,17 @@ impl Db {
         let rows: Vec<Value> = all
             .into_iter()
             .take(MAX_ROWS)
-            .map(|row| Value::Object(columns.iter().cloned().zip(row.unwrap().into_iter().zip(&numeric).map(|(v, n)| to_json(v, *n))).collect()))
+            .map(|row| {
+                Value::Object(columns.iter().cloned().zip(row.unwrap().into_iter().zip(&numeric).map(|(v, n)| to_json(v, *n))).collect())
+            })
             .collect();
         drop(result);
         conn.disconnect().await?;
-        Ok(if columns.is_empty() { json!({ "affected": affected }) } else { json!({ "rows": rows, "total": total, "truncated": total > MAX_ROWS }) })
+        Ok(if columns.is_empty() {
+            json!({ "affected": affected })
+        } else {
+            json!({ "rows": rows, "total": total, "truncated": total > MAX_ROWS })
+        })
     }
 
     fn snapshot_path(&self, name: &str) -> Result<PathBuf> {
@@ -81,7 +87,7 @@ impl Db {
         cmd.args(["-h", m.get("server").map_or("127.0.0.1", String::as_str), "-P", m.get("port").map_or("3306", String::as_str)])
             .args(["-u", m.get("uid").map_or("root", String::as_str)])
             .env("MYSQL_PWD", m.get("password").map_or("", String::as_str))
-            .creation_flags(CREATE_NO_WINDOW);
+            .no_window();
         Ok((cmd, m.get("database").cloned().context("mysql_connection_string sem database")?))
     }
 
@@ -89,7 +95,12 @@ impl Db {
     pub async fn snapshot(&self, name: &str) -> Result<Value> {
         let path = self.snapshot_path(name)?;
         let (mut cmd, database) = self.tool("mysqldump.exe")?;
-        let out = cmd.args(["--single-transaction", "--routines", "--triggers"]).arg(format!("--result-file={}", path.display())).arg(database).output().await?;
+        let out = cmd
+            .args(["--single-transaction", "--routines", "--triggers"])
+            .arg(format!("--result-file={}", path.display()))
+            .arg(database)
+            .output()
+            .await?;
         if !out.status.success() {
             bail!("mysqldump falhou: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
