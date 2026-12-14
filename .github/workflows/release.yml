@@ -7,6 +7,14 @@ on:
     paths:
       - ".github/workflows/release.yml"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag a criar e publicar (ex.: v0.1.1). Vazio só compila."
+        required: false
+        default: ""
+
+env:
+  TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
 
 permissions:
   contents: write
@@ -46,7 +54,7 @@ jobs:
       - name: Empacotar
         shell: pwsh
         run: |
-          $name = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev" }
+          $name = if ($env:TAG) { $env:TAG } else { "dev" }
           $out = "fxpilot-$name-windows-x64"
           New-Item -ItemType Directory $out | Out-Null
           Copy-Item target/release/fxpilot.exe $out/
@@ -61,8 +69,10 @@ jobs:
           path: ${{ env.ZIP }}
 
       - name: Publicar release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(env.TAG, 'v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
           files: ${{ env.ZIP }}
           generate_release_notes: true
