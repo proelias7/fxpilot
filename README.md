@@ -178,7 +178,7 @@ node tests/e2e.mjs --reconnect
 Atualize a versão em `Cargo.toml`, `ui/src-tauri/Cargo.toml`, `ui/src-tauri/tauri.conf.json` e `ui/package.json`, registre no `CHANGELOG.md` e crie a tag:
 
 ```powershell
-git tag v0.1.0; git push origin v0.1.0
+git tag v0.1.1; git push origin v0.1.1
 ```
 
 O workflow `Release` compila no Windows e publica o zip com `fxpilot.exe` e `fxpilot-ui.exe`.
