@@ -148,6 +148,25 @@ input {
   gap: 6px;
 }
 
+.side-actions .btn {
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+/* Botão "Banco de Dados": linha inteira, com ícone. */
+.side-actions .wide {
+  grid-column: 1 / -1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.side-actions .wide svg {
+  width: 15px;
+  height: 15px;
+}
+
 .icon-btn {
   display: grid;
   place-items: center;

@@ -281,7 +281,11 @@ export default function App() {
             <button className="btn" disabled={busy !== null || !status || !Object.values(status).some((p) => p.running)} onClick={() => run("all", "stop")}>
               Parar tudo
             </button>
-            <button className="btn" disabled={!status?.db.running} onClick={openEditor} title="Abre o HeidiSQL já conectado no banco do servidor">
+            <button className="btn wide" disabled={!status?.db.running} onClick={openEditor} title="Abre o HeidiSQL já conectado no banco do servidor">
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
+                <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
+                <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
+              </svg>
               Banco de Dados
             </button>
           </div>
