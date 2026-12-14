@@ -167,6 +167,15 @@ input {
   height: 15px;
 }
 
+.side-label {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
 .icon-btn {
   display: grid;
   place-items: center;
@@ -291,13 +300,7 @@ button:disabled {
   text-wrap: pretty;
 }
 
-.undock {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  display: flex;
-  gap: 8px;
-}
+
 
 /* Logs */
 .logs {

@@ -289,6 +289,18 @@ export default function App() {
               Banco de Dados
             </button>
           </div>
+          {/* Na lateral, não no preview: a janela do FiveM encaixada fica por cima de tudo na área dele. */}
+          {docked && (
+            <div className="side-actions">
+              <span className="side-label">Game</span>
+              <button className="btn" onClick={takeControl} disabled={controlling} title="Passa teclado e mouse para o game encaixado. Ctrl+Alt devolve.">
+                {controlling ? "Ctrl+Alt sai" : "Controlar"}
+              </button>
+              <button className="btn" onClick={toggleDock} title="Devolve o game à janela própria">
+                Soltar game
+              </button>
+            </div>
+          )}
         </aside>
 
         <main className="stage" ref={stageRef} data-docked={docked ? "" : undefined}>
@@ -309,16 +321,6 @@ export default function App() {
                   Iniciar FiveM
                 </button>
               )}
-            </div>
-          )}
-          {docked && (
-            <div className="undock">
-              <button className="btn" onClick={takeControl} disabled={controlling} title="Passa teclado e mouse para o game encaixado. Ctrl+Alt devolve.">
-                {controlling ? "Ctrl+Alt para sair" : "Controlar"}
-              </button>
-              <button className="btn" onClick={toggleDock} title="Devolve o game à janela própria">
-                Soltar game
-              </button>
             </div>
           )}
         </main>
