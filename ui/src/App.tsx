@@ -226,7 +226,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="bar">
-        <h1 className="brand">fxpilot</h1>
+        <h1 className="brand"><img src="/logo.svg" alt="" width={22} height={22} />fxpilot</h1>
         <ul className="procs">
           {PROCS.map(({ id, label }) => {
             const p = status?.[id];
