@@ -1,0 +1,19 @@
+# Changelog
+
+Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem [SemVer](https://semver.org/lang/pt-BR/).
+
+## [0.1.0] - 2026-12-14
+
+Primeira versão pública.
+
+### Adicionado
+
+- Núcleo em Rust com três modos: `mcp`, `daemon` e `install`.
+- Servidor MCP com tools de game (`game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`), NUI (`nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot`), ambiente (`env_status`, `env_control`, `server_command`, `logs`) e banco (`db_query`, `db_snapshot`, `db_restore`, `db_snapshots`).
+- Daemon residente que supervisiona banco, FXServer e client, com API local.
+- Bridge Lua (`agent_bridge`) embutida no binário.
+- Interface Tauri + React com estado dos processos, logs e o game encaixado.
+- Release automática para Windows ao criar uma tag `v*`.
+- Licença MIT.
+
+[0.1.0]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.0

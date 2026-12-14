@@ -173,6 +173,16 @@ node tests/e2e.mjs --reconnect
 
 `cargo test` cobre as partes puras do núcleo. `tests/e2e.mjs` exercita as tools pelo MCP e exige o ambiente no ar, com o personagem dentro do jogo. Ele foi escrito contra um servidor específico (painel, comandos e tela de login próprios): em outro servidor, parte dos testes precisa de ajuste. Com `--reconnect` ele também derruba o client pelo servidor e testa a volta, escolhendo no login o personagem de `FXPILOT_E2E_CHARACTER`.
 
+## Releases
+
+Atualize a versão em `Cargo.toml`, `ui/src-tauri/Cargo.toml`, `ui/src-tauri/tauri.conf.json` e `ui/package.json`, registre no `CHANGELOG.md` e crie a tag:
+
+```powershell
+git tag v0.1.0; git push origin v0.1.0
+```
+
+O workflow `Release` compila no Windows e publica o zip com `fxpilot.exe` e `fxpilot-ui.exe`.
+
 ## Licença
 
 [MIT](LICENSE). Contribuições são bem-vindas por issues e pull requests.
