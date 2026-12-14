@@ -71,6 +71,8 @@ Preencha com os caminhos reais, usando `/`:
 
 ### 4. Compilar
 
+Para pular a compilação, baixe o zip da [última release](https://github.com/proelias7/fxpilot/releases/latest): ele traz `fxpilot.exe`, `fxpilot-ui.exe` e o `fxpilot.example.toml`. Extraia numa pasta, crie o `fxpilot.toml` ao lado dos executáveis e use essa pasta como `<repo>\target\release` nos passos seguintes (o `--config` aponta para o `fxpilot.toml` dela). Nesse caso Rust e Node não são necessários.
+
 ```powershell
 cargo build --release
 ```
