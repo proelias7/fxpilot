@@ -6,6 +6,7 @@ mod db;
 mod game;
 mod logbuf;
 mod mcp;
+mod proc;
 mod supervisor;
 
 use anyhow::{Result, bail};

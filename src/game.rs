@@ -5,13 +5,13 @@ use crate::bridge::Bridge;
 use crate::cdp::{Cdp, Place};
 use crate::config::Config;
 use crate::logbuf::clean;
-use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
 
@@ -71,19 +71,9 @@ pub enum Step {
     /// Pausa fixa. Prefira wait_until ou nui_wait.
     Sleep { ms: u64 },
     /// Clica num elemento da NUI da resource, achado por texto visível ou seletor CSS. Espera o elemento aparecer (padrão 2000 ms).
-    NuiClick {
-        resource: String,
-        text: Option<String>,
-        selector: Option<String>,
-        timeout_ms: Option<u64>,
-    },
+    NuiClick { resource: String, text: Option<String>, selector: Option<String>, timeout_ms: Option<u64> },
     /// Espera um elemento da NUI ficar visível, sem clicar (padrão 5000 ms).
-    NuiWait {
-        resource: String,
-        text: Option<String>,
-        selector: Option<String>,
-        timeout_ms: Option<u64>,
-    },
+    NuiWait { resource: String, text: Option<String>, selector: Option<String>, timeout_ms: Option<u64> },
     /// Acrescenta texto a um campo da NUI: o do seletor, ou o último clicado com nui_click.
     NuiType { text: String, resource: Option<String>, selector: Option<String> },
     /// Envia uma tecla à NUI que está com o foco do jogo (não edita campos de texto; para isso use nui_type): Escape, Enter, Tab, Backspace, Delete, Space, ArrowUp/Down/Left/Right ou um caractere.
@@ -231,7 +221,8 @@ impl Game {
             }
         }
         let body = json!({ "action": action, "args": args }).to_string();
-        let expr = format!("fetch('https://agent_bridge/run', {{ method: 'POST', body: {} }}).then(r => r.json())", serde_json::to_string(&body)?);
+        let expr =
+            format!("fetch('https://agent_bridge/run', {{ method: 'POST', body: {} }}).then(r => r.json())", serde_json::to_string(&body)?);
         timeout(Duration::from_secs(120), self.cdp.eval("agent_bridge", &expr))
             .await
             .map_err(|_| anyhow!("a ação '{action}' não respondeu em 120 s"))?
@@ -273,15 +264,22 @@ impl Game {
         let el = self.nui_locate(resource, text, selector, timeout_ms).await?;
         let (x, y) = (el["x"].clone(), el["y"].clone());
         self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
-        self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 })).await?;
-        self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 })).await?;
+        self.cdp
+            .call("Input.dispatchMouseEvent", json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }))
+            .await?;
+        self.cdp
+            .call("Input.dispatchMouseEvent", json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }))
+            .await?;
         *self.last_nui.lock().unwrap() = Some(resource.to_string());
         Ok(json!({ "clicked": el }))
     }
 
     /// Acrescenta texto a um campo da NUI: o do seletor, ou o último clicado.
     pub async fn nui_type(&self, resource: &Option<String>, selector: &Option<String>, text: &str) -> Result<Value> {
-        let resource = resource.clone().or_else(|| self.last_nui.lock().unwrap().clone()).context("informe resource ou clique no campo antes com nui_click")?;
+        let resource = resource
+            .clone()
+            .or_else(|| self.last_nui.lock().unwrap().clone())
+            .context("informe resource ou clique no campo antes com nui_click")?;
         self.cdp.eval(&resource, &js(TYPE, &json!({ "selector": selector, "text": text }))).await
     }
 
@@ -326,7 +324,9 @@ impl Game {
         let visible: Vec<Value> = names
             .iter()
             .zip(results)
-            .filter_map(|(n, r)| r.ok().filter(|v| !v.is_null()).map(|v| json!({ "resource": n, "chars": v["chars"], "preview": v["preview"] })))
+            .filter_map(|(n, r)| {
+                r.ok().filter(|v| !v.is_null()).map(|v| json!({ "resource": n, "chars": v["chars"], "preview": v["preview"] }))
+            })
             .collect();
         Ok(json!({ "visible": visible, "loaded": names.len() }))
     }
@@ -429,10 +429,15 @@ impl Game {
     /// Linhas com cara de erro que apareceram nos três logs depois de `marks`.
     async fn errors_since(&self, marks: &Marks) -> Value {
         let mut out = serde_json::Map::new();
-        for (name, source, since) in [("server", LogSource::Server, marks.server), ("client", LogSource::Client, marks.client), ("nui", LogSource::Nui, Some(marks.nui))] {
+        for (name, source, since) in [
+            ("server", LogSource::Server, marks.server),
+            ("client", LogSource::Client, marks.client),
+            ("nui", LogSource::Nui, Some(marks.nui)),
+        ] {
             let Some(since) = since else { continue };
             if let Ok((lines, _)) = self.log_lines(source, Some(since)).await {
-                let errors: Vec<String> = lines.into_iter().filter(|l| is_error(l)).take(20).map(|l| l.chars().take(300).collect()).collect();
+                let errors: Vec<String> =
+                    lines.into_iter().filter(|l| is_error(l)).take(20).map(|l| l.chars().take(300).collect()).collect();
                 if !errors.is_empty() {
                     out.insert(name.into(), json!(errors));
                 }
@@ -454,8 +459,12 @@ impl Game {
                 sleep(Duration::from_millis(*ms)).await;
                 Ok(json!({ "ok": true }))
             }
-            Step::NuiClick { resource, text, selector, timeout_ms } => self.nui_click(resource, text, selector, timeout_ms.unwrap_or(2000)).await,
-            Step::NuiWait { resource, text, selector, timeout_ms } => self.nui_locate(resource, text, selector, timeout_ms.unwrap_or(5000)).await,
+            Step::NuiClick { resource, text, selector, timeout_ms } => {
+                self.nui_click(resource, text, selector, timeout_ms.unwrap_or(2000)).await
+            }
+            Step::NuiWait { resource, text, selector, timeout_ms } => {
+                self.nui_locate(resource, text, selector, timeout_ms.unwrap_or(5000)).await
+            }
             Step::NuiType { text, resource, selector } => self.nui_type(resource, selector, text).await,
             Step::NuiKey { key } => self.nui_key(key).await,
             Step::NuiEval { resource, code } => Ok(json!({ "value": self.cdp.eval(resource, code).await? })),

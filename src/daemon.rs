@@ -4,6 +4,7 @@
 use crate::config::Config;
 use crate::game::{Game, LogSource};
 use crate::logbuf::clean;
+use crate::proc::NoWindow;
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result};
 use axum::extract::{Path, Query, Request, State};
@@ -137,7 +138,7 @@ impl DaemonClient {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .creation_flags(0x0800_0000)
+            .no_window()
             .status()
             .await
             .context("não iniciei o daemon do fxpilot")?;
