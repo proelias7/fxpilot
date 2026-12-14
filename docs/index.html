@@ -149,34 +149,6 @@
     .stats { grid-template-columns: 1fr 1fr; gap: 32px 20px; margin-top: 48px; }
   }
 
-  /* install */
-  .cmd { display: flex; align-items: center; gap: 12px; max-width: 600px; margin: 0; padding: 8px 8px 8px 22px; border-radius: 999px;
-    border: 1px solid rgba(247,129,53, 0.45); background: rgba(247,129,53, 0.06); font-family: var(--mono); font-size: 15px; text-align: left; }
-  .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
-  .cmd code::-webkit-scrollbar { display: none; }
-  .copy { all: unset; cursor: pointer; flex: none; padding: 10px 18px; border-radius: 999px; background: var(--accent); color: #2a1206; font-family: var(--font); font-weight: 700; font-size: 14.5px; }
-  .copy:hover { background: #f99a5c; }
-  .copy:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .installbox { width: min(680px, calc(100vw - 32px)); max-height: calc(100svh - 32px); padding: 44px 24px 24px; border: 1px solid var(--line-2); border-radius: 24px;
-    background: var(--ink-2); color: var(--text); text-align: center; }
-  .installbox[open] { animation: reveal .25s ease; }
-  .installbox::backdrop { background: rgba(5, 7, 10, .72); backdrop-filter: blur(4px); }
-  .installbox .close { all: unset; cursor: pointer; position: absolute; top: 10px; right: 14px; width: 32px; height: 32px; border-radius: 999px; text-align: center; font-size: 22px; line-height: 32px; color: var(--muted); }
-  .installbox .close:hover { color: var(--text); background: rgba(255,255,255,.06); }
-  .installbox .close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .itabs { display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 18px; border-radius: 999px; border: 1px solid var(--line); }
-  .itabs button { all: unset; cursor: pointer; padding: 8px 16px; border-radius: 999px; font-family: var(--font); font-weight: 600; font-size: 14.5px; color: var(--muted); }
-  .itabs button[aria-pressed="true"] { background: var(--accent); color: #2a1206; }
-  .itabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .pbox { position: relative; border-radius: 18px; border: 1px solid rgba(247,129,53, 0.45); background: rgba(247,129,53, 0.06); text-align: left; }
-  .pbox pre { margin: 0; padding: 18px 20px 62px; font-family: var(--mono); font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .pbox .copy { position: absolute; right: 10px; bottom: 10px; }
-  @keyframes reveal { from { opacity: 0; transform: translateY(-6px); } }
-  .req { margin: 14px 0 0; color: var(--faint); font-size: 14.5px; }
-  .req a { color: var(--muted); }
-  .req a:hover { color: var(--accent); }
-  .warn { display: flex; gap: 14px; align-items: flex-start; max-width: 760px; margin-top: 56px; padding: 18px 22px; border-radius: 18px; border: 1px solid rgba(108,196,245,.4); background: rgba(108,196,245,.06); color: var(--muted); font-size: 15.5px; }
-  .warn b { color: var(--amber); }
 
   footer { padding-top: 30px; padding-bottom: 40px; color: var(--faint); font-size: 14.5px; }
   footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; }
@@ -334,7 +306,7 @@
         <!-- daemon -->
         <g class="core" id="stCore" transform="translate(150 200)">
           <circle class="core-glow" r="58"/><circle class="core-c" r="44"/>
-          <text class="core-n" y="2">fxpilot</text><text class="core-s" y="18">daemon</text>
+          <text class="core-n" y="2">fxpilot</text><text class="core-s" y="18">copilot</text>
         </g>
 
         <!-- processes -->
@@ -355,7 +327,7 @@
         <!-- game_state readout -->
         <g transform="translate(436 62)"><g class="fade" data-a=".3 .35 .44 .48">
           <rect class="st-card" width="198" height="56" rx="10"/>
-          <text class="st-k" x="12" y="20">GAME_STATE · 10 ms</text>
+          <text class="st-k" x="12" y="20">PLAYER · 10 ms</text>
           <text class="st-v" x="12" y="40">x 214.3  y -905.1  hp 200</text>
         </g></g>
         <!-- NUI panel and the click that needs no mouse -->
@@ -388,16 +360,16 @@
 
         <!-- tags that explain each beat -->
         <g transform="translate(220 -50)"><g class="fade" data-a=".08 .12 .2 .24">
-          <rect class="tag-bg" width="170" height="30" rx="15"/><text class="tag-t" x="85" y="20">env_control all</text>
+          <rect class="tag-bg" width="170" height="30" rx="15"/><text class="tag-t" x="85" y="20">one call</text>
         </g></g>
         <g transform="translate(240 -2)"><g class="fade" data-a=".26 .3 .44 .48">
-          <rect class="tag-bg" width="130" height="30" rx="15"/><text class="tag-t" x="65" y="20">DevTools · 10 ms</text>
+          <rect class="tag-bg" width="130" height="30" rx="15"/><text class="tag-t" x="65" y="20">10 ms</text>
         </g></g>
         <g transform="translate(268 240)"><g class="fade" data-a=".34 .38 .44 .48">
-          <rect class="tag-bg amber" width="140" height="30" rx="15"/><text class="tag-t amber" x="70" y="20">server Lua · 50 ms</text>
+          <rect class="tag-bg amber" width="140" height="30" rx="15"/><text class="tag-t amber" x="70" y="20">server · 50 ms</text>
         </g></g>
         <g transform="translate(220 -50)"><g class="fade" data-a=".52 .56 .68 .72">
-          <rect class="tag-bg pink" width="196" height="30" rx="15"/><text class="tag-t pink" x="98" y="20">nui_click · no mouse</text>
+          <rect class="tag-bg pink" width="196" height="30" rx="15"/><text class="tag-t pink" x="98" y="20">no mouse</text>
         </g></g>
         <g transform="translate(70 430)"><g class="fade" data-a=".86 .9">
           <rect class="tag-bg red" width="220" height="30" rx="15"/><text class="tag-t red" x="110" y="20">error sent to the agent</text>
@@ -419,13 +391,13 @@
           <text class="ch-big" x="-80" y="72">per game state read.</text>
           <text class="ch-num amber" x="340" y="40">50 ms</text>
           <text class="ch-big" x="340" y="72">per Lua run on the server.</text>
-          <text class="ch-l" x="-80" y="150">game_state, nui_click, nui_type</text>
+          <text class="ch-l" x="-80" y="150">Reading the game and using menus</text>
           <rect class="ch-bar b1" x="-80" y="162" width="30" height="14" rx="7" style="--k:0"/>
-          <text class="ch-l" x="-80" y="210">game_lua on the server</text>
+          <text class="ch-l" x="-80" y="210">Running code on the server</text>
           <rect class="ch-bar b2" x="-80" y="222" width="150" height="14" rx="7" style="--k:.15"/>
           <text class="ch-num pink" x="340" y="190">11 MB</text>
           <text class="ch-big" x="340" y="222">of memory at rest.</text>
-          <text class="ch-l" x="-80" y="290">No simulated input: the game runs unfocused and your keyboard stays yours.</text>
+          <text class="ch-l" x="-80" y="290">The game runs in the background and your keyboard stays yours.</text>
           <text class="ch-foot" x="-80" y="330">Core measurements on a local setup.</text>
         </g>
       </svg>
@@ -434,7 +406,7 @@
       <h1>fxpilot</h1>
       <p class="sub">The AI copilot for your FiveM server.</p>
       <div class="ctas">
-        <button class="btn primary" type="button" id="installBtn" aria-haspopup="dialog" aria-controls="installBox">Install</button>
+        <a class="btn primary" href="https://github.com/proelias7/fxpilot#installation-instructions-for-the-agent">Get started</a>
         <a class="btn" href="https://github.com/proelias7/fxpilot">
           <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
           <span>Star</span><span class="count" id="stars" hidden></span>
@@ -442,26 +414,16 @@
       </div>
         <ol class="steps">
           <li class="step hint on"><span>Scroll to see how it works</span><span class="arrow" aria-hidden="true">↓</span></li>
-          <li class="step"><span class="step-n">01</span><h3>Starts the whole stack.</h3><p>Database, FXServer and client, in that order, with one call. Nothing to start by hand.</p></li>
-          <li class="step"><span class="step-n">02</span><h3>Talks straight to the game.</h3><p>Player state through the NUI DevTools in 10 ms; server Lua through a local token-guarded route in 50 ms.</p></li>
-          <li class="step"><span class="step-n">03</span><h3>Clicks NUIs without a mouse.</h3><p>Clicks, keys and DOM reads without moving the cursor or stealing window focus.</p></li>
-          <li class="step"><span class="step-n">04</span><h3>Errors come to you.</h3><p>Server, client and NUI logs in one place; every action returns what broke.</p></li>
-          <li class="step"><span class="step-n">05</span><h3>Milliseconds, not seconds.</h3><p>No simulated keyboard or mouse: the game runs in the background while you code.</p></li>
+          <li class="step"><span class="step-n">01</span><h3>Starts the whole stack.</h3><p>Database, server and game come up on their own. Nothing to start by hand.</p></li>
+          <li class="step"><span class="step-n">02</span><h3>Talks straight to the game.</h3><p>Your agent reads and plays the game in milliseconds.</p></li>
+          <li class="step"><span class="step-n">03</span><h3>Clicks NUIs without a mouse.</h3><p>It uses menus and screens without moving your cursor or stealing focus.</p></li>
+          <li class="step"><span class="step-n">04</span><h3>Errors come to you.</h3><p>Every log in one place, and every action reports what broke.</p></li>
+          <li class="step"><span class="step-n">05</span><h3>Milliseconds, not seconds.</h3><p>The game runs in the background while you keep coding.</p></li>
         </ol>
         <div class="step-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       </div>
       </div>
     </div>
-      <dialog class="installbox" id="installBox" aria-labelledby="installBtn">
-        <button class="close" type="button" aria-label="Close">×</button>
-        <div class="itabs" role="group" aria-label="Format">
-          <button type="button" data-mode="release" aria-pressed="true">Release</button>
-          <button type="button" data-mode="build" aria-pressed="false">Build</button>
-          <button type="button" data-mode="prompt" aria-pressed="false">Prompt</button>
-        </div>
-        <div class="pbox"><pre id="cmdOut" aria-live="polite"></pre><button class="copy" type="button" data-copy="cmdOut">Copy</button></div>
-        <p class="req"><span>Windows · local FXServer · MariaDB or MySQL · FiveM client</span> · <a href="https://github.com/proelias7/fxpilot#installation-instructions-for-the-agent">Full guide</a></p>
-      </dialog>
   </section>
 
   <section class="sec" id="tools">
@@ -475,10 +437,10 @@
           <button type="button" aria-pressed="false" data-tools="db_query db_snapshot db_restore db_snapshots"><span>Database</span></button>
         </div>
         <p class="tdesc" aria-live="polite">
-          <span>Reads position and health, runs Lua on the client or server, and chains several steps in one call.</span>
-          <span hidden>Lists NUIs, reads the DOM, clicks, types and screenshots without touching the cursor.</span>
-          <span hidden>Starts, stops and restarts database, server and client; sends commands and reads all three logs.</span>
-          <span hidden>Queries the database and takes snapshots to reset a test in seconds.</span>
+          <span>Reads the player, runs scripts and plays a whole scenario in one go.</span>
+          <span hidden>Sees, clicks and types in the game menus without touching your mouse.</span>
+          <span hidden>Starts and stops everything, sends commands and reads the logs.</span>
+          <span hidden>Looks into the data and resets it between tests.</span>
         </p>
         <div class="tchips" id="toolChips" aria-live="polite"></div>
       </div>
@@ -489,13 +451,13 @@
         <circle class="hub-core" cx="260" cy="220" r="58"/>
         <image href="assets/logo.svg" x="244" y="176" width="32" height="32"/>
         <text class="hub-name" x="260" y="236">fxpilot</text>
-        <text class="hub-sub" x="260" y="254">MCP · stdio</text>
+        <text class="hub-sub" x="260" y="254">for AI agents</text>
         <g id="hubNodes"></g>
       </svg>
     </div>
     <div class="wrap">
       <dl class="stats">
-        <div><dt>MCP tools</dt><dd>20</dd></div>
+        <div><dt>Agent tools</dt><dd>20</dd></div>
         <div><dt>Supervised processes</dt><dd>3</dd></div>
         <div><dt>Per state read</dt><dd>10<small>ms</small></dd></div>
         <div><dt>Of memory at rest</dt><dd>11<small>MB</small></dd></div>
@@ -510,10 +472,10 @@
       <svg class="pipe" id="pipe" viewBox="0 0 1000 200" aria-hidden="true">
         <line class="pipe-track" x1="40" y1="100" x2="960" y2="100"/>
         <line class="pipe-fill" id="pipeFill" x1="40" y1="100" x2="40" y2="100"/>
-        <g class="gate" transform="translate(125 100)"><rect x="-90" y="-26" width="180" height="52" rx="26"/><text y="5">env_control</text></g>
-        <g class="gate" transform="translate(375 100)"><rect x="-90" y="-26" width="180" height="52" rx="26"/><text y="5">game_connect</text></g>
-        <g class="gate" transform="translate(625 100)"><rect x="-90" y="-26" width="180" height="52" rx="26"/><text y="5">game_run</text></g>
-        <g class="gate" transform="translate(875 100)"><rect x="-90" y="-26" width="180" height="52" rx="26"/><text y="5">db_restore</text></g>
+        <g class="gate" transform="translate(125 100)"><rect x="-90" y="-26" width="180" height="52" rx="26"/><text y="5">start</text></g>
+        <g class="gate" transform="translate(375 100)"><rect x="-90" y="-26" width="180" height="52" rx="26"/><text y="5">connect</text></g>
+        <g class="gate" transform="translate(625 100)"><rect x="-90" y="-26" width="180" height="52" rx="26"/><text y="5">play</text></g>
+        <g class="gate" transform="translate(875 100)"><rect x="-90" y="-26" width="180" height="52" rx="26"/><text y="5">reset</text></g>
         <g id="pipeCard" transform="translate(40 100)">
           <rect class="pc-bg" x="-36" y="-62" width="72" height="30" rx="15"/>
           <text class="pc-t" y="-42">test</text>
@@ -521,10 +483,10 @@
         </g>
       </svg>
       <div class="packs">
-        <div class="pack"><h3>Starts itself</h3><p>The MCP starts the daemon, which brings up database, server and client in the right order.</p></div>
-        <div class="pack"><h3>Connects and installs</h3><p>Opens FiveM, joins the server and installs the Lua bridge, which ships inside the binary.</p></div>
-        <div class="pack"><h3>Many steps, one call</h3><p>Stops at the first failing step and returns the final state and the new errors from all three logs.</p></div>
-        <div class="pack"><h3>Disposable database</h3><p>A snapshot before, a restore after: every test starts from the same place.</p></div>
+        <div class="pack"><h3>Starts itself</h3><p>Database, server and game come up in the right order.</p></div>
+        <div class="pack"><h3>Connects and installs</h3><p>Opens the game and joins your server, ready to play.</p></div>
+        <div class="pack"><h3>Many steps, one call</h3><p>Plays the scenario and stops at the first thing that breaks, with the error.</p></div>
+        <div class="pack"><h3>Disposable database</h3><p>Every test starts from the same clean data.</p></div>
       </div>
     </div>
   </section>
@@ -533,22 +495,21 @@
     <div class="wrap tools-grid">
       <div>
         <h2>A window next to your editor.</h2>
-        <p class="lead">A Tauri interface with the processes, the logs and the docked game. Open it only when you want to look.</p>
+        <p class="lead">See what is running, read the logs and watch the game. Open it only when you want to look.</p>
         <div class="tgroups mtabs" role="group" aria-label="A window next to your editor.">
-          <button type="button" aria-pressed="true" data-chips="MariaDB~FXServer~FiveM"><span>Processes</span></button>
-          <button type="button" aria-pressed="false" data-chips="server~client~NUI"><span>Logs</span></button>
-          <button type="button" aria-pressed="false" data-chips="preview~no focus"><span>Docked game</span></button>
-          <button type="button" aria-pressed="false" data-chips="Control~Ctrl+Alt"><span>Control</span></button>
-          <button type="button" aria-pressed="false" data-chips="/coords~/tp~F8"><span>Console</span></button>
+          <button type="button" aria-pressed="true"><span>Processes</span></button>
+          <button type="button" aria-pressed="false"><span>Logs</span></button>
+          <button type="button" aria-pressed="false"><span>Docked game</span></button>
+          <button type="button" aria-pressed="false"><span>Control</span></button>
+          <button type="button" aria-pressed="false"><span>Console</span></button>
         </div>
         <p class="tdesc" aria-live="polite">
-          <span>State and origin of each process; start, stop and restart one or all.</span>
-          <span hidden>Server, client and NUI console, read incrementally with a text filter.</span>
-          <span hidden>The FiveM window docked in the interface, as a preview, without taking focus.</span>
-          <span hidden>Hands keyboard and mouse to the docked game; left Ctrl+Alt returns to preview.</span>
-          <span hidden>A command field in the Client tab that runs like F8.</span>
+          <span>See what is running and start or stop it with one click.</span>
+          <span hidden>Every log in one place, easy to search.</span>
+          <span hidden>Watch the game right inside the window, without it taking over your screen.</span>
+          <span hidden>Take the wheel yourself whenever you want, and hand it back.</span>
+          <span hidden>Send game commands without opening the game console.</span>
         </p>
-        <div class="tchips" id="uiChips"></div>
       </div>
       <!-- mock of the fxpilot window: one highlight per tab -->
       <svg class="mock" id="uiSvg" viewBox="0 0 480 360" aria-hidden="true">
@@ -597,16 +558,13 @@
         </g>
         <g class="scene">
           <rect x="154" y="42" width="314" height="176" rx="13" fill="none" stroke="#6cc4f5" stroke-width="1.5" class="a"/>
-          <g class="a" style="--dl:.3s"><rect class="m-pill-amber" x="172" y="60" width="200" height="24" rx="12"/><text class="m-k m-amber" x="272" y="76" text-anchor="middle">CONTROLLING · CTRL+ALT EXITS</text></g>
+          <g class="a" style="--dl:.3s"><rect class="m-pill-amber" x="172" y="60" width="200" height="24" rx="12"/><text class="m-k m-amber" x="272" y="76" text-anchor="middle">YOU ARE PLAYING</text></g>
         </g>
         <g class="scene">
           <rect x="12" y="318" width="456" height="26" rx="8" fill="none" stroke="#f78135" stroke-width="1.5" class="a"/>
           <text class="m-mono m-mint a" x="44" y="332" style="--dl:.3s">/coords</text>
         </g>
       </svg>
-    </div>
-    <div class="wrap">
-      <div class="warn"><b>!</b><span>Local development only. The bridge runs arbitrary Lua on the server and client, listens only on 127.0.0.1, and requires a token and server_mode "development". Never use it in production.</span></div>
     </div>
   </section>
 </main>
@@ -624,36 +582,6 @@
 
 <script>
 (() => {
-  const CMD = {
-    release: "# 1. Download and extract the latest release zip\nhttps://github.com/proelias7/fxpilot/releases/latest\n\n# 2. In the extracted folder, create fxpilot.toml and fill in each <...>\nCopy-Item fxpilot.example.toml fxpilot.toml\n\n# 3. In your server project, register the MCP in Claude Code\nclaude mcp add fxpilot --scope local -- \"<folder>\\fxpilot.exe\" --config \"<folder>\\fxpilot.toml\" mcp",
-    build: "git clone https://github.com/proelias7/fxpilot.git\ncd fxpilot\ncargo build --release\n\n# interface (optional)\ncd ui; npm install; npm run tauri build",
-    prompt: "Install fxpilot on this machine following the \"Installation (instructions for the agent)\" section of the README: https://github.com/proelias7/fxpilot\nAsk before installing anything and never make up paths, passwords or database names: ask me for whatever you cannot find out.",
-  };
-  let mode = "release";
-  const renderCmd = () => { document.getElementById("cmdOut").textContent = CMD[mode]; };
-  renderCmd();
-
-  document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
-    const text = document.getElementById(b.dataset.copy).textContent.trim();
-    try { await navigator.clipboard.writeText(text); }
-    catch {
-      const ta = Object.assign(document.createElement("textarea"), { value: text });
-      document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
-    }
-    b.textContent = "Copied";
-    setTimeout(() => { b.textContent = "Copy"; }, 1600);
-  }));
-
-  const ib = document.getElementById("installBtn"), box = document.getElementById("installBox");
-  ib.addEventListener("click", () => box.showModal());
-  box.querySelector(".close").addEventListener("click", () => box.close());
-  box.addEventListener("click", (e) => { if (e.target === box) box.close(); });
-  box.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => {
-    mode = b.dataset.mode;
-    box.querySelectorAll("[data-mode]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
-    renderCmd();
-  }));
-
   const rm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // Sections fade up as they enter the viewport.
@@ -661,7 +589,7 @@
     const io = new IntersectionObserver((entries) => entries.forEach((e) => {
       if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
     }), { threshold: 0.15, rootMargin: "0px 0px -8% 0px" });
-    document.querySelectorAll(".sec h2, .tgroups, .hub, .stats, .pipe, .mock, .warn, .lead").forEach((el) => {
+    document.querySelectorAll(".sec h2, .tgroups, .hub, .stats, .pipe, .mock, .lead").forEach((el) => {
       el.classList.add("rv");
       el.style.setProperty("--d", `${([...el.parentElement.children].indexOf(el) % 6) * 80}ms`);
       io.observe(el);
@@ -723,7 +651,7 @@
 
   // Interface mock: each tab highlights its part of the window.
   const mtabs = [...document.querySelectorAll(".mtabs button")], scenes = [...document.querySelectorAll("#uiSvg .scene")];
-  const mdescs = [...document.querySelectorAll("#ui .tdesc span")], mchips = document.getElementById("uiChips"), uiSvg = document.getElementById("uiSvg");
+  const mdescs = [...document.querySelectorAll("#ui .tdesc span")], uiSvg = document.getElementById("uiSvg");
   let scene = 0, scenePaused = false;
   function showScene(i, byUser) {
     scene = i; if (byUser) scenePaused = true;
@@ -731,12 +659,6 @@
     scenes.forEach((s, j) => s.classList.toggle("on", j === i));
     mdescs.forEach((d, j) => { d.hidden = j !== i; });
     uiSvg.setAttribute("class", `mock rv in s${i}`);
-    const list = mtabs[i].dataset.chips.split("~");
-    mchips.replaceChildren(...list.map((text, k) => {
-      const chip = document.createElement("code");
-      chip.style.setProperty("--i", k); chip.textContent = text;
-      return chip;
-    }));
   }
   mtabs.forEach((b, i) => b.addEventListener("click", () => showScene(i, true)));
   showScene(0);
