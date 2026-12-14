@@ -1,0 +1,154 @@
+//! Backend da janela do fxpilot: entrega à interface o endereço do daemon e encaixa a janela do game.
+
+use serde::{Deserialize, Serialize};
+use std::net::TcpStream;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::{Manager, State, WebviewWindow, WindowEvent};
+use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowRect, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
+    SetWindowPos, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+};
+use windows::core::w;
+
+#[derive(Serialize)]
+struct DaemonInfo {
+    url: String,
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct Rect {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+/// Janela do game como estava antes de ser encaixada. Também vai para um arquivo temporário:
+/// se o fxpilot for encerrado à força com o game encaixado, a próxima execução ainda sabe devolvê-lo.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+struct Original {
+    hwnd: isize,
+    style: isize,
+    ex_style: isize,
+    owner: isize,
+    rect: [i32; 4],
+}
+
+fn state_file() -> PathBuf {
+    std::env::temp_dir().join("fxpilot-dock.json")
+}
+
+#[derive(Default)]
+struct Dock(Mutex<Option<Original>>);
+
+/// fxpilot.toml: FXPILOT_CONFIG ou o primeiro encontrado subindo a partir da pasta do executável.
+fn config_path() -> Result<PathBuf, String> {
+    if let Ok(p) = std::env::var("FXPILOT_CONFIG") {
+        return Ok(PathBuf::from(p));
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    exe.ancestors().map(|dir| dir.join("fxpilot.toml")).find(|p| p.exists()).ok_or_else(|| "fxpilot.toml não encontrado; defina FXPILOT_CONFIG".to_string())
+}
+
+/// Endereço e token da API do daemon. Sobe o daemon se ele não estiver no ar.
+#[tauri::command]
+fn daemon_info() -> Result<DaemonInfo, String> {
+    let path = config_path()?;
+    let dir = path.parent().ok_or("fxpilot.toml sem pasta")?;
+    let cfg: toml::Table = std::fs::read_to_string(&path).map_err(|e| e.to_string())?.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    let listen = cfg["daemon"]["listen"].as_str().ok_or("fxpilot.toml sem daemon.listen")?.to_string();
+    let token = std::fs::read_to_string(dir.join(".bridge-token")).map_err(|_| "token do fxpilot ainda não foi criado; rode o núcleo uma vez")?;
+
+    let addr = listen.parse().map_err(|_| "daemon.listen inválido")?;
+    if TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_err() {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let core = [exe.with_file_name("fxpilot-core.exe"), dir.join("target/release/fxpilot.exe")]
+            .into_iter()
+            .find(|p| p.exists())
+            .ok_or("executável do núcleo do fxpilot não encontrado")?;
+        // CREATE_NO_WINDOW: o daemon roda sem console.
+        std::process::Command::new(core).arg("--config").arg(&path).arg("daemon").creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
+        for _ in 0..50 {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(DaemonInfo { url: format!("http://{listen}"), token })
+}
+
+/// Posiciona a janela do game sobre o retângulo dado (pixels físicos de tela), sem borda e presa a esta janela.
+#[tauri::command]
+fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(), String> {
+    let app_hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let mut saved = dock.0.lock().unwrap();
+    unsafe {
+        // "grcWindow" é a classe da janela do GTA V / FiveM.
+        let game = FindWindowW(w!("grcWindow"), None).map_err(|_| "janela do game não encontrada; o FiveM está aberto?")?;
+        if saved.as_ref().is_none_or(|o| o.hwnd != game.0 as isize) {
+            // Estado deixado por uma execução anterior que não chegou a soltar o game.
+            let left_over = std::fs::read_to_string(state_file())
+                .ok()
+                .and_then(|t| toml::from_str::<Original>(&t).ok())
+                .filter(|o| o.hwnd == game.0 as isize);
+            let mut r = RECT::default();
+            GetWindowRect(game, &mut r).map_err(|e| e.to_string())?;
+            let style = left_over.map_or_else(|| GetWindowLongPtrW(game, GWL_STYLE), |o| o.style);
+            let rect = left_over.map_or([r.left, r.top, r.right, r.bottom], |o| o.rect);
+            let ex_style = left_over.map_or_else(|| GetWindowLongPtrW(game, GWL_EXSTYLE), |o| o.ex_style);
+            // Transparente ao mouse: o game encaixado é um preview. Sem isso ele esconde o cursor
+            // ao passar por cima e recebe os cliques do usuário enquanto o agente joga.
+            SetWindowLongPtrW(game, GWL_EXSTYLE, ex_style | (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize);
+            let _ = SetLayeredWindowAttributes(game, COLORREF(0), 255, LWA_ALPHA);
+            let frame = (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU).0 as isize;
+            SetWindowLongPtrW(game, GWL_STYLE, (style & !frame) | WS_POPUP.0 as isize);
+            // Dono = esta janela: o game fica sempre acima dela e some junto quando ela minimiza.
+            SetWindowLongPtrW(game, GWLP_HWNDPARENT, app_hwnd);
+            let original = Original { hwnd: game.0 as isize, style, ex_style, owner: 0, rect };
+            let _ = std::fs::write(state_file(), toml::to_string(&original).unwrap_or_default());
+            *saved = Some(original);
+        }
+        SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED).map_err(|e| e.to_string())
+    }
+}
+
+fn restore(dock: &Dock) {
+    if let Some(o) = dock.0.lock().unwrap().take() {
+        unsafe {
+            let game = HWND(o.hwnd as *mut _);
+            SetWindowLongPtrW(game, GWLP_HWNDPARENT, o.owner);
+            SetWindowLongPtrW(game, GWL_STYLE, o.style);
+            SetWindowLongPtrW(game, GWL_EXSTYLE, o.ex_style);
+            let [left, top, right, bottom] = o.rect;
+            let _ = SetWindowPos(game, None, left, top, right - left, bottom - top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            let _ = std::fs::remove_file(state_file());
+        }
+    }
+}
+
+/// Devolve a janela do game ao estilo, dono e posição originais.
+#[tauri::command]
+fn undock_game(dock: State<Dock>) {
+    restore(&dock);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(Dock::default())
+        .invoke_handler(tauri::generate_handler![daemon_info, dock_game, undock_game])
+        .on_window_event(|window, event| {
+            // Fechar o fxpilot não pode levar o game junto.
+            if matches!(event, WindowEvent::CloseRequested { .. }) {
+                restore(&window.state::<Dock>());
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("erro ao iniciar o fxpilot");
+}

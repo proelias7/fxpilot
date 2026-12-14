@@ -1,0 +1,31 @@
+# Modelo de configuração do fxpilot. Copie para fxpilot.toml (ignorado pelo git) e ajuste os caminhos.
+# Use barras normais (/) nos caminhos.
+
+[server]
+# Pasta do servidor (onde ficam o FXServer e resources/).
+dir = "C:/caminho/do/servidor"
+# Executável e argumentos, relativos a dir.
+exe = "artifacts/FXServer.exe"
+args = ["+set", "onesync", "on", "+exec", "server.cfg"]
+# cfg usado no +exec, relativo a dir. Dele saem o rcon_password e a conexão do banco.
+cfg = "server.cfg"
+# Endereço do servidor (HTTP e RCON).
+endpoint = "127.0.0.1:30120"
+# Onde instalar a resource agent_bridge, relativo a dir. Precisa estar dentro de resources/.
+bridge_dir = "resources/[local]"
+
+[db]
+# Pasta com mysqld, mysqladmin, mysqldump e mysql.
+bin_dir = "C:/caminho/do/mariadb/bin"
+# Argumentos do mysqld quando o fxpilot sobe o banco.
+args = []
+
+[client]
+# Normalmente %LOCALAPPDATA%/FiveM/FiveM.exe, escrito por extenso.
+exe = "C:/Users/USUARIO/AppData/Local/FiveM/FiveM.exe"
+# DevTools da NUI do FiveM.
+devtools = "127.0.0.1:13172"
+
+[daemon]
+# API local do supervisor (status, start/stop, logs). Usada pelo MCP e pela interface.
+listen = "127.0.0.1:30125"

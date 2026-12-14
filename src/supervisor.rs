@@ -1,0 +1,259 @@
+//! Sobe, para e observa banco, FXServer e client FiveM. Um processo que já estava aberto por fora
+//! aparece como "externo": dá para parar, mas o log só existe para o que o fxpilot iniciou.
+
+use crate::config::Config;
+use crate::logbuf::{LogBuf, clean};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::io::Write;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+use tokio::time::{sleep, timeout};
+
+/// Sem janela de console para os processos filhos.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct Supervisor {
+    cfg: Arc<Config>,
+    db: Mutex<Option<Child>>,
+    server: Mutex<Option<Child>>,
+    pub server_log: Arc<StdMutex<LogBuf>>,
+}
+
+async fn port_open(addr: &str) -> bool {
+    timeout(Duration::from_millis(400), TcpStream::connect(addr)).await.is_ok_and(|r| r.is_ok())
+}
+
+async fn wait_port(addr: &str, open: bool, secs: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if port_open(addr).await == open {
+            return true;
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+    false
+}
+
+fn alive(child: &mut Option<Child>) -> bool {
+    child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+}
+
+/// Encerra todo processo cujo executável está dentro de `dir`.
+async fn kill_under(dir: &str) -> Result<()> {
+    let script = format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', 'OrdinalIgnoreCase') }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
+        dir.replace('/', "\\").replace('\'', "''")
+    );
+    Command::new("powershell").args(["-NoProfile", "-Command", &script]).creation_flags(CREATE_NO_WINDOW).status().await?;
+    Ok(())
+}
+
+/// Copia a saída do processo, linha a linha, para o buffer e para o arquivo de log.
+fn pump(stream: impl AsyncRead + Unpin + Send + 'static, log: Arc<StdMutex<LogBuf>>, file: Arc<StdMutex<std::fs::File>>) {
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stream);
+        let mut bytes = Vec::new();
+        while reader.read_until(b'\n', &mut bytes).await.is_ok_and(|n| n > 0) {
+            // O buffer guarda a linha com as cores ANSI do FXServer (a interface as desenha); o arquivo, sem.
+            let raw = String::from_utf8_lossy(&bytes).trim_end().to_string();
+            let time = chrono::Local::now().format("%H:%M:%S");
+            let _ = writeln!(file.lock().unwrap(), "{time} {}", clean(&raw));
+            log.lock().unwrap().push(format!("{time} {raw}"));
+            bytes.clear();
+        }
+    });
+}
+
+impl Supervisor {
+    pub fn new(cfg: Arc<Config>) -> Self {
+        Self { cfg, db: Mutex::new(None), server: Mutex::new(None), server_log: Arc::new(StdMutex::new(LogBuf::new(20000))) }
+    }
+
+    fn db_addr(&self) -> Result<String> {
+        let m = self.cfg.mysql()?;
+        Ok(format!("{}:{}", m.get("server").map_or("127.0.0.1", String::as_str), m.get("port").map_or("3306", String::as_str)))
+    }
+
+    pub async fn server_owned(&self) -> bool {
+        alive(&mut *self.server.lock().await)
+    }
+
+    pub async fn status(&self) -> Result<Value> {
+        let state = |running: bool, owned: bool| json!({ "running": running, "owned": owned });
+        let db_owned = alive(&mut *self.db.lock().await);
+        let server_owned = self.server_owned().await;
+        Ok(json!({
+            "db": state(port_open(&self.db_addr()?).await, db_owned),
+            "server": state(port_open(&self.cfg.server.endpoint).await, server_owned),
+            "client": state(port_open(&self.cfg.client.devtools).await, false),
+        }))
+    }
+
+    async fn start_db(&self) -> Result<&'static str> {
+        let addr = self.db_addr()?;
+        if port_open(&addr).await {
+            return Ok("o banco já estava rodando");
+        }
+        let child = Command::new(self.cfg.db.bin_dir.join("mysqld.exe"))
+            .args(&self.cfg.db.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .context("não iniciei o mysqld")?;
+        *self.db.lock().await = Some(child);
+        if !wait_port(&addr, true, 40).await {
+            bail!("o banco não abriu a porta {addr} em 40 s");
+        }
+        Ok("banco iniciado")
+    }
+
+    async fn stop_db(&self) -> Result<&'static str> {
+        let addr = self.db_addr()?;
+        if !port_open(&addr).await {
+            return Ok("o banco já estava parado");
+        }
+        let m = self.cfg.mysql()?;
+        // Desligamento limpo: matar o mysqld pode corromper tabelas.
+        Command::new(self.cfg.db.bin_dir.join("mysqladmin.exe"))
+            .args(["-h", m.get("server").map_or("127.0.0.1", String::as_str), "-P", m.get("port").map_or("3306", String::as_str)])
+            .args(["-u", m.get("uid").map_or("root", String::as_str), "shutdown"])
+            .env("MYSQL_PWD", m.get("password").map_or("", String::as_str))
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .await
+            .context("não rodei o mysqladmin")?;
+        if !wait_port(&addr, false, 40).await {
+            bail!("o banco não fechou a porta {addr} em 40 s");
+        }
+        *self.db.lock().await = None;
+        Ok("banco parado")
+    }
+
+    async fn start_server(&self) -> Result<&'static str> {
+        let endpoint = &self.cfg.server.endpoint;
+        if port_open(endpoint).await {
+            return Ok("o servidor já estava rodando");
+        }
+        std::fs::create_dir_all(self.cfg.dir.join("logs"))?;
+        let file = Arc::new(StdMutex::new(std::fs::OpenOptions::new().create(true).append(true).open(self.cfg.dir.join("logs/server.log"))?));
+        let mut child = Command::new(self.cfg.server.dir.join(&self.cfg.server.exe))
+            .args(&self.cfg.server.args)
+            .current_dir(&self.cfg.server.dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .context("não iniciei o FXServer")?;
+        self.server_log.lock().unwrap().push("──────── fxpilot: servidor iniciado ────────".into());
+        pump(child.stdout.take().unwrap(), self.server_log.clone(), file.clone());
+        pump(child.stderr.take().unwrap(), self.server_log.clone(), file);
+        *self.server.lock().await = Some(child);
+        if !wait_port(endpoint, true, 180).await {
+            bail!("o servidor não abriu {endpoint} em 180 s; veja o log do servidor");
+        }
+        // A porta abre antes de as resources carregarem: espera o log ficar 4 s sem linha nova.
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let mut last = (self.server_log.lock().unwrap().seq, Instant::now());
+        while last.1.elapsed() < Duration::from_secs(4) && Instant::now() < deadline {
+            sleep(Duration::from_millis(500)).await;
+            let seq = self.server_log.lock().unwrap().seq;
+            if seq != last.0 {
+                last = (seq, Instant::now());
+            }
+        }
+        Ok("servidor iniciado")
+    }
+
+    async fn stop_server(&self) -> Result<&'static str> {
+        let endpoint = &self.cfg.server.endpoint;
+        let mut guard = self.server.lock().await;
+        if alive(&mut guard) {
+            let child = guard.as_mut().unwrap();
+            if let Some(stdin) = child.stdin.as_mut() {
+                let _ = stdin.write_all(b"quit\n").await;
+            }
+            if timeout(Duration::from_secs(8), child.wait()).await.is_err() {
+                child.kill().await?;
+            }
+        } else if port_open(endpoint).await {
+            // Iniciado por fora (dev_start.bat): encerra pelo caminho do executável.
+            let exe = self.cfg.server.dir.join(&self.cfg.server.exe);
+            kill_under(&exe.parent().unwrap_or(&self.cfg.server.dir).to_string_lossy()).await?;
+        } else {
+            return Ok("o servidor já estava parado");
+        }
+        *guard = None;
+        if !wait_port(endpoint, false, 20).await {
+            bail!("o servidor não fechou {endpoint} em 20 s");
+        }
+        Ok("servidor parado")
+    }
+
+    async fn start_client(&self) -> Result<&'static str> {
+        if port_open(&self.cfg.client.devtools).await {
+            return Ok("o FiveM já estava aberto (use game_connect para entrar no servidor)");
+        }
+        // Pelo Explorer: o FiveM se recusa a abrir como processo filho de outro programa.
+        Command::new("explorer.exe").arg(format!("fivem://connect/{}", self.cfg.server.endpoint)).status().await.context("não abri o FiveM")?;
+        if !wait_port(&self.cfg.client.devtools, true, 120).await {
+            bail!("o FiveM não abriu em 120 s");
+        }
+        Ok("FiveM aberto (use game_connect para entrar no servidor)")
+    }
+
+    async fn stop_client(&self) -> Result<&'static str> {
+        if !port_open(&self.cfg.client.devtools).await {
+            return Ok("o FiveM já estava fechado");
+        }
+        kill_under(&self.cfg.client.exe.parent().context("client.exe sem pasta")?.to_string_lossy()).await?;
+        wait_port(&self.cfg.client.devtools, false, 15).await;
+        Ok("FiveM fechado")
+    }
+
+    /// target: db | server | client | all.  action: start | stop | restart.
+    pub async fn control(&self, target: &str, action: &str) -> Result<Value> {
+        let mut done: Vec<String> = Vec::new();
+        let stop = matches!(action, "stop" | "restart");
+        let start = matches!(action, "start" | "restart");
+        if !stop && !start {
+            bail!("ação desconhecida: {action} (use start, stop ou restart)");
+        }
+        let has = |name: &str| target == name || target == "all";
+        if !["db", "server", "client", "all"].contains(&target) {
+            bail!("alvo desconhecido: {target} (use db, server, client ou all)");
+        }
+        // Para na ordem inversa da dependência e sobe na ordem direta.
+        if stop {
+            if has("client") {
+                done.push(self.stop_client().await?.into());
+            }
+            if has("server") {
+                done.push(self.stop_server().await?.into());
+            }
+            if has("db") {
+                done.push(self.stop_db().await?.into());
+            }
+        }
+        if start {
+            if has("db") {
+                done.push(self.start_db().await?.into());
+            }
+            if has("server") {
+                done.push(self.start_server().await?.into());
+            }
+            if has("client") {
+                done.push(self.start_client().await?.into());
+            }
+        }
+        Ok(json!({ "done": done, "status": self.status().await? }))
+    }
+}

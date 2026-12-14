@@ -1,0 +1,5 @@
+/target
+.bridge-token
+/logs
+/snapshots
+fxpilot.toml

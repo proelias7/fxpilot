@@ -1,0 +1,124 @@
+//! Banco do servidor local: consulta SQL e snapshots (mysqldump) para resetar o estado de um teste.
+
+use crate::config::Config;
+use anyhow::{Context, Result, bail};
+use mysql_async::prelude::Queryable;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::process::Command;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_ROWS: usize = 500;
+
+pub struct Db {
+    cfg: Arc<Config>,
+}
+
+/// `numeric`: a coluna é numérica; o protocolo de texto do MySQL entrega tudo como bytes.
+fn to_json(v: mysql_async::Value, numeric: bool) -> Value {
+    use mysql_async::Value as V;
+    match v {
+        V::NULL => Value::Null,
+        V::Bytes(b) => {
+            let text = String::from_utf8_lossy(&b).into_owned();
+            match numeric.then(|| serde_json::from_str::<serde_json::Number>(&text).ok()).flatten() {
+                Some(n) => Value::Number(n),
+                None => Value::String(text),
+            }
+        }
+        V::Int(i) => json!(i),
+        V::UInt(u) => json!(u),
+        V::Float(f) => json!(f),
+        V::Double(d) => json!(d),
+        other => Value::String(other.as_sql(true).trim_matches('\'').to_string()),
+    }
+}
+
+impl Db {
+    pub fn new(cfg: Arc<Config>) -> Self {
+        Self { cfg }
+    }
+
+    /// Roda um SQL e devolve colunas e linhas (até 500) ou as linhas afetadas.
+    pub async fn query(&self, sql: &str) -> Result<Value> {
+        let m = self.cfg.mysql()?;
+        let opts = mysql_async::OptsBuilder::default()
+            .ip_or_hostname(m.get("server").cloned().unwrap_or_else(|| "127.0.0.1".into()))
+            .tcp_port(m.get("port").and_then(|p| p.parse().ok()).unwrap_or(3306))
+            .user(m.get("uid").cloned())
+            .pass(m.get("password").cloned())
+            .db_name(m.get("database").cloned());
+        let mut conn = mysql_async::Conn::new(opts).await.context("não conectei no banco")?;
+        let mut result = conn.query_iter(sql).await?;
+        let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().into_owned()).collect();
+        let numeric: Vec<bool> = result.columns_ref().iter().map(|c| c.column_type().is_numeric_type()).collect();
+        let affected = result.affected_rows();
+        let all: Vec<mysql_async::Row> = result.collect().await?;
+        let total = all.len();
+        let rows: Vec<Value> = all
+            .into_iter()
+            .take(MAX_ROWS)
+            .map(|row| Value::Object(columns.iter().cloned().zip(row.unwrap().into_iter().zip(&numeric).map(|(v, n)| to_json(v, *n))).collect()))
+            .collect();
+        drop(result);
+        conn.disconnect().await?;
+        Ok(if columns.is_empty() { json!({ "affected": affected }) } else { json!({ "rows": rows, "total": total, "truncated": total > MAX_ROWS }) })
+    }
+
+    fn snapshot_path(&self, name: &str) -> Result<PathBuf> {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            bail!("nome de snapshot inválido: use letras, números, _ e -");
+        }
+        let dir = self.cfg.dir.join("snapshots");
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir.join(format!("{name}.sql")))
+    }
+
+    fn tool(&self, exe: &str) -> Result<(Command, String)> {
+        let m = self.cfg.mysql()?;
+        let mut cmd = Command::new(self.cfg.db.bin_dir.join(exe));
+        cmd.args(["-h", m.get("server").map_or("127.0.0.1", String::as_str), "-P", m.get("port").map_or("3306", String::as_str)])
+            .args(["-u", m.get("uid").map_or("root", String::as_str)])
+            .env("MYSQL_PWD", m.get("password").map_or("", String::as_str))
+            .creation_flags(CREATE_NO_WINDOW);
+        Ok((cmd, m.get("database").cloned().context("mysql_connection_string sem database")?))
+    }
+
+    /// Salva o banco inteiro em snapshots/<nome>.sql.
+    pub async fn snapshot(&self, name: &str) -> Result<Value> {
+        let path = self.snapshot_path(name)?;
+        let (mut cmd, database) = self.tool("mysqldump.exe")?;
+        let out = cmd.args(["--single-transaction", "--routines", "--triggers"]).arg(format!("--result-file={}", path.display())).arg(database).output().await?;
+        if !out.status.success() {
+            bail!("mysqldump falhou: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(json!({ "ok": true, "snapshot": name, "bytes": std::fs::metadata(&path)?.len() }))
+    }
+
+    /// Restaura snapshots/<nome>.sql por cima do banco atual.
+    pub async fn restore(&self, name: &str) -> Result<Value> {
+        let path = self.snapshot_path(name)?;
+        if !path.exists() {
+            bail!("snapshot '{name}' não existe");
+        }
+        let (mut cmd, database) = self.tool("mysql.exe")?;
+        let out = cmd.arg(database).arg("-e").arg(format!("source {}", path.display().to_string().replace('\\', "/"))).output().await?;
+        if !out.status.success() {
+            bail!("restauração falhou: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(json!({ "ok": true, "restored": name }))
+    }
+
+    pub fn snapshots(&self) -> Result<Value> {
+        let dir = self.cfg.dir.join("snapshots");
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        Ok(json!({ "snapshots": names }))
+    }
+}

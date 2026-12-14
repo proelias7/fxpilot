@@ -1,0 +1,524 @@
+//! Operações sobre o game: ações no client (canal NUI), Lua no servidor, NUI pelo DevTools e logs.
+//! Nada aqui usa teclado, mouse ou foco da janela.
+
+use crate::bridge::Bridge;
+use crate::cdp::{Cdp, Place};
+use crate::config::Config;
+use crate::logbuf::clean;
+use std::sync::Arc;
+use anyhow::{Context, Result, anyhow, bail};
+use rmcp::schemars::{self, JsonSchema};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tokio::time::{sleep, timeout};
+
+#[derive(Deserialize, JsonSchema, Default, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    #[default]
+    Client,
+    Server,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum LogSource {
+    Server,
+    Client,
+    Nui,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct Control {
+    /// Id do controle do GTA. 30 = andar esquerda/direita, 31 = andar frente/trás (-1.0 = frente),
+    /// 1/2 = câmera horizontal/vertical, 22 = pular, 21 = correr, 23 = entrar no veículo, 24 = atacar.
+    pub id: u32,
+    /// Valor de -1.0 a 1.0.
+    pub value: f64,
+}
+
+/// Um passo de `game_run`. O campo `do` escolhe o tipo.
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Step {
+    /// Executa Lua (expressão ou bloco com `return`). Falha se o Lua der erro.
+    Lua {
+        code: String,
+        #[serde(default)]
+        side: Side,
+    },
+    /// Executa um comando como se digitado no F8/chat (ExecuteCommand). Serve para comandos de client, de server e keymappings (`+comando`).
+    Command { command: String },
+    /// Segura controles do jogo por `ms` milissegundos.
+    Controls { controls: Vec<Control>, ms: u32 },
+    /// Anda a pé até a coordenada (x, y, z) ou até um ponto relativo ao ped (dx = direita, dy = frente). Falha se não chegar.
+    GoTo {
+        x: Option<f64>,
+        y: Option<f64>,
+        z: Option<f64>,
+        dx: Option<f64>,
+        dy: Option<f64>,
+        /// 1.0 = andar, 2.0 = correr (padrão), 3.0 = sprint.
+        speed: Option<f64>,
+        /// Padrão 15000.
+        timeout_ms: Option<u32>,
+    },
+    /// Espera uma expressão Lua do client ficar verdadeira (conferida a cada frame). Falha no timeout (padrão 5000).
+    WaitUntil { code: String, timeout_ms: Option<u32> },
+    /// Pausa fixa. Prefira wait_until ou nui_wait.
+    Sleep { ms: u64 },
+    /// Clica num elemento da NUI da resource, achado por texto visível ou seletor CSS. Espera o elemento aparecer (padrão 2000 ms).
+    NuiClick {
+        resource: String,
+        text: Option<String>,
+        selector: Option<String>,
+        timeout_ms: Option<u64>,
+    },
+    /// Espera um elemento da NUI ficar visível, sem clicar (padrão 5000 ms).
+    NuiWait {
+        resource: String,
+        text: Option<String>,
+        selector: Option<String>,
+        timeout_ms: Option<u64>,
+    },
+    /// Acrescenta texto a um campo da NUI: o do seletor, ou o último clicado com nui_click.
+    NuiType { text: String, resource: Option<String>, selector: Option<String> },
+    /// Envia uma tecla à NUI que está com o foco do jogo (não edita campos de texto; para isso use nui_type): Escape, Enter, Tab, Backspace, Delete, Space, ArrowUp/Down/Left/Right ou um caractere.
+    NuiKey { key: String },
+    /// Avalia JS no contexto da NUI da resource.
+    NuiEval { resource: String, code: String },
+}
+
+impl Step {
+    fn name(&self) -> &'static str {
+        match self {
+            Step::Lua { .. } => "lua",
+            Step::Command { .. } => "command",
+            Step::Controls { .. } => "controls",
+            Step::GoTo { .. } => "go_to",
+            Step::WaitUntil { .. } => "wait_until",
+            Step::Sleep { .. } => "sleep",
+            Step::NuiClick { .. } => "nui_click",
+            Step::NuiWait { .. } => "nui_wait",
+            Step::NuiType { .. } => "nui_type",
+            Step::NuiKey { .. } => "nui_key",
+            Step::NuiEval { .. } => "nui_eval",
+        }
+    }
+}
+
+/// Visível de verdade: tem área, está dentro da tela e nenhum ancestral está oculto ou transparente.
+const SHOWN: &str = r#"const shown = (e) => {
+    const r = e.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0 || r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) return false;
+    for (let n = e; n && n.nodeType === 1; n = n.parentElement) { const s = getComputedStyle(n); if (s.display === 'none' || s.visibility === 'hidden' || +s.opacity === 0) return false; }
+    return true;
+  };
+  const visibleText = () => { const out = []; const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) { const t = n.textContent.trim().replace(/\s+/g, ' '); if (t && shown(n.parentElement)) out.push(t); } return out; };"#;
+
+const LOCATE: &str = r#"
+  let el = null;
+  if (args.selector) el = [...document.querySelectorAll(args.selector)].find(shown);
+  else {
+    const want = args.text.trim().toLowerCase();
+    const found = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walker.nextNode()); ) if (n.textContent.toLowerCase().includes(want) && shown(n.parentElement)) found.push(n.parentElement);
+    for (const e of document.querySelectorAll('input, textarea')) if (shown(e) && ((e.placeholder || '') + ' ' + (e.getAttribute('aria-label') || '')).toLowerCase().includes(want)) found.push(e);
+    el = found.find((e) => e.textContent.trim().toLowerCase() === want) || found[0];
+  }
+  if (!el) return null;
+  window.__fxpilotLast = el;
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = el.getBoundingClientRect();
+  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), tag: el.tagName.toLowerCase(), text: (el.innerText || el.placeholder || '').trim().slice(0, 80) };"#;
+
+const SNAPSHOT: &str = r#"
+  const elements = [];
+  for (const e of document.querySelectorAll('*')) {
+    if (elements.length >= 80) break;
+    const tag = e.tagName.toLowerCase();
+    const native = ['button', 'a', 'input', 'select', 'textarea'].includes(tag) || ['button', 'tab', 'checkbox', 'menuitem', 'option', 'switch'].includes(e.getAttribute('role'));
+    const pointer = getComputedStyle(e).cursor === 'pointer' && (!e.parentElement || getComputedStyle(e.parentElement).cursor !== 'pointer');
+    if (!(native || pointer) || !shown(e)) continue;
+    const r = e.getBoundingClientRect();
+    const label = (e.innerText || e.value || e.placeholder || e.getAttribute('aria-label') || e.title || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+    elements.push({ tag, label, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), ...(e.disabled ? { disabled: true } : {}), ...(tag === 'input' || tag === 'textarea' ? { value: e.value } : {}) });
+  }
+  return { text: visibleText().join('\n').slice(0, 4000), elements, size: { w: innerWidth, h: innerHeight } };"#;
+
+// Com o game sem foco a página NUI não tem foco e ignora texto "digitado": o valor é escrito
+// direto no campo, com os eventos que React e Vue escutam.
+const TYPE: &str = r#"
+  const el = args.selector ? [...document.querySelectorAll(args.selector)].find(shown) : (window.__fxpilotLast ?? document.activeElement);
+  if (!el || !(el.isContentEditable || 'value' in el)) return { ok: false, error: 'nenhum campo de texto: clique no campo antes (nui_click) ou informe selector' };
+  if (el.isContentEditable) el.textContent += args.text;
+  else Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(el, el.value + args.text);
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, data: args.text, inputType: 'insertText' }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return { ok: true, value: el.isContentEditable ? el.textContent : el.value };"#;
+
+const VISIBLE_TEXT: &str = r#"
+  if (!document.body) return null;
+  const text = visibleText().join(' ');
+  return text ? { chars: text.length, preview: text.slice(0, 80) } : null;"#;
+
+/// Monta uma função JS autoexecutável com os helpers de visibilidade e os argumentos dados.
+fn js(body: &str, args: &Value) -> String {
+    format!("((args) => {{ {SHOWN} {body} }})({args})")
+}
+
+/// Posições de leitura dos três logs, para devolver só o que apareceu depois.
+struct Marks {
+    server: Option<u64>,
+    client: Option<u64>,
+    nui: u64,
+}
+
+pub struct Game {
+    pub bridge: Bridge,
+    pub cdp: Cdp,
+    /// Resource do último nui_click: é onde nui_type escreve quando não recebe resource.
+    last_nui: std::sync::Mutex<Option<String>>,
+}
+
+fn is_error(line: &str) -> bool {
+    let l = line.to_lowercase();
+    ["error", "exception", "traceback", "failed"].iter().any(|k| l.contains(k))
+}
+
+/// Lê o log mais recente do client FiveM a partir do byte `since` (ou os últimos 128 KB).
+fn client_log(since: Option<u64>) -> Result<(Vec<String>, u64)> {
+    let dir = PathBuf::from(std::env::var("LOCALAPPDATA")?).join("FiveM/FiveM.app/logs");
+    let path = std::fs::read_dir(&dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("CitizenFX_log_")))
+        .max()
+        .with_context(|| format!("nenhum log do client em {}", dir.display()))?;
+    let mut file = std::fs::File::open(&path)?;
+    let len = file.metadata()?.len();
+    let start = match since {
+        Some(s) if s <= len => s,
+        Some(_) => 0,
+        None => len.saturating_sub(128 * 1024),
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let lines = String::from_utf8_lossy(&bytes).lines().map(str::to_string).collect();
+    Ok((lines, start + bytes.len() as u64))
+}
+
+impl Game {
+    pub fn new(cfg: Arc<Config>) -> Result<Self> {
+        Ok(Self { cdp: Cdp::new(&cfg.client.devtools), bridge: Bridge::new(cfg)?, last_nui: Default::default() })
+    }
+
+    /// Executa uma ação da bridge no client, pelo NUI callback (não passa pelo servidor).
+    pub async fn client(&self, action: &str, args: Value) -> Result<Value> {
+        self.bridge.ensure_current().await?;
+        if !self.cdp.has_context("agent_bridge").await? {
+            self.bridge.install().await?;
+            for _ in 0..80 {
+                if self.cdp.has_context("agent_bridge").await? {
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let body = json!({ "action": action, "args": args }).to_string();
+        let expr = format!("fetch('https://agent_bridge/run', {{ method: 'POST', body: {} }}).then(r => r.json())", serde_json::to_string(&body)?);
+        timeout(Duration::from_secs(120), self.cdp.eval("agent_bridge", &expr))
+            .await
+            .map_err(|_| anyhow!("a ação '{action}' não respondeu em 120 s"))?
+    }
+
+    /// Comando no console do servidor (RCON local), com a saída sem códigos de cor.
+    pub async fn server_command(&self, command: &str) -> Result<Value> {
+        let out = self.bridge.rcon(command, Duration::from_secs(3)).await?;
+        Ok(json!({ "output": clean(out.trim()) }))
+    }
+
+    pub async fn lua(&self, side: Side, code: &str) -> Result<Value> {
+        match side {
+            Side::Client => self.client("eval", json!({ "code": code })).await,
+            Side::Server => self.bridge.server("eval", &json!({ "code": code })).await,
+        }
+    }
+
+    /// Acha um elemento visível na NUI, esperando até `timeout_ms`. Devolve centro, tag e texto.
+    async fn nui_locate(&self, resource: &str, text: &Option<String>, selector: &Option<String>, timeout_ms: u64) -> Result<Value> {
+        if text.is_none() && selector.is_none() {
+            bail!("informe text ou selector");
+        }
+        let expr = js(LOCATE, &json!({ "text": text, "selector": selector }));
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            let found = self.cdp.eval(resource, &expr).await?;
+            if !found.is_null() {
+                return Ok(found);
+            }
+            if Instant::now() >= deadline {
+                bail!("elemento não encontrado na NUI '{resource}' ({})", text.as_deref().or(selector.as_deref()).unwrap_or(""));
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    pub async fn nui_click(&self, resource: &str, text: &Option<String>, selector: &Option<String>, timeout_ms: u64) -> Result<Value> {
+        let el = self.nui_locate(resource, text, selector, timeout_ms).await?;
+        let (x, y) = (el["x"].clone(), el["y"].clone());
+        self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
+        self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 })).await?;
+        self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 })).await?;
+        *self.last_nui.lock().unwrap() = Some(resource.to_string());
+        Ok(json!({ "clicked": el }))
+    }
+
+    /// Acrescenta texto a um campo da NUI: o do seletor, ou o último clicado.
+    pub async fn nui_type(&self, resource: &Option<String>, selector: &Option<String>, text: &str) -> Result<Value> {
+        let resource = resource.clone().or_else(|| self.last_nui.lock().unwrap().clone()).context("informe resource ou clique no campo antes com nui_click")?;
+        self.cdp.eval(&resource, &js(TYPE, &json!({ "selector": selector, "text": text }))).await
+    }
+
+    pub async fn nui_key(&self, key: &str) -> Result<Value> {
+        let (code, vk, text): (&str, u32, Option<String>) = match key {
+            "Escape" => ("Escape", 27, None),
+            "Enter" => ("Enter", 13, Some("\r".into())),
+            "Tab" => ("Tab", 9, None),
+            "Backspace" => ("Backspace", 8, None),
+            "Delete" => ("Delete", 46, None),
+            "Space" => ("Space", 32, Some(" ".into())),
+            "ArrowUp" => ("ArrowUp", 38, None),
+            "ArrowDown" => ("ArrowDown", 40, None),
+            "ArrowLeft" => ("ArrowLeft", 37, None),
+            "ArrowRight" => ("ArrowRight", 39, None),
+            k if k.chars().count() == 1 => ("", k.to_uppercase().chars().next().unwrap() as u32, Some(k.into())),
+            other => bail!("tecla desconhecida: {other}"),
+        };
+        let key_name = if key == "Space" { " " } else { key };
+        let base = json!({ "key": key_name, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk });
+        let mut down = base.clone();
+        down["type"] = json!(if text.is_some() { "keyDown" } else { "rawKeyDown" });
+        if let Some(t) = text {
+            down["text"] = json!(t);
+        }
+        let mut up = base;
+        up["type"] = json!("keyUp");
+        self.cdp.call("Input.dispatchKeyEvent", down).await?;
+        self.cdp.call("Input.dispatchKeyEvent", up).await?;
+        Ok(json!({ "ok": true }))
+    }
+
+    pub async fn nui_snapshot(&self, resource: &str) -> Result<Value> {
+        self.cdp.eval(resource, &js(SNAPSHOT, &Value::Null)).await
+    }
+
+    /// Resources cuja NUI tem texto visível agora (inclui HUDs).
+    pub async fn nui_list(&self) -> Result<Value> {
+        let names = self.cdp.resources().await?;
+        let expr = js(VISIBLE_TEXT, &Value::Null);
+        let results = futures_util::future::join_all(names.iter().map(|n| self.cdp.eval(n, &expr))).await;
+        let visible: Vec<Value> = names
+            .iter()
+            .zip(results)
+            .filter_map(|(n, r)| r.ok().filter(|v| !v.is_null()).map(|v| json!({ "resource": n, "chars": v["chars"], "preview": v["preview"] })))
+            .collect();
+        Ok(json!({ "visible": visible, "loaded": names.len() }))
+    }
+
+    /// JPEG em base64 do cenário do jogo, via screenshot-basic (a NUI não entra na captura).
+    pub async fn screenshot_game(&self) -> Result<String> {
+        let r = self.client("screenshot", json!({})).await?;
+        let data = r["data"].as_str().with_context(|| format!("screenshot falhou: {r}"))?;
+        Ok(data.split_once(',').map(|(_, b64)| b64).unwrap_or(data).to_string())
+    }
+
+    /// JPEG em base64 só da camada NUI (fundo preto onde seria o jogo).
+    pub async fn screenshot_nui(&self) -> Result<String> {
+        let r = self.cdp.call("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 70 })).await?;
+        Ok(r["data"].as_str().context("o DevTools não devolveu imagem")?.to_string())
+    }
+
+    /// Leva o client para dentro do servidor configurado e espera a bridge responder.
+    pub async fn connect(&self) -> Result<Value> {
+        let endpoint = self.bridge.endpoint();
+        // Garante a bridge rodando no servidor antes de o client carregar as resources.
+        self.bridge.server("eval", &json!({ "code": "true" })).await?;
+        let how = match self.cdp.place().await {
+            Place::InServer => "já estava no servidor",
+            Place::Menu(_) => "conectou pelo menu do FiveM",
+            Place::Closed => {
+                // O FiveM só aceita ser aberto pelo shell: iniciado como processo filho ele mostra
+                // "This application should be launched directly from the shell" e sai.
+                tokio::process::Command::new("explorer.exe").arg(format!("fivem://connect/{endpoint}")).status().await?;
+                "abriu o FiveM"
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(420);
+        let mut asked: Option<Instant> = None;
+        loop {
+            match self.cdp.place().await {
+                // No menu: pede a conexão, e de novo se em 45 s ele continuar no menu.
+                Place::Menu(ws) if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(45)) => {
+                    Cdp::eval_once(&ws, &format!("window.invokeNative('connectTo', {})", json!(endpoint))).await?;
+                    asked = Some(Instant::now());
+                }
+                Place::InServer if self.cdp.has_context("agent_bridge").await.unwrap_or(false) => {
+                    if let Ok(state) = self.client("state", Value::Null).await {
+                        return Ok(json!({ "ok": true, "how": how, "state": state }));
+                    }
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                bail!("o client não entrou no servidor em 420 s ({how})");
+            }
+            sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    async fn log_lines(&self, source: LogSource, since: Option<u64>) -> Result<(Vec<String>, u64)> {
+        match source {
+            LogSource::Server => {
+                let r = self.bridge.server("logs", &json!({ "since": since.unwrap_or(0) })).await?;
+                let lines = r["lines"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|l| format!("[{}] {}", l["channel"].as_str().unwrap_or(""), clean(l["message"].as_str().unwrap_or(""))))
+                    .collect();
+                Ok((lines, r["cursor"].as_u64().unwrap_or(0)))
+            }
+            LogSource::Client => {
+                let (lines, cursor) = client_log(since)?;
+                Ok((lines.iter().map(|l| clean(l)).collect(), cursor))
+            }
+            LogSource::Nui => {
+                // Garante a conexão: é ela que alimenta o buffer.
+                self.cdp.resources().await?;
+                Ok(self.cdp.console.lock().unwrap().since(since.unwrap_or(0)))
+            }
+        }
+    }
+
+    pub async fn logs(&self, source: LogSource, since: Option<u64>, contains: Option<&str>, limit: usize) -> Result<Value> {
+        let (mut lines, cursor) = self.log_lines(source, since).await?;
+        if let Some(needle) = contains.map(str::to_lowercase) {
+            lines.retain(|l| l.to_lowercase().contains(&needle));
+        }
+        let skip = lines.len().saturating_sub(limit);
+        Ok(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip }))
+    }
+
+    async fn marks(&self) -> Marks {
+        // Conecta antes de ler o cursor: ao conectar, o DevTools reenvia mensagens antigas do console.
+        let _ = self.cdp.resources().await;
+        Marks {
+            // "since" enorme: a rota devolve só o cursor atual.
+            server: self.bridge.server("logs", &json!({ "since": 1_000_000_000_000_000u64 })).await.ok().and_then(|r| r["cursor"].as_u64()),
+            client: client_log(None).ok().map(|(_, cursor)| cursor),
+            nui: self.cdp.console.lock().unwrap().seq,
+        }
+    }
+
+    /// Linhas com cara de erro que apareceram nos três logs depois de `marks`.
+    async fn errors_since(&self, marks: &Marks) -> Value {
+        let mut out = serde_json::Map::new();
+        for (name, source, since) in [("server", LogSource::Server, marks.server), ("client", LogSource::Client, marks.client), ("nui", LogSource::Nui, Some(marks.nui))] {
+            let Some(since) = since else { continue };
+            if let Ok((lines, _)) = self.log_lines(source, Some(since)).await {
+                let errors: Vec<String> = lines.into_iter().filter(|l| is_error(l)).take(20).map(|l| l.chars().take(300).collect()).collect();
+                if !errors.is_empty() {
+                    out.insert(name.into(), json!(errors));
+                }
+            }
+        }
+        Value::Object(out)
+    }
+
+    async fn step(&self, step: &Step) -> Result<Value> {
+        match step {
+            Step::Lua { code, side } => self.lua(*side, code).await,
+            Step::Command { command } => self.client("command", json!({ "command": command })).await,
+            Step::Controls { controls, ms } => self.client("controls", json!({ "controls": controls, "ms": ms })).await,
+            Step::GoTo { x, y, z, dx, dy, speed, timeout_ms } => {
+                self.client("go_to", json!({ "x": x, "y": y, "z": z, "dx": dx, "dy": dy, "speed": speed, "timeoutMs": timeout_ms })).await
+            }
+            Step::WaitUntil { code, timeout_ms } => self.client("wait_until", json!({ "code": code, "timeoutMs": timeout_ms })).await,
+            Step::Sleep { ms } => {
+                sleep(Duration::from_millis(*ms)).await;
+                Ok(json!({ "ok": true }))
+            }
+            Step::NuiClick { resource, text, selector, timeout_ms } => self.nui_click(resource, text, selector, timeout_ms.unwrap_or(2000)).await,
+            Step::NuiWait { resource, text, selector, timeout_ms } => self.nui_locate(resource, text, selector, timeout_ms.unwrap_or(5000)).await,
+            Step::NuiType { text, resource, selector } => self.nui_type(resource, selector, text).await,
+            Step::NuiKey { key } => self.nui_key(key).await,
+            Step::NuiEval { resource, code } => Ok(json!({ "value": self.cdp.eval(resource, code).await? })),
+        }
+    }
+
+    /// Roda os passos em ordem e para no primeiro que falhar. Devolve o resultado de cada um,
+    /// o estado final do player e os erros novos dos logs.
+    pub async fn run(&self, steps: &[Step]) -> Value {
+        let marks = self.marks().await;
+        let mut done = Vec::new();
+        let mut stopped_at = None;
+        for (i, step) in steps.iter().enumerate() {
+            let started = Instant::now();
+            let (ok, result) = match self.step(step).await {
+                Ok(v) => (v.get("ok").and_then(Value::as_bool).unwrap_or(true), v),
+                Err(e) => (false, json!({ "error": format!("{e:#}") })),
+            };
+            done.push(json!({ "do": step.name(), "ok": ok, "ms": started.elapsed().as_millis() as u64, "result": result }));
+            if !ok {
+                stopped_at = Some(i);
+                break;
+            }
+        }
+        json!({
+            "ok": stopped_at.is_none(),
+            "steps": done,
+            "stoppedAt": stopped_at,
+            "state": self.client("state", json!({})).await.unwrap_or_else(|e| json!({ "error": format!("{e:#}") })),
+            "newErrors": self.errors_since(&marks).await,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconhece_linhas_de_erro() {
+        assert!(is_error("[script:skins] SCRIPT ERROR: @skins/server/index.lua:887"));
+        assert!(is_error("stack traceback:"));
+        assert!(!is_error("[resources] Started resource hud"));
+    }
+
+    #[test]
+    fn passos_do_game_run_sao_lidos_do_json() {
+        let steps: Vec<Step> = serde_json::from_value(json!([
+            { "do": "command", "command": "painel" },
+            { "do": "nui_click", "resource": "painel", "text": "Entrar" },
+            { "do": "controls", "controls": [{ "id": 31, "value": -1 }], "ms": 500 },
+            { "do": "lua", "code": "true", "side": "server" },
+            { "do": "go_to", "dy": 4 },
+        ]))
+        .unwrap();
+        assert_eq!(steps.iter().map(Step::name).collect::<Vec<_>>(), ["command", "nui_click", "controls", "lua", "go_to"]);
+        assert!(serde_json::from_value::<Vec<Step>>(json!([{ "do": "nao_existe" }])).is_err());
+    }
+
+    #[test]
+    fn js_embute_os_argumentos_como_json() {
+        let expr = js(LOCATE, &json!({ "text": "aspas \" e </script>", "selector": null }));
+        assert!(expr.starts_with("((args) => {"));
+        assert!(expr.ends_with(r#"})({"selector":null,"text":"aspas \" e </script>"})"#));
+    }
+}

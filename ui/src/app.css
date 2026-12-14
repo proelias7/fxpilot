@@ -1,0 +1,389 @@
+/* Cena: uma janela estreita ao lado de um editor escuro, aberta o dia inteiro. Fundo neutro frio,
+   um único acento âmbar (luz de instrumento) para ação principal e seleção; verde e vermelho só para estado. */
+:root {
+  --ground: oklch(0.2 0.008 255);
+  --panel: oklch(0.235 0.009 255);
+  --raised: oklch(0.28 0.01 255);
+  --line: oklch(0.33 0.011 255);
+  --text: oklch(0.93 0.006 255);
+  --muted: oklch(0.74 0.012 255);
+  --accent: oklch(0.8 0.125 78);
+  --accent-ink: oklch(0.24 0.04 78);
+  --up: oklch(0.78 0.15 152);
+  --down: oklch(0.6 0.012 255);
+  --error: oklch(0.76 0.15 25);
+  --error-ground: oklch(0.29 0.05 25);
+
+  --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+
+  color-scheme: dark;
+  font: 13px/1.4 var(--ui);
+  color: var(--text);
+  background: var(--ground);
+  accent-color: var(--accent);
+  caret-color: var(--accent);
+  scrollbar-color: var(--line) transparent;
+  scrollbar-width: thin;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+::selection {
+  background: oklch(0.8 0.125 78 / 0.32);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Barra de processos */
+.bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 7px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.procs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  flex: 1;
+}
+
+.proc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--ground);
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--down);
+}
+
+.proc[data-state="up"] .dot {
+  background: var(--up);
+}
+
+.proc-name {
+  font-weight: 600;
+}
+
+.proc-state {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.proc-actions {
+  display: flex;
+  margin-left: 2px;
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 150ms, color 150ms;
+}
+
+.icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.icon-btn:active:not(:disabled) {
+  background: var(--line);
+}
+
+.btn {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms, border-color 150ms;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--line);
+}
+
+.btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: oklch(0.85 0.125 78);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.link {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.link:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 6px 10px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+}
+
+.notice[data-error] {
+  background: var(--error-ground);
+  color: oklch(0.93 0.03 25);
+}
+
+/* Palco do game */
+/* O palco tem a proporção do game (16:9) na largura da janela; em janela larga, para em 45% da altura. */
+.stage {
+  position: relative;
+  flex: none;
+  aspect-ratio: 16 / 9;
+  max-height: 45%;
+  display: grid;
+  place-items: center;
+  background: oklch(0.16 0.006 255);
+}
+
+.stage-empty {
+  max-width: 44ch;
+  padding: 16px;
+  text-align: center;
+}
+
+.stage-empty h2 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.stage-empty p {
+  margin: 0 0 14px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.undock {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+/* Logs */
+.logs {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+
+.logs-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs {
+  display: flex;
+}
+
+.tab {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 150ms;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.filter {
+  flex: 1;
+  min-width: 90px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--ground);
+}
+
+.filter::placeholder {
+  color: var(--muted);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.count {
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--error-ground);
+  color: var(--error);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.log {
+  flex: 1;
+  overflow: auto;
+  padding: 6px 10px 8px;
+  font: 12px/1.5 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.line[data-error] {
+  color: var(--error);
+}
+
+.log-empty {
+  margin: 12px 0;
+  font-family: var(--ui);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.time {
+  color: var(--muted);
+}
+
+/* Campo de comando do console do servidor */
+.command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-top: 1px solid var(--line);
+  color: var(--accent);
+  font: 12px/1.5 var(--mono);
+}
+
+.command input {
+  flex: 1;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text);
+}
+
+.command input:focus-visible {
+  outline: none;
+}
+
+.command:focus-within {
+  background: var(--ground);
+}
+
+.command input::placeholder {
+  color: var(--muted);
+  font-family: var(--ui);
+}
