@@ -22,7 +22,9 @@ Uso exclusivo em desenvolvimento local. A bridge executa Lua arbitrário no serv
 
 ## Instalação (instruções para o agente)
 
-Siga na ordem. Tudo roda em Windows, no PowerShell, a partir da pasta do repositório. Não versione `fxpilot.toml`: ele tem os caminhos da máquina e já está no `.gitignore`.
+Siga na ordem. O fxpilot só roda em Windows (usa `.exe`, PowerShell e o protocolo `fivem://`). Todos os comandos são em PowerShell, a partir da pasta do repositório, salvo quando indicado. Não versione `fxpilot.toml`: ele tem os caminhos da máquina e já está no `.gitignore`.
+
+Nunca invente caminhos, senhas ou nomes de banco. O que não der para descobrir com os comandos abaixo, pergunte ao usuário.
 
 ### 1. Pré-requisitos
 
@@ -30,11 +32,24 @@ Confira cada um e instale o que faltar, pedindo permissão ao usuário antes de 
 
 | Item | Como conferir | Se faltar |
 |---|---|---|
+| Git | `git --version` | `winget install Git.Git` |
+| Visual Studio Build Tools (C++), exigido pelo Rust no Windows | `& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath` (sem saída = falta) | `winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
 | Rust | `cargo --version` | `winget install Rustlang.Rustup` |
 | Node.js 20+ (só para a interface e os testes) | `node --version` | `winget install OpenJS.NodeJS.LTS` |
-| Servidor FiveM local com FXServer | pergunte a pasta ao usuário | — |
-| MariaDB ou MySQL | pergunte ao usuário onde está instalado | — |
+| Servidor FiveM local com FXServer | pergunte a pasta ao usuário (é a que tem `server.cfg` e `resources/`) | — |
+| MariaDB ou MySQL | `Get-Command mysqld -ErrorAction SilentlyContinue` ou `Get-ChildItem "$env:ProgramFiles\MariaDB*\bin\mysqld.exe"`; se não achar, pergunte ao usuário | — |
 | Client FiveM | `Test-Path "$env:LOCALAPPDATA\FiveM\FiveM.exe"` | — |
+
+Depois de instalar Rust ou Node, abra um novo PowerShell para o `PATH` ser atualizado.
+
+### 1.1 Baixar o repositório
+
+Se ainda não estiver nele:
+
+```powershell
+git clone https://github.com/proelias7/fxpilot.git
+cd fxpilot
+```
 
 ### 2. Conferir o cfg do servidor
 
@@ -56,7 +71,13 @@ Para `game_screenshot`, o servidor precisa da resource `screenshot-basic` inicia
 Copy-Item fxpilot.example.toml fxpilot.toml
 ```
 
-Preencha com os caminhos reais, usando `/`:
+Troque cada `<...>` pelo caminho real, usando `/`, e confira as demais chaves. Para converter um caminho do Windows:
+
+```powershell
+"$env:LOCALAPPDATA\FiveM\FiveM.exe" -replace '\\', '/'
+```
+
+Chaves:
 
 | Chave | Valor |
 |---|---|
@@ -68,16 +89,20 @@ Preencha com os caminhos reais, usando `/`:
 | `server.bridge_dir` | uma pasta dentro de `resources/`; o fxpilot cria `agent_bridge` nela |
 | `db.bin_dir` | pasta que contém `mysqld.exe`, `mysqldump.exe` e `mysql.exe` |
 | `client.exe` | caminho completo do `FiveM.exe` |
+| `client.devtools` | deixe `127.0.0.1:13172` (DevTools da NUI do FiveM) |
+| `daemon.listen` | deixe `127.0.0.1:30125`, ou outra porta livre |
+
+O fxpilot grava ao lado do `fxpilot.toml` o token (`.bridge-token`), os logs (`logs/`) e os snapshots do banco (`snapshots/`). Sem `--config`, ele procura `fxpilot.toml` na pasta atual.
 
 ### 4. Compilar
 
-Ou baixe os executáveis prontos (Windows x64) em [Releases](https://github.com/proelias7/fxpilot/releases) e pule para o passo 5.
+Para pular a compilação, baixe o zip da [última release](https://github.com/proelias7/fxpilot/releases/latest): ele traz `fxpilot.exe`, `fxpilot-ui.exe` e o `fxpilot.example.toml`. Extraia numa pasta, crie o `fxpilot.toml` ao lado dos executáveis e use essa pasta como `<repo>\target\release` nos passos seguintes (o `--config` aponta para o `fxpilot.toml` dela). Nesse caso Rust e Node não são necessários.
 
 ```powershell
 cargo build --release
 ```
 
-Interface (opcional):
+Interface (opcional, precisa de Node.js e do WebView2, que já vem no Windows 10/11 atualizado):
 
 ```powershell
 cd ui; npm install; npm run tauri build
@@ -93,14 +118,27 @@ Rode na pasta do projeto do servidor, com os caminhos absolutos deste repositór
 claude mcp add fxpilot --scope local -- "<repo>\target\release\fxpilot.exe" --config "<repo>\fxpilot.toml" mcp
 ```
 
-Outros clientes MCP: comando `<repo>\target\release\fxpilot.exe`, argumentos `--config <repo>\fxpilot.toml mcp`, transporte stdio.
+Troque `<repo>` pelo caminho absoluto deste repositório (`(Get-Location).Path` dentro dele).
+
+Outros clientes MCP (transporte stdio), por exemplo num `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "fxpilot": {
+      "command": "<repo>\\target\\release\\fxpilot.exe",
+      "args": ["--config", "<repo>\\fxpilot.toml", "mcp"]
+    }
+  }
+}
+```
 
 ### 6. Verificar
 
 O MCP só aparece depois de reiniciar a sessão do cliente. Então, pelas tools:
 
 1. `env_status` — mostra banco, servidor e client.
-2. `env_control` com `server` / `start`, se o servidor não estiver no ar. O banco precisa estar rodando antes.
+2. Se o banco não estiver no ar, `env_control` com `target: db`, `action: start`. Depois, se o servidor não estiver no ar, `target: server`, `action: start`. (`target: all` sobe banco, servidor e client, nessa ordem.)
 3. `game_connect` — abre o FiveM, conecta e instala a bridge. O usuário escolhe o personagem, ou use `nui_snapshot` e `nui_click` na tela de seleção.
 4. `game_state` — deve devolver posição e vida do player.
 

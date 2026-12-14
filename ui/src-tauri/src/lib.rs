@@ -67,7 +67,7 @@ fn daemon_info() -> Result<DaemonInfo, String> {
     let addr = listen.parse().map_err(|_| "daemon.listen inválido")?;
     if TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_err() {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let core = [exe.with_file_name("fxpilot-core.exe"), dir.join("target/release/fxpilot.exe")]
+        let core = [exe.with_file_name("fxpilot.exe"), exe.with_file_name("fxpilot-core.exe"), dir.join("target/release/fxpilot.exe")]
             .into_iter()
             .find(|p| p.exists())
             .ok_or("executável do núcleo do fxpilot não encontrado")?;

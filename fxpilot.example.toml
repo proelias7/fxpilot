@@ -1,9 +1,9 @@
-# Modelo de configuração do fxpilot. Copie para fxpilot.toml (ignorado pelo git) e ajuste os caminhos.
-# Use barras normais (/) nos caminhos.
+# Modelo de configuração do fxpilot. Copie para fxpilot.toml (ignorado pelo git) e troque cada <...> pelo valor real.
+# Use barras normais (/) nos caminhos. Nenhum valor abaixo é real: todos os <...> precisam ser preenchidos.
 
 [server]
 # Pasta do servidor (onde ficam o FXServer e resources/).
-dir = "C:/caminho/do/servidor"
+dir = "<PASTA_DO_SERVIDOR>"          # ex.: D:/fivem/meu-servidor
 # Executável e argumentos, relativos a dir.
 exe = "artifacts/FXServer.exe"
 args = ["+set", "onesync", "on", "+exec", "server.cfg"]
@@ -16,13 +16,13 @@ bridge_dir = "resources/[local]"
 
 [db]
 # Pasta com mysqld, mysqladmin, mysqldump e mysql.
-bin_dir = "C:/caminho/do/mariadb/bin"
+bin_dir = "<PASTA_BIN_DO_MARIADB>"    # ex.: C:/Program Files/MariaDB 11.4/bin
 # Argumentos do mysqld quando o fxpilot sobe o banco.
 args = []
 
 [client]
 # Normalmente %LOCALAPPDATA%/FiveM/FiveM.exe, escrito por extenso.
-exe = "C:/Users/USUARIO/AppData/Local/FiveM/FiveM.exe"
+exe = "<CAMINHO_DO_FIVEM_EXE>"       # ex.: C:/Users/<usuario>/AppData/Local/FiveM/FiveM.exe
 # DevTools da NUI do FiveM.
 devtools = "127.0.0.1:13172"
 
