@@ -225,36 +225,6 @@ export default function App() {
 
   return (
     <div className="app">
-      <header className="bar">
-        <h1 className="brand"><img src="/logo.svg" alt="" width={22} height={22} />fxpilot</h1>
-        <ul className="procs">
-          {PROCS.map(({ id, label }) => {
-            const p = status?.[id];
-            const state = !p ? "…" : !p.running ? "parado" : p.owned ? "rodando" : "rodando, externo";
-            return (
-              <li key={id} className="proc" data-state={!p ? "unknown" : p.running ? "up" : "down"}>
-                <span className="dot" aria-hidden="true" />
-                <span className="proc-name">{label}</span>
-                <span className="proc-state">{state}</span>
-                <span className="proc-actions">
-                  {p?.running ? (
-                    <>
-                      <ActionButton action="restart" name={label} busy={busy !== null} onRun={() => run(id, "restart")} />
-                      <ActionButton action="stop" name={label} busy={busy !== null} onRun={() => run(id, "stop")} />
-                    </>
-                  ) : (
-                    <ActionButton action="start" name={label} busy={busy !== null || !p} onRun={() => run(id, "start")} />
-                  )}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-        <button className="btn" disabled={busy !== null || !status} onClick={() => run("all", status && Object.values(status).every((p) => p.running) ? "restart" : "start")}>
-          {busy ? "Aguarde…" : status && Object.values(status).every((p) => p.running) ? "Reiniciar tudo" : "Iniciar tudo"}
-        </button>
-      </header>
-
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
           {offline ? `Sem resposta do daemon do fxpilot: ${offline}` : notice!.text}
@@ -266,37 +236,77 @@ export default function App() {
         </p>
       )}
 
-      <main className="stage" ref={stageRef} data-docked={docked ? "" : undefined}>
-        {!docked && (
-          <div className="stage-empty">
-            <h2>{clientUp ? "Game fora da janela" : "FiveM fechado"}</h2>
-            <p>
-              {clientUp
-                ? !status?.client.loaded ? "O game está carregando. Ele encaixa nesta área quando entrar no servidor." : wantDock ? "Procurando a janela do game para encaixar nesta área." : "Encaixe para ver o game nesta área. O agente controla o game sem usar seu teclado e mouse."
-                : "Inicie o FiveM para o agente poder jogar. Ele abre e conecta no servidor local."}
-            </p>
-            {clientUp ? (
-              <button className="btn primary" onClick={toggleDock} disabled={!inTauri || !status?.client.loaded} title={inTauri ? undefined : "Disponível só no aplicativo"}>
-                Encaixar game
-              </button>
-            ) : (
-              <button className="btn primary" onClick={() => run("client", "start")} disabled={busy !== null || !status}>
-                Iniciar FiveM
-              </button>
-            )}
-          </div>
-        )}
-        {docked && (
-          <div className="undock">
-            <button className="btn" onClick={takeControl} disabled={controlling} title="Passa teclado e mouse para o game encaixado. Ctrl+Alt devolve.">
-              {controlling ? "Ctrl+Alt para sair" : "Controlar"}
+      {/* Parte de cima: estados na lateral esquerda, preview do game à direita; logs embaixo, na largura toda. */}
+      <div className="workspace">
+        <aside className="side" aria-label="Processos">
+          <h1 className="brand"><img src="/logo.svg" alt="" width={22} height={22} />fxpilot</h1>
+          <ul className="procs">
+            {PROCS.map(({ id, label }) => {
+              const p = status?.[id];
+              const state = !p ? "…" : !p.running ? "parado" : p.owned ? "rodando" : "rodando, externo";
+              return (
+                <li key={id} className="proc" data-state={!p ? "unknown" : p.running ? "up" : "down"}>
+                  <span className="dot" aria-hidden="true" />
+                  <span className="proc-text">
+                    <span className="proc-name">{label}</span>
+                    <span className="proc-state">{state}</span>
+                  </span>
+                  <span className="proc-actions">
+                    {p?.running ? (
+                      <>
+                        <ActionButton action="restart" name={label} busy={busy !== null} onRun={() => run(id, "restart")} />
+                        <ActionButton action="stop" name={label} busy={busy !== null} onRun={() => run(id, "stop")} />
+                      </>
+                    ) : (
+                      <ActionButton action="start" name={label} busy={busy !== null || !p} onRun={() => run(id, "start")} />
+                    )}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="side-actions">
+            <button className="btn" disabled={busy !== null || !status} onClick={() => run("all", status && Object.values(status).every((p) => p.running) ? "restart" : "start")}>
+              {busy ? "Aguarde…" : status && Object.values(status).every((p) => p.running) ? "Reiniciar tudo" : "Iniciar tudo"}
             </button>
-            <button className="btn" onClick={toggleDock} title="Devolve o game à janela própria">
-              Soltar game
+            <button className="btn" disabled={busy !== null || !status || !Object.values(status).some((p) => p.running)} onClick={() => run("all", "stop")}>
+              Parar tudo
             </button>
           </div>
-        )}
-      </main>
+        </aside>
+
+        <main className="stage" ref={stageRef} data-docked={docked ? "" : undefined}>
+          {!docked && (
+            <div className="stage-empty">
+              <h2>{clientUp ? "Game fora da janela" : "FiveM fechado"}</h2>
+              <p>
+                {clientUp
+                  ? !status?.client.loaded ? "O game está carregando. Ele encaixa nesta área quando entrar no servidor." : wantDock ? "Procurando a janela do game para encaixar nesta área." : "Encaixe para ver o game nesta área. O agente controla o game sem usar seu teclado e mouse."
+                  : "Inicie o FiveM para o agente poder jogar. Ele abre e conecta no servidor local."}
+              </p>
+              {clientUp ? (
+                <button className="btn primary" onClick={toggleDock} disabled={!inTauri || !status?.client.loaded} title={inTauri ? undefined : "Disponível só no aplicativo"}>
+                  Encaixar game
+                </button>
+              ) : (
+                <button className="btn primary" onClick={() => run("client", "start")} disabled={busy !== null || !status}>
+                  Iniciar FiveM
+                </button>
+              )}
+            </div>
+          )}
+          {docked && (
+            <div className="undock">
+              <button className="btn" onClick={takeControl} disabled={controlling} title="Passa teclado e mouse para o game encaixado. Ctrl+Alt devolve.">
+                {controlling ? "Ctrl+Alt para sair" : "Controlar"}
+              </button>
+              <button className="btn" onClick={toggleDock} title="Devolve o game à janela própria">
+                Soltar game
+              </button>
+            </div>
+          )}
+        </main>
+      </div>
 
       <section className="logs" aria-label="Logs">
         <div className="logs-bar">
