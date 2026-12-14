@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { Action, Source, Status, Target, control, controlGame, dockGame, getLogs, getStatus, inTauri, sendCommand, undockGame } from "./api";
+import { Action, Source, Status, Target, control, controlGame, dockGame, getLogs, getStatus, inTauri, openDbEditor, sendCommand, undockGame } from "./api";
 import { parseAnsi, stripAnsi } from "./ansi";
 
 const PROCS: { id: keyof Status; label: string }[] = [
@@ -144,6 +144,15 @@ export default function App() {
     }
   };
 
+  const openEditor = async () => {
+    setNotice(null);
+    try {
+      setNotice({ text: (await openDbEditor()).done.join(" · "), error: false });
+    } catch (e) {
+      setNotice({ text: String((e as Error).message ?? e), error: true });
+    }
+  };
+
   // Game encaixado: a janela do FiveM é posicionada sobre a área do palco e acompanha a janela.
   const place = useCallback(async () => {
     const el = stageRef.current;
@@ -271,6 +280,9 @@ export default function App() {
             </button>
             <button className="btn" disabled={busy !== null || !status || !Object.values(status).some((p) => p.running)} onClick={() => run("all", "stop")}>
               Parar tudo
+            </button>
+            <button className="btn" disabled={!status?.db.running} onClick={openEditor} title="Abre o HeidiSQL já conectado no banco do servidor">
+              Banco de Dados
             </button>
           </div>
         </aside>

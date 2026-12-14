@@ -20,6 +20,7 @@ use std::time::Duration;
 use tower_http::cors::CorsLayer;
 
 struct App {
+    cfg: Arc<Config>,
     token: String,
     game: Game,
     sup: Supervisor,
@@ -75,6 +76,11 @@ async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(Stri
     reply(app.sup.control(&target, &action).await)
 }
 
+/// Abre o HeidiSQL conectado no banco (botão "Banco de Dados" da interface).
+async fn db_editor(State(app): State<Arc<App>>) -> Response {
+    reply(crate::mariadb::open_editor(&app.cfg).await.map(|msg| json!({ "done": [msg] })))
+}
+
 async fn command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
     reply(app.game.server_command(&body.command).await)
 }
@@ -108,12 +114,13 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
 }
 
 pub async fn run(cfg: Arc<Config>) -> Result<()> {
-    let app = Arc::new(App { token: cfg.token()?, game: Game::new(cfg.clone())?, sup: Supervisor::new(cfg.clone()) });
+    let app = Arc::new(App { cfg: cfg.clone(), token: cfg.token()?, game: Game::new(cfg.clone())?, sup: Supervisor::new(cfg.clone()) });
     let router = Router::new()
         .route("/status", get(status))
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
         .route("/command", post(command))
+        .route("/db-editor", post(db_editor))
         .route("/client-command", post(client_command))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())

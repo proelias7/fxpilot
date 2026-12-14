@@ -42,13 +42,13 @@ impl Db {
 
     /// Roda um SQL e devolve colunas e linhas (até 500) ou as linhas afetadas.
     pub async fn query(&self, sql: &str) -> Result<Value> {
-        let m = self.cfg.mysql()?;
+        let c = self.cfg.mysql_conn()?;
         let opts = mysql_async::OptsBuilder::default()
-            .ip_or_hostname(m.get("server").cloned().unwrap_or_else(|| "127.0.0.1".into()))
-            .tcp_port(m.get("port").and_then(|p| p.parse().ok()).unwrap_or(3306))
-            .user(m.get("uid").cloned())
-            .pass(m.get("password").cloned())
-            .db_name(m.get("database").cloned());
+            .ip_or_hostname(c.host)
+            .tcp_port(c.port)
+            .user(Some(c.user))
+            .pass(Some(c.password))
+            .db_name(c.database);
         let mut conn = mysql_async::Conn::new(opts).await.context("não conectei no banco")?;
         let mut result = conn.query_iter(sql).await?;
         let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().into_owned()).collect();
@@ -81,20 +81,18 @@ impl Db {
         Ok(dir.join(format!("{name}.sql")))
     }
 
-    fn tool(&self, exe: &str) -> Result<(Command, String)> {
-        let m = self.cfg.mysql()?;
-        let mut cmd = Command::new(self.cfg.db.bin_dir.join(exe));
-        cmd.args(["-h", m.get("server").map_or("127.0.0.1", String::as_str), "-P", m.get("port").map_or("3306", String::as_str)])
-            .args(["-u", m.get("uid").map_or("root", String::as_str)])
-            .env("MYSQL_PWD", m.get("password").map_or("", String::as_str))
-            .no_window();
-        Ok((cmd, m.get("database").cloned().context("mysql_connection_string sem database")?))
+    /// `names`: nomes do executável, do mais novo (mariadb-*) ao antigo (mysql*).
+    fn tool(&self, names: &[&str]) -> Result<(Command, String)> {
+        let c = self.cfg.mysql_conn()?;
+        let mut cmd = Command::new(self.cfg.db_exe(names)?);
+        cmd.args(["-h", &c.host, "-P", &c.port.to_string(), "-u", &c.user]).env("MYSQL_PWD", &c.password).no_window();
+        Ok((cmd, c.database.context("mysql_connection_string sem database")?))
     }
 
     /// Salva o banco inteiro em snapshots/<nome>.sql.
     pub async fn snapshot(&self, name: &str) -> Result<Value> {
         let path = self.snapshot_path(name)?;
-        let (mut cmd, database) = self.tool("mysqldump.exe")?;
+        let (mut cmd, database) = self.tool(&["mariadb-dump.exe", "mysqldump.exe"])?;
         let out = cmd
             .args(["--single-transaction", "--routines", "--triggers"])
             .arg(format!("--result-file={}", path.display()))
@@ -113,7 +111,7 @@ impl Db {
         if !path.exists() {
             bail!("snapshot '{name}' não existe");
         }
-        let (mut cmd, database) = self.tool("mysql.exe")?;
+        let (mut cmd, database) = self.tool(&["mariadb.exe", "mysql.exe"])?;
         let out = cmd.arg(database).arg("-e").arg(format!("source {}", path.display().to_string().replace('\\', "/"))).output().await?;
         if !out.status.success() {
             bail!("restauração falhou: {}", String::from_utf8_lossy(&out.stderr).trim());

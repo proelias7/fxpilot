@@ -2,6 +2,18 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Adicionado
+
+- Banco embutido opcional (`db.embedded = true`): baixa o MariaDB portátil, cria a pasta de dados, o banco e o usuário do `mysql_connection_string`, sem instalar nada no Windows.
+- Botão **Banco de Dados** na interface e comando `db-editor`: abrem o HeidiSQL já conectado no banco (baixa o portátil se não houver um instalado).
+- CI no Windows testa o banco embutido de ponta a ponta.
+
+### Alterado
+
+- `db.bin_dir` passa a ser opcional. Os executáveis com nome `mariadb-*` (MariaDB 11+) são usados quando existem.
+
 ## [0.1.1] - 2026-12-14
 
 ### Adicionado

@@ -3,3 +3,5 @@
 /logs
 /snapshots
 fxpilot.toml
+/mariadb
+/heidisql
