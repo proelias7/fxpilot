@@ -2,6 +2,19 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
+## [0.1.1] - 2026-12-14
+
+### Adicionado
+
+- CI no GitHub Actions: `cargo fmt`, `clippy` e testes em Linux e Windows.
+- Workflow de release: tag `v*` compila no Windows e publica o zip automaticamente.
+- README com instalação do zero e placeholders no `fxpilot.example.toml`.
+
+### Alterado
+
+- Núcleo compila também em Linux (`CREATE_NO_WINDOW` só no Windows).
+- Código formatado com `rustfmt` (`max_width` 140).
+
 ## [0.1.0] - 2026-12-14
 
 Primeira versão pública.
@@ -13,7 +26,7 @@ Primeira versão pública.
 - Daemon residente que supervisiona banco, FXServer e client, com API local.
 - Bridge Lua (`agent_bridge`) embutida no binário.
 - Interface Tauri + React com estado dos processos, logs e o game encaixado.
-- Release automática para Windows ao criar uma tag `v*`.
 - Licença MIT.
 
+[0.1.1]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.1
 [0.1.0]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.0
