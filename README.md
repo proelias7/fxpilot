@@ -181,6 +181,8 @@ Atualize a versão em `Cargo.toml`, `ui/src-tauri/Cargo.toml`, `ui/src-tauri/tau
 git tag v0.1.1; git push origin v0.1.1
 ```
 
+Ou, sem push de tag: Actions → Release → Run workflow, com `tag` = `v0.1.1` (o workflow cria a tag no commit escolhido).
+
 O workflow `Release` compila no Windows e publica o zip com `fxpilot.exe` e `fxpilot-ui.exe`.
 
 ## Licença
