@@ -63,7 +63,12 @@ fn resource_of(origin: &str) -> String {
 
 impl Cdp {
     pub fn new(addr: &str) -> Self {
-        Self { addr: addr.to_string(), http: reqwest::Client::new(), conn: Mutex::new(None), console: Arc::new(StdMutex::new(LogBuf::new(2000))) }
+        Self {
+            addr: addr.to_string(),
+            http: reqwest::Client::new(),
+            conn: Mutex::new(None),
+            console: Arc::new(StdMutex::new(LogBuf::new(2000))),
+        }
     }
 
     async fn targets(&self) -> Result<Vec<Value>> {
@@ -93,7 +98,8 @@ impl Cdp {
     /// Avalia JS numa página fora da conexão principal (o menu inicial) e fecha.
     pub async fn eval_once(ws_url: &str, expression: &str) -> Result<()> {
         let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await?;
-        ws.send(Message::text(json!({ "id": 1, "method": "Runtime.evaluate", "params": { "expression": expression } }).to_string())).await?;
+        ws.send(Message::text(json!({ "id": 1, "method": "Runtime.evaluate", "params": { "expression": expression } }).to_string()))
+            .await?;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await;
         Ok(())
     }
@@ -124,7 +130,9 @@ impl Cdp {
         tokio::spawn(async move {
             while let Some(Ok(msg)) = stream.next().await {
                 let Message::Text(text) = msg else { continue };
-                let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
                 if let Some(id) = v["id"].as_u64() {
                     if let Some(reply) = pending2.lock().unwrap().remove(&id) {
                         let _ = reply.send(v);
@@ -156,7 +164,12 @@ impl Cdp {
                                 other => other.to_string(),
                             })
                             .collect();
-                        let line = format!("[{}] {}: {}", name_of(p["executionContextId"].as_i64().unwrap_or(0)), p["type"].as_str().unwrap_or("log"), args.join(" "));
+                        let line = format!(
+                            "[{}] {}: {}",
+                            name_of(p["executionContextId"].as_i64().unwrap_or(0)),
+                            p["type"].as_str().unwrap_or("log"),
+                            args.join(" ")
+                        );
                         console.lock().unwrap().push(line);
                     }
                     Some("Runtime.exceptionThrown") => {

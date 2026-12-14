@@ -127,52 +127,72 @@ fn image(result: Result<String>) -> Result<CallToolResult, String> {
 
 #[tool_router]
 impl Fxdev {
-    #[tool(description = "Estado do player no game: coordenadas, direção, velocidade, vida, veículo, se há NUI com foco. Não usa teclado, mouse nem foco da janela.")]
+    #[tool(
+        description = "Estado do player no game: coordenadas, direção, velocidade, vida, veículo, se há NUI com foco. Não usa teclado, mouse nem foco da janela."
+    )]
     async fn game_state(&self) -> Result<CallToolResult, String> {
         reply(self.game.client("state", Value::Null).await)
     }
 
-    #[tool(description = "Executa Lua no client ou no servidor do FiveM e devolve o valor. Use para natives, exports, eventos e leitura de estado. Devolve { ok, result } ou { ok: false, error }.")]
+    #[tool(
+        description = "Executa Lua no client ou no servidor do FiveM e devolve o valor. Use para natives, exports, eventos e leitura de estado. Devolve { ok, result } ou { ok: false, error }."
+    )]
     async fn game_lua(&self, Parameters(a): Parameters<LuaArgs>) -> Result<CallToolResult, String> {
         reply(self.game.lua(a.side, &a.code).await)
     }
 
-    #[tool(description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Devolve o resultado de cada passo, o estado final do player e os erros novos dos logs (server, client, nui). Prefira esta tool a várias chamadas soltas.")]
+    #[tool(
+        description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Devolve o resultado de cada passo, o estado final do player e os erros novos dos logs (server, client, nui). Prefira esta tool a várias chamadas soltas."
+    )]
     async fn game_run(&self, Parameters(a): Parameters<RunArgs>) -> Result<CallToolResult, String> {
         reply(Ok(self.game.run(&a.steps).await))
     }
 
-    #[tool(description = "Captura o cenário do jogo em JPEG (a camada NUI não aparece; para a interface use nui_screenshot). Prefira game_state e nui_snapshot quando texto resolver: são muito mais rápidos.")]
+    #[tool(
+        description = "Captura o cenário do jogo em JPEG (a camada NUI não aparece; para a interface use nui_screenshot). Prefira game_state e nui_snapshot quando texto resolver: são muito mais rápidos."
+    )]
     async fn game_screenshot(&self) -> Result<CallToolResult, String> {
         image(self.game.screenshot_game().await)
     }
 
-    #[tool(description = "Leva o client FiveM para dentro do servidor local (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar.")]
+    #[tool(
+        description = "Leva o client FiveM para dentro do servidor local (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar."
+    )]
     async fn game_connect(&self) -> Result<CallToolResult, String> {
         reply(self.game.connect().await)
     }
 
-    #[tool(description = "Lista as resources cuja NUI tem texto visível agora, com uma prévia. Use para descobrir qual interface está aberta.")]
+    #[tool(
+        description = "Lista as resources cuja NUI tem texto visível agora, com uma prévia. Use para descobrir qual interface está aberta."
+    )]
     async fn nui_list(&self) -> Result<CallToolResult, String> {
         reply(self.game.nui_list().await)
     }
 
-    #[tool(description = "Lê a NUI de uma resource: texto visível e elementos clicáveis (tag, rótulo, centro x/y). Substitui screenshot para entender a tela.")]
+    #[tool(
+        description = "Lê a NUI de uma resource: texto visível e elementos clicáveis (tag, rótulo, centro x/y). Substitui screenshot para entender a tela."
+    )]
     async fn nui_snapshot(&self, Parameters(a): Parameters<ResourceArgs>) -> Result<CallToolResult, String> {
         reply(self.game.nui_snapshot(&a.resource).await)
     }
 
-    #[tool(description = "Clica num elemento da NUI achado por texto visível ou seletor CSS. O clique é injetado no navegador da NUI: não move o cursor nem exige foco.")]
+    #[tool(
+        description = "Clica num elemento da NUI achado por texto visível ou seletor CSS. O clique é injetado no navegador da NUI: não move o cursor nem exige foco."
+    )]
     async fn nui_click(&self, Parameters(a): Parameters<ClickArgs>) -> Result<CallToolResult, String> {
         reply(self.game.nui_click(&a.resource, &a.text, &a.selector, a.timeout_ms.unwrap_or(2000)).await)
     }
 
-    #[tool(description = "Escreve texto num campo da NUI: o do seletor, ou o último clicado com nui_click. Acrescenta ao valor atual e dispara os eventos de input; funciona com o game sem foco.")]
+    #[tool(
+        description = "Escreve texto num campo da NUI: o do seletor, ou o último clicado com nui_click. Acrescenta ao valor atual e dispara os eventos de input; funciona com o game sem foco."
+    )]
     async fn nui_type(&self, Parameters(a): Parameters<TypeArgs>) -> Result<CallToolResult, String> {
         reply(self.game.nui_type(&a.resource, &a.selector, &a.text).await)
     }
 
-    #[tool(description = "Envia uma tecla à NUI que está com o foco do jogo (ex.: Escape para fechar, Enter para confirmar). Não edita campos de texto; para isso use nui_type.")]
+    #[tool(
+        description = "Envia uma tecla à NUI que está com o foco do jogo (ex.: Escape para fechar, Enter para confirmar). Não edita campos de texto; para isso use nui_type."
+    )]
     async fn nui_key(&self, Parameters(a): Parameters<KeyArgs>) -> Result<CallToolResult, String> {
         reply(self.game.nui_key(&a.key).await)
     }
@@ -182,7 +202,9 @@ impl Fxdev {
         reply(self.game.cdp.eval(&a.resource, &a.code).await)
     }
 
-    #[tool(description = "Captura só a camada NUI em JPEG (o cenário do jogo sai preto). Mais rápido que game_screenshot para conferir layout de interface.")]
+    #[tool(
+        description = "Captura só a camada NUI em JPEG (o cenário do jogo sai preto). Mais rápido que game_screenshot para conferir layout de interface."
+    )]
     async fn nui_screenshot(&self) -> Result<CallToolResult, String> {
         image(self.game.screenshot_nui().await)
     }
@@ -192,7 +214,9 @@ impl Fxdev {
         reply(self.game.server_command(&a.command).await)
     }
 
-    #[tool(description = "Lê logs do servidor, do client FiveM ou do console JS das NUIs. Devolve as linhas mais recentes e um cursor; passe o cursor em `since` para ler só o que veio depois.")]
+    #[tool(
+        description = "Lê logs do servidor, do client FiveM ou do console JS das NUIs. Devolve as linhas mais recentes e um cursor; passe o cursor em `since` para ler só o que veio depois."
+    )]
     async fn logs(&self, Parameters(a): Parameters<LogsArgs>) -> Result<CallToolResult, String> {
         let limit = a.limit.unwrap_or(50);
         // Com o daemon no ar, o log do servidor vem da saída do processo (completo); senão, do buffer da bridge.
@@ -202,17 +226,23 @@ impl Fxdev {
         reply(self.game.logs(a.source, a.since, a.contains.as_deref(), limit).await)
     }
 
-    #[tool(description = "Estado do ambiente local: banco, FXServer e client FiveM. Para cada um diz se está rodando e se foi o fxpilot que iniciou (owned). Só o servidor iniciado pelo fxpilot tem log completo.")]
+    #[tool(
+        description = "Estado do ambiente local: banco, FXServer e client FiveM. Para cada um diz se está rodando e se foi o fxpilot que iniciou (owned). Só o servidor iniciado pelo fxpilot tem log completo."
+    )]
     async fn env_status(&self) -> Result<CallToolResult, String> {
         reply(self.daemon.status().await)
     }
 
-    #[tool(description = "Inicia, para ou reinicia banco, FXServer, client FiveM ou tudo (target: db | server | client | all; action: start | stop | restart). Reiniciar o servidor derruba o client: chame game_connect depois. Pode levar minutos.")]
+    #[tool(
+        description = "Inicia, para ou reinicia banco, FXServer, client FiveM ou tudo (target: db | server | client | all; action: start | stop | restart). Reiniciar o servidor derruba o client: chame game_connect depois. Pode levar minutos."
+    )]
     async fn env_control(&self, Parameters(a): Parameters<ControlArgs>) -> Result<CallToolResult, String> {
         reply(self.daemon.control(&a.target, &a.action).await)
     }
 
-    #[tool(description = "Executa SQL no banco do servidor local e devolve as linhas (até 500) ou as linhas afetadas. Aceita escrita: use db_snapshot antes de mudanças que queira desfazer.")]
+    #[tool(
+        description = "Executa SQL no banco do servidor local e devolve as linhas (até 500) ou as linhas afetadas. Aceita escrita: use db_snapshot antes de mudanças que queira desfazer."
+    )]
     async fn db_query(&self, Parameters(a): Parameters<SqlArgs>) -> Result<CallToolResult, String> {
         reply(self.db.query(&a.sql).await)
     }
@@ -222,7 +252,9 @@ impl Fxdev {
         reply(self.db.snapshot(&a.name).await)
     }
 
-    #[tool(description = "Restaura um snapshot por cima do banco atual. Sobrescreve os dados atuais das tabelas do snapshot. Pare o servidor antes se ele mantiver dados em memória.")]
+    #[tool(
+        description = "Restaura um snapshot por cima do banco atual. Sobrescreve os dados atuais das tabelas do snapshot. Pare o servidor antes se ele mantiver dados em memória."
+    )]
     async fn db_restore(&self, Parameters(a): Parameters<SnapshotArgs>) -> Result<CallToolResult, String> {
         reply(self.db.restore(&a.name).await)
     }
