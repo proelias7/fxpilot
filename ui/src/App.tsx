@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Action, Source, Status, Target, control, dockGame, getLogs, getStatus, inTauri, sendCommand, undockGame } from "./api";
+import { listen } from "@tauri-apps/api/event";
+import { Action, Source, Status, Target, control, controlGame, dockGame, getLogs, getStatus, inTauri, sendCommand, undockGame } from "./api";
 import { parseAnsi, stripAnsi } from "./ansi";
 
 const PROCS: { id: keyof Status; label: string }[] = [
@@ -175,7 +176,8 @@ export default function App() {
   useEffect(() => {
     if (!inTauri) return;
     if (!clientUp) return setDocked(false);
-    if (wantDock && !docked) place().then(() => setDocked(true), () => {});
+    // Só depois de o game carregar: mexer na janela dele durante o carregamento o trava.
+    if (wantDock && !docked && status?.client.loaded) place().then(() => setDocked(true), () => {});
   }, [status, clientUp, wantDock, docked, place]);
 
   const toggleDock = async () => {
@@ -187,6 +189,22 @@ export default function App() {
     }
   };
 
+  // Com o game encaixado ele é só preview; "Controlar" entrega teclado e mouse até Ctrl+Alt ou a troca de janela.
+  const [controlling, setControlling] = useState(false);
+  useEffect(() => {
+    if (!inTauri) return;
+    const off = listen("control-ended", () => setControlling(false));
+    return () => void off.then((f) => f());
+  }, []);
+  const takeControl = async () => {
+    try {
+      await controlGame();
+      setControlling(true);
+    } catch (err) {
+      setNotice({ text: String(err), error: true });
+    }
+  };
+
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
 
   const submitCommand = async (e: React.FormEvent) => {
@@ -195,9 +213,11 @@ export default function App() {
     if (!text) return;
     setCommand("");
     try {
-      const { output } = await sendCommand(text);
+      const { output } = await sendCommand(text, source === "client");
+      // O client não devolve saída: o eco marca onde o comando entrou no log.
       // Com o servidor iniciado por fora não há log ao vivo: mostra a resposta aqui.
-      if (output && !status?.server.owned) setLines((old) => [...old, `> ${text}`, ...output.split("\n")]);
+      if (source === "client") setLines((old) => [...old, `> ${text}`]);
+      else if (output && !status?.server.owned) setLines((old) => [...old, `> ${text}`, ...output.split("\n")]);
     } catch (err) {
       setNotice({ text: String((err as Error).message ?? err), error: true });
     }
@@ -252,11 +272,11 @@ export default function App() {
             <h2>{clientUp ? "Game fora da janela" : "FiveM fechado"}</h2>
             <p>
               {clientUp
-                ? wantDock ? "Procurando a janela do game para encaixar nesta área." : "Encaixe para ver o game nesta área. O agente controla o game sem usar seu teclado e mouse."
+                ? !status?.client.loaded ? "O game está carregando. Ele encaixa nesta área quando entrar no servidor." : wantDock ? "Procurando a janela do game para encaixar nesta área." : "Encaixe para ver o game nesta área. O agente controla o game sem usar seu teclado e mouse."
                 : "Inicie o FiveM para o agente poder jogar. Ele abre e conecta no servidor local."}
             </p>
             {clientUp ? (
-              <button className="btn primary" onClick={toggleDock} disabled={!inTauri} title={inTauri ? undefined : "Disponível só no aplicativo"}>
+              <button className="btn primary" onClick={toggleDock} disabled={!inTauri || !status?.client.loaded} title={inTauri ? undefined : "Disponível só no aplicativo"}>
                 Encaixar game
               </button>
             ) : (
@@ -267,9 +287,14 @@ export default function App() {
           </div>
         )}
         {docked && (
-          <button className="btn undock" onClick={toggleDock} title="Devolve o game à janela própria, para você jogar com teclado e mouse">
-            Soltar game
-          </button>
+          <div className="undock">
+            <button className="btn" onClick={takeControl} disabled={controlling} title="Passa teclado e mouse para o game encaixado. Ctrl+Alt devolve.">
+              {controlling ? "Ctrl+Alt para sair" : "Controlar"}
+            </button>
+            <button className="btn" onClick={toggleDock} title="Devolve o game à janela própria">
+              Soltar game
+            </button>
+          </div>
         )}
       </main>
 
@@ -313,10 +338,16 @@ export default function App() {
             shown.map((line, i) => <Line key={i} raw={line} />)
           )}
         </div>
-        {source === "server" && (
+        {source !== "nui" && (
           <form className="command" onSubmit={submitCommand}>
             <span aria-hidden="true">&gt;</span>
-            <input value={command} onChange={(e) => setCommand(e.target.value)} placeholder="Comando do servidor (ex.: ensure painel)" aria-label="Comando do servidor" spellCheck={false} />
+            <input
+              value={command}
+              onChange={(e) => setCommand(e.target.value)}
+              placeholder={source === "server" ? "Comando do servidor (ex.: ensure painel)" : "Comando do client, como no F8 (ex.: painel)"}
+              aria-label={source === "server" ? "Comando do servidor" : "Comando do client"}
+              spellCheck={false}
+            />
           </form>
         )}
       </section>

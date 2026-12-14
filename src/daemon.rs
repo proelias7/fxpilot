@@ -55,7 +55,20 @@ async fn auth(State(app): State<Arc<App>>, req: Request, next: Next) -> Response
 }
 
 async fn status(State(app): State<Arc<App>>) -> Response {
-    reply(app.sup.status().await)
+    let mut status = app.sup.status().await;
+    if let Ok(s) = &mut status {
+        // Durante o carregamento só existem a página raiz e a tela de loading. A interface espera
+        // este sinal para encaixar o game: mexer na janela dele antes disso trava o carregamento.
+        let loaded = s["client"]["running"] == true
+            && app
+                .game
+                .cdp
+                .resources()
+                .await
+                .is_ok_and(|r| r.iter().any(|n| n == "agent_bridge") || r.iter().filter(|n| *n != "game").count() >= 2);
+        s["client"]["loaded"] = loaded.into();
+    }
+    reply(status)
 }
 
 async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(String, String)>) -> Response {
@@ -64,6 +77,11 @@ async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(Stri
 
 async fn command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
     reply(app.game.server_command(&body.command).await)
+}
+
+/// Comando no console do client (o mesmo que digitar no F8).
+async fn client_command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
+    reply(app.game.client("command", serde_json::json!({ "command": body.command })).await)
 }
 
 async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q): Query<LogQuery>) -> Response {
@@ -96,6 +114,7 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
         .route("/command", post(command))
+        .route("/client-command", post(client_command))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())
         .with_state(app);

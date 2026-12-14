@@ -9,11 +9,17 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - CI no GitHub Actions: `cargo fmt`, `clippy` e testes em Linux e Windows.
 - Workflow de release: tag `v*` compila no Windows e publica o zip automaticamente.
 - README com instalação do zero e placeholders no `fxpilot.example.toml`.
+- Aba Client da interface com campo de comando, que executa como no F8.
+- Botão **Controlar**: passa teclado e mouse ao game encaixado; Ctrl+Alt esquerdos (ou trocar de janela) devolvem ao modo preview.
 
 ### Alterado
 
 - Núcleo compila também em Linux (`CREATE_NO_WINDOW` só no Windows).
 - Código formatado com `rustfmt` (`max_width` 140).
+
+### Corrigido
+
+- O FiveM travava ou fechava ao abrir com a janela do fxpilot aberta, porque o game era encaixado durante o carregamento. A interface agora espera ele entrar no servidor.
 
 ## [0.1.0] - 2026-12-14
 

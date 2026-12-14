@@ -6,10 +6,11 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{Manager, State, WebviewWindow, WindowEvent};
+use tauri::{Emitter, Manager, State, WebviewWindow, WindowEvent};
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_LCONTROL, VK_LMENU, keybd_event};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowRect, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
+    GetForegroundWindow, SetForegroundWindow, FindWindowW, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowRect, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
     SetWindowPos, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::w;
@@ -132,6 +133,41 @@ fn restore(dock: &Dock) {
     }
 }
 
+/// Entrega teclado e mouse ao game encaixado. Volta a ser preview (transparente ao mouse) quando o
+/// usuário aperta Ctrl+Alt esquerdos ou troca de janela; a interface é avisada por "control-ended".
+#[tauri::command]
+fn control_game(window: WebviewWindow, dock: State<Dock>) -> Result<(), String> {
+    let app = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let game = dock.0.lock().unwrap().as_ref().ok_or("o game não está encaixado")?.hwnd;
+    let transparent = WS_EX_TRANSPARENT.0 as isize;
+    unsafe {
+        let hwnd = HWND(game as *mut _);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !transparent);
+        let _ = SetForegroundWindow(hwnd);
+    }
+    std::thread::spawn(move || unsafe {
+        let hwnd = HWND(game as *mut _);
+        // Tempo de o game virar a janela em primeiro plano.
+        std::thread::sleep(Duration::from_millis(400));
+        let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
+        while GetForegroundWindow() == hwnd && !(held(VK_LCONTROL.0) && held(VK_LMENU.0)) {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        // Se o game foi solto nesse meio tempo, a janela já voltou ao estilo original.
+        if window.state::<Dock>().0.lock().unwrap().as_ref().is_some_and(|o| o.hwnd == game) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | transparent);
+        }
+        if GetForegroundWindow() == hwnd {
+            // Um toque em Alt libera o SetForegroundWindow para um processo que não está em primeiro plano.
+            keybd_event(VK_LMENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+            keybd_event(VK_LMENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            let _ = SetForegroundWindow(HWND(app as *mut _));
+        }
+        let _ = window.emit("control-ended", ());
+    });
+    Ok(())
+}
+
 /// Devolve a janela do game ao estilo, dono e posição originais.
 #[tauri::command]
 fn undock_game(dock: State<Dock>) {
@@ -142,7 +178,7 @@ fn undock_game(dock: State<Dock>) {
 pub fn run() {
     tauri::Builder::default()
         .manage(Dock::default())
-        .invoke_handler(tauri::generate_handler![daemon_info, dock_game, undock_game])
+        .invoke_handler(tauri::generate_handler![daemon_info, dock_game, undock_game, control_game])
         .on_window_event(|window, event| {
             // Fechar o fxpilot não pode levar o game junto.
             if matches!(event, WindowEvent::CloseRequested { .. }) {

@@ -29,7 +29,7 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
 }
 
 export type ProcState = { running: boolean; owned: boolean };
-export type Status = { db: ProcState; server: ProcState; client: ProcState };
+export type Status = { db: ProcState; server: ProcState; client: ProcState & { loaded?: boolean } };
 export type Target = keyof Status | "all";
 export type Action = "start" | "stop" | "restart";
 export type Source = "server" | "client" | "nui";
@@ -40,8 +40,9 @@ export const control = (target: Target, action: Action) => call<{ done: string[]
 export const getLogs = (source: Source, since?: number) =>
   call<LogPage>(`/logs/${source}?raw=1&limit=${since === undefined ? 400 : 2000}${since === undefined ? "" : `&since=${since}`}`);
 
-export const sendCommand = (command: string) => call<{ output: string }>("/command", "POST", { command });
+export const sendCommand = (command: string, client: boolean) => call<{ output?: string }>(client ? "/client-command" : "/command", "POST", { command });
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export const dockGame = (rect: Rect) => invoke<void>("dock_game", { rect });
 export const undockGame = () => invoke<void>("undock_game");
+export const controlGame = () => invoke<void>("control_game");

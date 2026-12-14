@@ -248,6 +248,8 @@ button:disabled {
   position: absolute;
   top: 8px;
   right: 8px;
+  display: flex;
+  gap: 8px;
 }
 
 /* Logs */
