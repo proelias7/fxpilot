@@ -83,6 +83,25 @@
   h2 { margin: 0 0 48px; font-size: clamp(34px, 4.8vw, 56px); font-weight: 700; letter-spacing: -0.045em; line-height: 1.02; }
   .lead { margin: -28px 0 40px; max-width: 34em; color: var(--muted); font-size: 18px; }
 
+  /* fxmind: the sister project */
+  .duo-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; align-items: center; }
+  .duo-grid .lead { margin-top: -28px; }
+  .duo { position: relative; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0; padding: 36px 28px; border: 1px solid var(--line); border-radius: 24px;
+    background: radial-gradient(60% 90% at 20% 50%, rgba(247,129,53,.10), transparent 70%), radial-gradient(60% 90% at 80% 50%, rgba(126,224,180,.10), transparent 70%), var(--ink-2); }
+  .duo-card { display: grid; justify-items: center; gap: 10px; text-align: center; }
+  .duo-card img { width: 72px; height: 72px; }
+  .duo-card b { font-size: 20px; letter-spacing: -.02em; }
+  .duo-card span { font: 13px var(--mono); color: var(--muted); }
+  .duo-link { width: 72px; height: 2px; background: repeating-linear-gradient(90deg, rgba(247,129,53,.7) 0 6px, transparent 6px 12px); position: relative; }
+  .duo-link::after { content: ""; position: absolute; right: 0; top: 50%; width: 8px; height: 8px; border-radius: 50%; background: #7ee0b4; transform: translate(50%, -50%); box-shadow: 0 0 12px rgba(126,224,180,.8); }
+  .duo-list { list-style: none; margin: 0 0 32px; padding: 0; display: grid; gap: 12px; color: var(--muted); }
+  .duo-list li { padding-left: 22px; position: relative; }
+  .duo-list li::before { content: ""; position: absolute; left: 0; top: .62em; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .duo-list li:nth-child(2)::before { background: #7ee0b4; }
+  .btn.mint { background: #7ee0b4; border-color: #7ee0b4; color: #08251a; }
+  .btn.mint:hover { background: #95e9c3; }
+  @media (max-width: 860px) { .duo-grid { grid-template-columns: 1fr; gap: 32px; } }
+
   /* tools hub */
   .tools-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 48px; align-items: center; }
   .tgroups { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -472,6 +491,26 @@ Ask me before installing anything. Never guess paths, passwords or database name
     </div>
   </section>
 
+  <section class="sec" id="fxmind">
+    <div class="wrap duo-grid">
+      <div>
+        <h2>Better with fxmind.</h2>
+        <p class="lead">fxmind is fxpilot's sister project: one shared memory for every AI agent on your project.</p>
+        <ul class="duo-list">
+          <li><b>fxpilot</b> runs your server and lets the agent play the game.</li>
+          <li><b>fxmind</b> remembers your project and brings a FiveM knowledge pack.</li>
+          <li>Together, your agent knows your code and checks its work in the game.</li>
+        </ul>
+        <a class="btn mint" href="https://proelias7.github.io/fxmind/">Visit fxmind <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="duo" aria-hidden="true">
+        <div class="duo-card"><img src="assets/logo.svg" alt="" /><b>fxpilot</b><span>the game</span></div>
+        <div class="duo-link"></div>
+        <div class="duo-card"><img src="assets/fxmind.png" alt="" /><b>fxmind</b><span>the memory</span></div>
+      </div>
+    </div>
+  </section>
+
   <section class="sec" id="tools">
     <div class="wrap tools-grid">
       <div>
@@ -606,7 +645,7 @@ Ask me before installing anything. Never guess paths, passwords or database name
     const io = new IntersectionObserver((entries) => entries.forEach((e) => {
       if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
     }), { threshold: 0.15, rootMargin: "0px 0px -8% 0px" });
-    document.querySelectorAll(".sec h2, .tgroups, .hub, .stats, .pipe, .mock, .lead").forEach((el) => {
+    document.querySelectorAll(".sec h2, .tgroups, .hub, .stats, .pipe, .mock, .lead, .duo").forEach((el) => {
       el.classList.add("rv");
       el.style.setProperty("--d", `${([...el.parentElement.children].indexOf(el) % 6) * 80}ms`);
       io.observe(el);
