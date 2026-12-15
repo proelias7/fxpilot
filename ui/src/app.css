@@ -9,6 +9,8 @@
   --muted: oklch(0.74 0.012 255);
   --accent: oklch(0.8 0.125 78);
   --accent-ink: oklch(0.24 0.04 78);
+  /* Laranja da marca: moldura do preview e scrollbars. */
+  --brand: #f78135;
   --up: oklch(0.78 0.15 152);
   --down: oklch(0.6 0.012 255);
   --error: oklch(0.76 0.15 25);
@@ -23,7 +25,7 @@
   background: var(--ground);
   accent-color: var(--accent);
   caret-color: var(--accent);
-  scrollbar-color: var(--line) transparent;
+  scrollbar-color: var(--brand) transparent;
   scrollbar-width: thin;
 }
 
@@ -269,7 +271,7 @@ button:disabled {
 }
 
 .stage[data-docked] {
-  border-color: var(--up);
+  border-color: var(--brand);
 }
 
 .stage-empty {
