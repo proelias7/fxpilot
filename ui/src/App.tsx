@@ -17,6 +17,8 @@ const SOURCES: { id: Source; label: string; empty: string }[] = [
 ];
 
 const MAX_LINES = 3000;
+// Recorte (px CSS) no canto superior direito do game encaixado, onde aparece o botão "Control".
+const NOTCH = 36;
 const isError = (line: string) => /error|exception|traceback|failed/i.test(line);
 
 // "14:12:52 resto": o horário vem do daemon, só no log do servidor iniciado pelo fxpilot.
@@ -74,6 +76,8 @@ export default function App() {
   // O game fica encaixado por padrão; "Soltar game" desliga até o usuário encaixar de novo.
   const [wantDock, setWantDock] = useState(() => localStorage.getItem("wantDock") !== "0");
   const stageRef = useRef<HTMLDivElement>(null);
+  // Canto superior direito do game dentro do palco, para posicionar o botão "Control".
+  const [gameCorner, setGameCorner] = useState({ top: 0, right: 0 });
   const logRef = useRef<HTMLDivElement>(null);
   // Marca a rolagem feita pelo código, para o onScroll não a confundir com a do usuário.
   const autoScroll = useRef(false);
@@ -162,9 +166,10 @@ export default function App() {
     const height = (width * 9) / 16;
     const left = r.left + (r.width - width) / 2;
     const top = r.top + (r.height - height) / 2;
+    setGameCorner({ top: top - r.top, right: r.right - (left + width) });
     const origin = await getCurrentWindow().innerPosition();
     const k = window.devicePixelRatio;
-    await dockGame({ x: Math.round(origin.x + left * k), y: Math.round(origin.y + top * k), width: Math.round(width * k), height: Math.round(height * k) });
+    await dockGame({ x: Math.round(origin.x + left * k), y: Math.round(origin.y + top * k), width: Math.round(width * k), height: Math.round(height * k) }, Math.round(NOTCH * k));
   }, []);
 
   useEffect(() => {
@@ -294,21 +299,29 @@ export default function App() {
               Database
             </button>
           </div>
-          {/* Na lateral, não no preview: a janela do FiveM encaixada fica por cima de tudo na área dele. */}
-          {docked && (
-            <div className="side-actions">
-              <span className="side-label">Game</span>
-              <button className="btn" onClick={takeControl} disabled={controlling} title="Hands keyboard and mouse to the docked game. Ctrl+Alt gives them back.">
-                {controlling ? "Ctrl+Alt to exit" : "Control"}
-              </button>
-              <button className="btn" onClick={toggleDock} title="Puts the game back in its own window">
-                Undock game
-              </button>
-            </div>
-          )}
         </aside>
 
         <main className="stage" ref={stageRef} data-docked={docked ? "" : undefined}>
+          {/* Fica sob a janela do game, num recorte que o backend faz no canto dela (cut_notch). Ativo enquanto
+              o usuário controla; clicar nele traz o foco de volta ao fxpilot e devolve o game ao modo preview. */}
+          {docked && (
+            <button
+              className="game-control"
+              style={{ top: gameCorner.top + 4, right: gameCorner.right + 4 }}
+              data-active={controlling ? "" : undefined}
+              onClick={controlling ? undefined : takeControl}
+              title={controlling ? "Controlling the game. Click here or press Ctrl+Alt to give it back." : "Control the game with your keyboard and mouse"}
+              aria-label={controlling ? "Release the game" : "Control the game"}
+              aria-pressed={controlling}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M5 4.5h6a3.5 3.5 0 0 1 3.4 4.3l-.6 2.6a1.6 1.6 0 0 1-2.8.6L9.8 10.5H6.2L5 12a1.6 1.6 0 0 1-2.8-.6l-.6-2.6A3.5 3.5 0 0 1 5 4.5z" />
+                <path d="M5 6.6v2M4 7.6h2" />
+                <circle cx="10.8" cy="7.2" r=".5" fill="currentColor" />
+                <circle cx="11.9" cy="8.4" r=".5" fill="currentColor" />
+              </svg>
+            </button>
+          )}
           {!docked && (
             <div className="stage-empty">
               <h2>{clientUp ? "Game not docked" : "FiveM closed"}</h2>

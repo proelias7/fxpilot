@@ -45,6 +45,7 @@ export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST")
 export const sendCommand = (command: string, client: boolean) => call<{ output?: string }>(client ? "/client-command" : "/command", "POST", { command });
 
 export type Rect = { x: number; y: number; width: number; height: number };
-export const dockGame = (rect: Rect) => invoke<void>("dock_game", { rect });
+// notch: lado, em pixels físicos, do recorte no canto superior direito do game onde fica o botão "Control".
+export const dockGame = (rect: Rect, notch: number) => invoke<void>("dock_game", { rect, notch });
 export const undockGame = () => invoke<void>("undock_game");
 export const controlGame = () => invoke<void>("control_game");

@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Emitter, Manager, State, WebviewWindow, WindowEvent};
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_LCONTROL, VK_LMENU, keybd_event};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, SetForegroundWindow, FindWindowW, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowRect, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOSIZE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
@@ -84,9 +85,23 @@ fn daemon_info() -> Result<DaemonInfo, String> {
     Ok(DaemonInfo { url: format!("http://{listen}"), token })
 }
 
+/// Recorta um quadrado de `notch` pixels no canto superior direito do game: ali aparece o botão
+/// "Controlar" da interface, que fica por baixo da janela do game. O recorte também deixa o clique
+/// cair na interface.
+unsafe fn cut_notch(game: HWND, width: i32, height: i32, notch: i32) {
+    unsafe {
+        let all = CreateRectRgn(0, 0, width, height);
+        let corner = CreateRectRgn(width - notch, 0, width, notch);
+        CombineRgn(Some(all), Some(all), Some(corner), RGN_DIFF);
+        let _ = DeleteObject(corner.into());
+        // Depois de SetWindowRgn a região é do sistema: não apagar `all`.
+        SetWindowRgn(game, Some(all), true);
+    }
+}
+
 /// Posiciona a janela do game sobre o retângulo dado (pixels físicos de tela), sem borda e presa a esta janela.
 #[tauri::command]
-fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(), String> {
+fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect, notch: i32) -> Result<(), String> {
     let app_hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
     let mut saved = dock.0.lock().unwrap();
     unsafe {
@@ -120,8 +135,10 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
             // Encaixe novo: aplica o estilo sem borda e traz o game para a frente. Trocar o dono não
             // muda a ordem das janelas; sem HWND_TOP, ao encaixar de novo o game ficava atrás do
             // fxpilot e o preview aparecia preto.
-            return SetWindowPos(game, Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_FRAMECHANGED)
-                .map_err(|e| e.to_string());
+            SetWindowPos(game, Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_FRAMECHANGED)
+                .map_err(|e| e.to_string())?;
+            cut_notch(game, rect.width, rect.height, notch);
+            return Ok(());
         }
         // Acompanhando a janela: só move. Redimensionar (ou SWP_FRAMECHANGED) recria a imagem do game
         // e fazia o preview piscar a cada movimento. ASYNC: não trava a interface esperando o game.
@@ -134,7 +151,11 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
             }
             flags |= SWP_NOSIZE;
         }
-        SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, flags).map_err(|e| e.to_string())
+        SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, flags).map_err(|e| e.to_string())?;
+        if !flags.contains(SWP_NOSIZE) {
+            cut_notch(game, rect.width, rect.height, notch);
+        }
+        Ok(())
     }
 }
 
@@ -142,6 +163,7 @@ fn restore(dock: &Dock) {
     if let Some(o) = dock.0.lock().unwrap().take() {
         unsafe {
             let game = HWND(o.hwnd as *mut _);
+            SetWindowRgn(game, None, true);
             SetWindowLongPtrW(game, GWLP_HWNDPARENT, o.owner);
             SetWindowLongPtrW(game, GWL_STYLE, o.style);
             SetWindowLongPtrW(game, GWL_EXSTYLE, o.ex_style);

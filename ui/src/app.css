@@ -274,6 +274,37 @@ button:disabled {
   border-color: var(--brand);
 }
 
+/* Botão "Control": no canto superior direito do game encaixado, dentro do recorte da janela dele. */
+.game-control {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.game-control svg {
+  width: 16px;
+  height: 16px;
+}
+
+.game-control:hover {
+  border-color: var(--brand);
+}
+
+.game-control[data-active] {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: oklch(0.2 0.03 50);
+}
+
 .stage-empty {
   max-width: 44ch;
   padding: 16px;
