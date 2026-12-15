@@ -274,20 +274,25 @@ button:disabled {
   border-color: var(--brand);
 }
 
-/* Botão "Control": no canto superior direito do game encaixado, dentro do recorte da janela dele. */
+/* Janela "control": transparente, só o botão "Control" por cima do game encaixado. */
+html[data-view="control"],
+html[data-view="control"] body,
+html[data-view="control"] #root {
+  background: transparent;
+}
+
 .game-control {
-  position: absolute;
-  z-index: 1;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 100%;
+  height: 100%;
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--raised);
-  color: var(--text);
+  border: 1px solid oklch(1 0 0 / 0.18);
+  border-radius: 8px;
+  background: oklch(0.16 0.006 255 / 0.45);
+  color: oklch(1 0 0 / 0.9);
   cursor: pointer;
+  transition: background-color 150ms, border-color 150ms;
 }
 
 .game-control svg {
@@ -297,11 +302,12 @@ button:disabled {
 
 .game-control:hover {
   border-color: var(--brand);
+  background: oklch(0.16 0.006 255 / 0.65);
 }
 
 .game-control[data-active] {
   border-color: var(--brand);
-  background: var(--brand);
+  background: color-mix(in oklch, var(--brand) 75%, transparent);
   color: oklch(0.2 0.03 50);
 }
 

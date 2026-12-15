@@ -3,6 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
+// A janela "control" é só o botão que fica por cima do game encaixado.
+export const isControlWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label === "control";
 
 type Info = { url: string; token: string };
 let info: Promise<Info> | undefined;
@@ -45,7 +47,6 @@ export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST")
 export const sendCommand = (command: string, client: boolean) => call<{ output?: string }>(client ? "/client-command" : "/command", "POST", { command });
 
 export type Rect = { x: number; y: number; width: number; height: number };
-// notch: lado, em pixels físicos, do recorte no canto superior direito do game onde fica o botão "Control".
-export const dockGame = (rect: Rect, notch: number) => invoke<void>("dock_game", { rect, notch });
+export const dockGame = (rect: Rect) => invoke<void>("dock_game", { rect });
 export const undockGame = () => invoke<void>("undock_game");
 export const controlGame = () => invoke<void>("control_game");
