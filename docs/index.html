@@ -159,6 +159,7 @@
   .shot-hl { position: absolute; border: 2px solid var(--accent); border-radius: 8px; background: rgba(247,129,53,.08); box-shadow: 0 0 0 9999px rgba(8,10,14,.38); pointer-events: none; }
   /* interface mock */
   .mock { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font); }
+  .mock.shot { overflow: hidden; }  /* keeps the highlight dimming (.shot-hl shadow) inside the screenshot */
   .m-win { fill: #0f1418; stroke: var(--line-2); }
   .m-box { fill: #131821; stroke: rgba(255,255,255,.1); transition: stroke .3s, fill .3s; }
   .m-t { fill: var(--text); font-size: 12px; } .m-b { font-weight: 700; }
