@@ -1,31 +1,34 @@
-/* Cena: uma janela estreita ao lado de um editor escuro, aberta o dia inteiro. Fundo neutro frio,
-   um único acento âmbar (luz de instrumento) para ação principal e seleção; verde e vermelho só para estado. */
+/* Mesmo design system da página do fxpilot (docs/index.html): fundo tinta, linhas brancas finas,
+   um só acento laranja, Nunito e Geist Mono, cantos arredondados e botões em pílula.
+   Verde e vermelho só para estado. */
 :root {
-  --ground: oklch(0.2 0.008 255);
-  --panel: oklch(0.235 0.009 255);
-  --raised: oklch(0.28 0.01 255);
-  --line: oklch(0.33 0.011 255);
-  --text: oklch(0.93 0.006 255);
-  --muted: oklch(0.74 0.012 255);
-  --accent: oklch(0.8 0.125 78);
-  --accent-ink: oklch(0.24 0.04 78);
-  /* Laranja da marca: moldura do preview e scrollbars. */
-  --brand: #f78135;
-  --up: oklch(0.78 0.15 152);
-  --down: oklch(0.6 0.012 255);
-  --error: oklch(0.76 0.15 25);
-  --error-ground: oklch(0.29 0.05 25);
+  --ground: #0d0f14;
+  --panel: #131821;
+  --raised: #1a202b;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.15);
+  --text: #eef1ef;
+  --muted: #98a2a6;
+  --accent: #f78135;
+  --accent-hi: #f99a5c;
+  --accent-ink: #2a1206;
+  --brand: var(--accent);
+  --up: #5fd39a;
+  --down: #667075;
+  --error: #ff7b8a;
+  --error-ground: rgba(255, 123, 138, 0.12);
+  --radius: 14px;
 
-  --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  --ui: "Nunito", "Segoe UI", system-ui, sans-serif;
+  --mono: "Geist Mono", "Cascadia Mono", Consolas, monospace;
 
   color-scheme: dark;
-  font: 13px/1.4 var(--ui);
+  font: 13.5px/1.4 var(--ui);
   color: var(--text);
   background: var(--ground);
   accent-color: var(--accent);
   caret-color: var(--accent);
-  scrollbar-color: var(--brand) transparent;
+  scrollbar-color: var(--line-2) transparent;
   scrollbar-width: thin;
 }
 
@@ -42,7 +45,7 @@ body,
 }
 
 ::selection {
-  background: oklch(0.8 0.125 78 / 0.32);
+  background: rgba(247, 129, 53, 0.3);
 }
 
 :focus-visible {
@@ -93,9 +96,9 @@ input {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 8px 6px 8px 11px;
+  padding: 9px 8px 9px 13px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--panel);
 }
 
@@ -119,7 +122,7 @@ input {
 }
 
 .proc-name {
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .proc-state {
@@ -175,7 +178,7 @@ input {
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 999px;
   background: none;
   color: var(--muted);
   cursor: pointer;
@@ -193,33 +196,36 @@ input {
 }
 
 .icon-btn:active:not(:disabled) {
-  background: var(--line);
+  background: var(--line-2);
 }
 
 .btn {
-  height: 28px;
-  padding: 0 11px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--raised);
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: transparent;
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 150ms, border-color 150ms;
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--line);
+  border-color: rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .btn.primary {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-ink);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: oklch(0.85 0.125 78);
+  border-color: var(--accent-hi);
+  background: var(--accent-hi);
 }
 
 button:disabled {
@@ -255,7 +261,7 @@ button:disabled {
 
 .notice[data-error] {
   background: var(--error-ground);
-  color: oklch(0.93 0.03 25);
+  color: var(--error);
 }
 
 /* Palco do game: ocupa o resto da área de cima; o game encaixa em 16:9 centralizado nele. */
@@ -266,8 +272,8 @@ button:disabled {
   display: grid;
   place-items: center;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: oklch(0.16 0.006 255);
+  border-radius: var(--radius);
+  background: #090b0f;
 }
 
 .stage[data-docked] {
@@ -287,10 +293,10 @@ html[data-view="control"] #root {
   width: 100%;
   height: 100%;
   padding: 0;
-  border: 1px solid oklch(1 0 0 / 0.18);
-  border-radius: 8px;
-  background: oklch(0.16 0.006 255 / 0.45);
-  color: oklch(1 0 0 / 0.9);
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: rgba(13, 15, 20, 0.45);
+  color: rgba(255, 255, 255, 0.9);
   cursor: pointer;
   transition: background-color 150ms, border-color 150ms;
 }
@@ -302,13 +308,13 @@ html[data-view="control"] #root {
 
 .game-control:hover {
   border-color: var(--brand);
-  background: oklch(0.16 0.006 255 / 0.65);
+  background: rgba(13, 15, 20, 0.65);
 }
 
 .game-control[data-active] {
   border-color: var(--brand);
-  background: color-mix(in oklch, var(--brand) 75%, transparent);
-  color: oklch(0.2 0.03 50);
+  background: rgba(247, 129, 53, 0.75);
+  color: var(--accent-ink);
 }
 
 .stage-empty {
@@ -319,8 +325,8 @@ html[data-view="control"] #root {
 
 .stage-empty h2 {
   margin: 0 0 6px;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 17px;
+  font-weight: 700;
 }
 
 .stage-empty p {
@@ -340,7 +346,7 @@ html[data-view="control"] #root {
   margin: 0 8px 8px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   overflow: hidden;
 }
 
@@ -381,10 +387,10 @@ html[data-view="control"] #root {
 .filter {
   flex: 1;
   min-width: 90px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
   background: var(--ground);
 }
 
@@ -402,8 +408,8 @@ html[data-view="control"] #root {
 }
 
 .count {
-  padding: 0 5px;
-  border-radius: 8px;
+  padding: 0 7px;
+  border-radius: 999px;
   background: var(--error-ground);
   color: var(--error);
   font-size: 12px;
@@ -414,7 +420,7 @@ html[data-view="control"] #root {
   flex: 1;
   overflow: auto;
   padding: 6px 10px 8px;
-  font: 12px/1.5 var(--mono);
+  font: 12px/1.55 var(--mono);
   font-variant-numeric: tabular-nums;
 }
 
