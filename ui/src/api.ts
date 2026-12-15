@@ -24,7 +24,7 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
     body: payload ? JSON.stringify(payload) : undefined,
   });
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(body?.error ?? `o daemon respondeu ${res.status}`);
+  if (!res.ok) throw new Error(body?.error ?? `the daemon answered ${res.status}`);
   return body as T;
 }
 

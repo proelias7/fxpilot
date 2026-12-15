@@ -53,25 +53,25 @@ fn config_path() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(p));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    exe.ancestors().map(|dir| dir.join("fxpilot.toml")).find(|p| p.exists()).ok_or_else(|| "fxpilot.toml não encontrado; defina FXPILOT_CONFIG".to_string())
+    exe.ancestors().map(|dir| dir.join("fxpilot.toml")).find(|p| p.exists()).ok_or_else(|| "fxpilot.toml not found; set FXPILOT_CONFIG".to_string())
 }
 
 /// Endereço e token da API do daemon. Sobe o daemon se ele não estiver no ar.
 #[tauri::command]
 fn daemon_info() -> Result<DaemonInfo, String> {
     let path = config_path()?;
-    let dir = path.parent().ok_or("fxpilot.toml sem pasta")?;
+    let dir = path.parent().ok_or("fxpilot.toml has no folder")?;
     let cfg: toml::Table = std::fs::read_to_string(&path).map_err(|e| e.to_string())?.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    let listen = cfg["daemon"]["listen"].as_str().ok_or("fxpilot.toml sem daemon.listen")?.to_string();
-    let token = std::fs::read_to_string(dir.join(".bridge-token")).map_err(|_| "token do fxpilot ainda não foi criado; rode o núcleo uma vez")?;
+    let listen = cfg["daemon"]["listen"].as_str().ok_or("fxpilot.toml has no daemon.listen")?.to_string();
+    let token = std::fs::read_to_string(dir.join(".bridge-token")).map_err(|_| "fxpilot token not created yet; run the core once")?;
 
-    let addr = listen.parse().map_err(|_| "daemon.listen inválido")?;
+    let addr = listen.parse().map_err(|_| "invalid daemon.listen")?;
     if TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_err() {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let core = [exe.with_file_name("fxpilot.exe"), exe.with_file_name("fxpilot-core.exe"), dir.join("target/release/fxpilot.exe")]
             .into_iter()
             .find(|p| p.exists())
-            .ok_or("executável do núcleo do fxpilot não encontrado")?;
+            .ok_or("fxpilot core executable not found")?;
         // CREATE_NO_WINDOW: o daemon roda sem console.
         std::process::Command::new(core).arg("--config").arg(&path).arg("daemon").creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
         for _ in 0..50 {
@@ -91,7 +91,7 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
     let mut saved = dock.0.lock().unwrap();
     unsafe {
         // "grcWindow" é a classe da janela do GTA V / FiveM.
-        let game = FindWindowW(w!("grcWindow"), None).map_err(|_| "janela do game não encontrada; o FiveM está aberto?")?;
+        let game = FindWindowW(w!("grcWindow"), None).map_err(|_| "game window not found; is FiveM open?")?;
         let fresh = saved.as_ref().is_none_or(|o| o.hwnd != game.0 as isize);
         if fresh {
             // Estado deixado por uma execução anterior que não chegou a soltar o game.
@@ -157,7 +157,7 @@ fn restore(dock: &Dock) {
 #[tauri::command]
 fn control_game(window: WebviewWindow, dock: State<Dock>) -> Result<(), String> {
     let app = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    let game = dock.0.lock().unwrap().as_ref().ok_or("o game não está encaixado")?.hwnd;
+    let game = dock.0.lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
     let transparent = WS_EX_TRANSPARENT.0 as isize;
     unsafe {
         let hwnd = HWND(game as *mut _);
