@@ -4,6 +4,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ## [Não lançado]
 
+## [0.1.2] - 2026-12-15
+
 ### Adicionado
 
 - Banco embutido opcional (`db.embedded = true`): baixa o MariaDB portátil, cria a pasta de dados, o banco e o usuário do `mysql_connection_string`, sem instalar nada no Windows.
@@ -49,5 +51,6 @@ Primeira versão pública.
 - Interface Tauri + React com estado dos processos, logs e o game encaixado.
 - Licença MIT.
 
+[0.1.2]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.2
 [0.1.1]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.1
 [0.1.0]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.0
