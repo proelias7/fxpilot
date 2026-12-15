@@ -78,16 +78,6 @@ input {
   overflow: auto;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 2px 2px 2px;
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-}
-
 .procs {
   display: flex;
   flex-direction: column;

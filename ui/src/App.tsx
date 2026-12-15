@@ -254,7 +254,6 @@ export default function App() {
       {/* Parte de cima: estados na lateral esquerda, preview do game à direita; logs embaixo, na largura toda. */}
       <div className="workspace">
         <aside className="side" aria-label="Processos">
-          <h1 className="brand"><img src="/logo.svg" alt="" width={22} height={22} />fxpilot</h1>
           <ul className="procs">
             {PROCS.map(({ id, label }) => {
               const p = status?.[id];
