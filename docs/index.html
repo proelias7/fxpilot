@@ -117,6 +117,11 @@
   .pack h3 { margin: 0 0 10px; font-size: clamp(20px, 2vw, 26px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; }
   .pack p { margin: 0; color: var(--muted); font-size: 15.5px; }
 
+  /* interface screenshot */
+  .shot { position: relative; margin: 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--line-2); box-shadow: 0 30px 80px -30px rgba(0,0,0,.8), 0 0 0 1px rgba(247,129,53,.06); }
+  #ui .tools-grid { grid-template-columns: minmax(0, .7fr) minmax(0, 1.6fr); }
+  .shot img { display: block; width: 100%; height: auto; }
+  .shot-hl { position: absolute; border: 2px solid var(--accent); border-radius: 8px; background: rgba(247,129,53,.08); box-shadow: 0 0 0 9999px rgba(8,10,14,.38); pointer-events: none; }
   /* interface mock */
   .mock { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font); }
   .m-win { fill: #0f1418; stroke: var(--line-2); }
@@ -146,6 +151,8 @@
     .hub { max-width: 420px; margin: 0 auto; order: -1; }
     .packs { grid-template-columns: 1fr 1fr; gap: 28px 20px; }
     .mock { max-width: 480px; margin: 0 auto; }
+    #ui .tools-grid { grid-template-columns: minmax(0, 1fr); }
+    .mock.shot { max-width: none; }
     .stats { grid-template-columns: 1fr 1fr; gap: 32px 20px; margin-top: 48px; }
   }
 
@@ -276,7 +283,7 @@
     <div class="story-pin">
       <div class="wrap story-grid">
       <svg class="stage" id="stage" viewBox="-110 -80 760 540" role="img" aria-labelledby="stageTitle">
-        <title id="stageTitle">An AI agent calls fxpilot. The daemon starts the database, FXServer and client, talks straight to the game and its NUIs, and sends the log errors back to the agent.</title>
+        <title id="stageTitle">An AI agent calls fxpilot. The daemon starts the database, FXServer and client, talks straight to the game and its NUIs, and returns the log errors to the agent in the tool result.</title>
         <defs>
           <symbol id="lg-claude" viewBox="0 0 24 24"><path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></symbol>
           <symbol id="lg-cursor" viewBox="0 0 24 24"><path d="M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23"/></symbol>
@@ -297,11 +304,11 @@
         <path id="wDev" class="wire" d="M150 156C160 10 330 -20 420 40"/>
         <path id="wLua" class="wire" d="M370 200L420 200"/>
         <path id="wGame" class="wire" d="M370 320C396 320 396 250 420 250"/>
-        <path id="wBack" class="wire" d="M420 400C250 470 -10 400 -60 330"/>
+        <path id="wBack" class="wire" d="M420 400C320 440 170 330 150 244L118 222C60 250 30 330 -60 330"/>
 
         <path class="trail mint" pathLength="1" data-a=".25 .33" d="M150 156C160 10 330 -20 420 40"/>
         <path class="trail amber" pathLength="1" data-a=".33 .4" d="M194 200L250 200M370 200L420 200"/>
-        <path class="trail red" pathLength="1" data-a=".8 .92" d="M420 400C250 470 -10 400 -60 330"/>
+        <path class="trail red" pathLength="1" data-a=".8 .92" d="M420 400C320 440 170 330 150 244L118 222C60 250 30 330 -60 330"/>
 
         <!-- daemon -->
         <g class="core" id="stCore" transform="translate(150 200)">
@@ -371,8 +378,8 @@
         <g transform="translate(220 -50)"><g class="fade" data-a=".52 .56 .68 .72">
           <rect class="tag-bg pink" width="196" height="30" rx="15"/><text class="tag-t pink" x="98" y="20">no mouse</text>
         </g></g>
-        <g transform="translate(70 430)"><g class="fade" data-a=".86 .9">
-          <rect class="tag-bg red" width="220" height="30" rx="15"/><text class="tag-t red" x="110" y="20">error sent to the agent</text>
+        <g transform="translate(170 428)"><g class="fade" data-a=".86 .9">
+          <rect class="tag-bg red" width="240" height="30" rx="15"/><text class="tag-t red" x="120" y="20">error returned by the tool</text>
         </g></g>
 
         <g id="stPkts"></g>
@@ -511,60 +518,15 @@
           <span hidden>Send game commands without opening the game console.</span>
         </p>
       </div>
-      <!-- mock of the fxpilot window: one highlight per tab -->
-      <svg class="mock" id="uiSvg" viewBox="0 0 480 360" aria-hidden="true">
-        <rect class="m-win" x=".5" y=".5" width="479" height="359" rx="18"/>
-        <circle cx="24" cy="24" r="4" fill="#2a3338"/><circle cx="38" cy="24" r="4" fill="#2a3338"/><circle cx="52" cy="24" r="4" fill="#2a3338"/>
-        <image href="assets/logo.svg" x="72" y="16" width="16" height="16"/><text class="m-t m-b" x="94" y="28">fxpilot</text>
-
-        <!-- sidebar: processes -->
-        <g id="uiProcs">
-          <g><rect class="m-box" x="16" y="46" width="130" height="40" rx="10"/><circle class="m-dot" cx="32" cy="66" r="4"/><text class="m-t" x="44" y="64">MariaDB</text><text class="m-mono m-faint" x="44" y="77">fxpilot</text></g>
-          <g><rect class="m-box" x="16" y="94" width="130" height="40" rx="10"/><circle class="m-dot" cx="32" cy="114" r="4"/><text class="m-t" x="44" y="112">FXServer</text><text class="m-mono m-faint" x="44" y="125">fxpilot</text></g>
-          <g><rect class="m-box" x="16" y="142" width="130" height="40" rx="10"/><circle class="m-dot" cx="32" cy="162" r="4"/><text class="m-t" x="44" y="160">FiveM</text><text class="m-mono m-faint" x="44" y="173">external</text></g>
-          <rect class="m-box" x="16" y="190" width="62" height="24" rx="12"/><text class="m-t m-mid" x="47" y="206" style="font-size:10.5px">Start</text>
-          <rect class="m-box" x="84" y="190" width="62" height="24" rx="12"/><text class="m-t m-mid" x="115" y="206" style="font-size:10.5px">Stop</text>
-        </g>
-
-        <!-- game area -->
-        <rect class="m-game" id="uiGame" x="158" y="46" width="306" height="168" rx="10"/>
-        <rect class="m-sky" x="164" y="52" width="294" height="156" rx="6"/>
-        <path d="M164 170L210 140L250 156L300 128L360 150L410 124L458 150L458 208L164 208Z" fill="#17232a"/>
-        <circle cx="300" cy="176" r="5" fill="#f78135"/>
-
-        <!-- logs -->
-        <g id="uiLogs">
-          <rect class="m-box" x="16" y="224" width="448" height="120" rx="10"/>
-          <text class="m-k m-mint" x="30" y="244">SERVER</text><text class="m-k m-faint" x="88" y="244">CLIENT</text><text class="m-k m-faint" x="146" y="244">NUI</text>
-          <rect class="m-box" x="330" y="232" width="120" height="18" rx="9"/><text class="m-mono m-faint" x="340" y="245">filter…</text>
-          <text class="m-mono m-dim" x="30" y="266">[script:shop] started</text>
-          <text class="m-mono m-dim" x="30" y="282">[agent_bridge] ready</text>
-          <text class="m-mono m-red" x="30" y="298">SCRIPT ERROR: shop.lua:42</text>
-          <text class="m-mono m-dim" x="30" y="314">[db] snapshot saved</text>
-          <text class="m-mono m-faint" x="30" y="332">&gt; _</text>
-        </g>
-
-        <!-- scene overlays -->
-        <g class="scene on">
-          <rect x="12" y="42" width="138" height="176" rx="13" fill="none" stroke="#f78135" stroke-width="1.5" class="a"/>
-        </g>
-        <g class="scene">
-          <rect x="12" y="220" width="456" height="128" rx="13" fill="none" stroke="#f78135" stroke-width="1.5" class="a"/>
-          <rect x="26" y="288" width="200" height="14" rx="4" fill="rgba(255,123,138,.12)" class="a a-pulse"/>
-        </g>
-        <g class="scene">
-          <rect x="154" y="42" width="314" height="176" rx="13" fill="none" stroke="#f78135" stroke-width="1.5" class="a"/>
-          <g class="a" style="--dl:.3s"><rect class="m-pill" x="172" y="60" width="96" height="24" rx="12"/><text class="m-k m-mint" x="220" y="76" text-anchor="middle">PREVIEW</text></g>
-        </g>
-        <g class="scene">
-          <rect x="154" y="42" width="314" height="176" rx="13" fill="none" stroke="#6cc4f5" stroke-width="1.5" class="a"/>
-          <g class="a" style="--dl:.3s"><rect class="m-pill-amber" x="172" y="60" width="200" height="24" rx="12"/><text class="m-k m-amber" x="272" y="76" text-anchor="middle">YOU ARE PLAYING</text></g>
-        </g>
-        <g class="scene">
-          <rect x="12" y="318" width="456" height="26" rx="8" fill="none" stroke="#f78135" stroke-width="1.5" class="a"/>
-          <text class="m-mono m-mint a" x="44" y="332" style="--dl:.3s">/coords</text>
-        </g>
-      </svg>
+      <!-- real screenshot of the fxpilot window with the game docked: one highlight per tab -->
+      <figure class="mock shot" id="uiSvg">
+        <img src="assets/app.webp" width="1188" height="821" alt="The fxpilot window: processes on the left, the game docked on the right and the logs below." loading="lazy" />
+        <span class="scene shot-hl" style="left:0.93%;top:9.62%;width:18.01%;height:29.23%"></span>
+        <span class="scene shot-hl" style="left:0.93%;top:59.68%;width:98.15%;height:35.57%"></span>
+        <span class="scene shot-hl" style="left:19.36%;top:5.48%;width:79.80%;height:53.35%"></span>
+        <span class="scene shot-hl" style="left:0.93%;top:42.75%;width:18.01%;height:3.65%"></span>
+        <span class="scene shot-hl" style="left:0.93%;top:95.25%;width:98.15%;height:3.29%"></span>
+      </figure>
     </div>
   </section>
 </main>
@@ -658,7 +620,7 @@
     mtabs.forEach((b, j) => b.setAttribute("aria-pressed", String(j === i)));
     scenes.forEach((s, j) => s.classList.toggle("on", j === i));
     mdescs.forEach((d, j) => { d.hidden = j !== i; });
-    uiSvg.setAttribute("class", `mock rv in s${i}`);
+    
   }
   mtabs.forEach((b, i) => b.addEventListener("click", () => showScene(i, true)));
   showScene(0);
