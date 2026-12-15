@@ -186,7 +186,7 @@
   @keyframes bob { 50% { transform: translateY(5px); } }
   .hero h1, .hero .sub, .hero .ctas, .hero .steps { animation: rise .9s cubic-bezier(.2,.7,.2,1) both; }
   .hero .sub { animation-delay: .12s; } .hero .ctas { animation-delay: .24s; } .hero .steps { animation-delay: .4s; }
-  .stage { animation: fadein 1.4s ease; }
+  .stage-wrap { animation: fadein 1.4s ease; }
   .rv { opacity: 0; transform: translateY(32px); transition: opacity .8s ease, transform .8s cubic-bezier(.2,.7,.2,1); transition-delay: var(--d, 0s); }
   .rv.in { opacity: 1; transform: none; }
 
@@ -209,7 +209,15 @@
   .step-bars i::after { content: ""; position: absolute; inset: 0; background: var(--accent); transform-origin: left; transform: scaleX(var(--t, 0)); }
   .step-bars i:nth-child(2)::after { background: var(--amber); }
   .step-bars i:nth-child(4)::after { background: var(--pink); }
-  .stage { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font); }
+  /* first view: the app screenshot; scrolling turns it into the animated scheme (--s: 0 shot, 1 scheme) */
+  .stage-wrap { display: grid; align-items: center; }
+  .stage-wrap > * { grid-area: 1 / 1; }
+  .hero-shot { display: block; width: 100%; height: auto; border-radius: 14px; border: 1px solid var(--line-2);
+    box-shadow: 0 30px 80px -20px rgba(0,0,0,.7), 0 0 0 1px rgba(247,129,53,.08);
+    opacity: calc(1 - var(--s, 0)); transform: scale(calc(1 - var(--s, 0) * .12)) translateY(calc(var(--s, 0) * -24px)); filter: blur(calc(var(--s, 0) * 6px));
+    pointer-events: none; }
+  .stage { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font);
+    opacity: var(--s, 0); transform: scale(calc(.94 + var(--s, 0) * .06)); }
   .stage .sigline, .stage .wire { fill: none; stroke: rgba(255,255,255,.1); stroke-dasharray: 3 6; }
   .stage .bn-agent circle { fill: #131821; stroke: rgba(255,255,255,.14); }
   .stage .pkt { filter: drop-shadow(0 0 6px rgba(255,255,255,.55)); }
@@ -262,7 +270,8 @@
   @media (max-width: 760px) {
     .story-grid { grid-template-columns: 1fr; gap: 8px; }
     .story-copy { order: 0; }
-    .stage { max-height: 38svh; margin-top: 40px; }
+    .stage-wrap { margin-top: 40px; }
+    .stage, .hero-shot { max-height: 38svh; object-fit: contain; }
     h1 { font-size: 52px; }
     .sub { margin: 8px 0 16px; font-size: 17px; }
     .btn { height: 44px; padding: 0 18px; font-size: 15px; }
@@ -274,7 +283,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; } .btn { transition: none; }
-    .hero h1, .hero .sub, .hero .ctas, .hero .steps, .stage, .hint .arrow { animation: none; }
+    .hero h1, .hero .sub, .hero .ctas, .hero .steps, .stage-wrap, .hint .arrow { animation: none; }
     .core.on .core-glow { animation: none; }
     .scene, .scene.on .a, .scene.on .a-pulse { animation: none; transition: none; }
     .step { transition: none; }
@@ -298,6 +307,8 @@
   <section class="hero story" id="top">
     <div class="story-pin">
       <div class="wrap story-grid">
+      <div class="stage-wrap">
+        <img class="hero-shot" src="assets/app.webp" width="1182" height="819" alt="The fxpilot window: processes on the left, the game docked on the right and the logs below." />
       <svg class="stage" id="stage" viewBox="-110 -80 760 540" role="img" aria-labelledby="stageTitle">
         <title id="stageTitle">An AI agent calls fxpilot. The daemon starts the database, FXServer and client, talks straight to the game and its NUIs, and returns the log errors to the agent in the tool result.</title>
         <defs>
@@ -424,6 +435,7 @@
           <text class="ch-foot" x="-80" y="330">Core measurements on a local setup.</text>
         </g>
       </svg>
+      </div>
 
       <div class="story-copy">
       <h1>fxpilot</h1>
@@ -682,14 +694,17 @@ Ask me before installing anything. Never guess paths, passwords or database name
     mk("circle", { class: "pkt", r: 5, fill: fill || "#f78135", "data-path": `sig${i}`, "data-a": `${s} ${s + 0.07}` }, pktG);
   });
   const anims = [...stage.querySelectorAll("[data-a]")].map((el) => [el, el.dataset.a.split(" ").map(Number), el.dataset.path && document.getElementById(el.dataset.path)]);
+  const wrap = stage.parentElement;
   const steps = story.querySelectorAll(".step"), bars = story.querySelectorAll(".step-bars i");
   const core = document.getElementById("stCore"), nuiHit = document.getElementById("nuiHit");
   const procs = [["pDb", 0.14], ["pSrv", 0.17], ["pCli", 0.2]].map(([id, at]) => [document.getElementById(id), at]);
   const SEG = [0.02, 0.25, 0.48, 0.72, 1];  // hint, then 01 stack, 02 game, 03 NUI, 04 logs
   const clamp = (v) => Math.min(1, Math.max(0, v));
   function renderStory(raw) {
-    // 0-.62 the story, .62-.74 the scene becomes the numbers, then they hold until the hero ends
-    const pc = clamp((raw - 0.62) / 0.12), p = clamp(raw / 0.62);
+    // 0-.06 the app screenshot turns into the scheme, .06-.62 the story,
+    // .62-.74 the scene becomes the numbers, then they hold until the hero ends
+    const ps = clamp(raw / 0.06), pc = clamp((raw - 0.62) / 0.12), p = clamp((raw - 0.06) / 0.56);
+    wrap.style.setProperty("--s", ps.toFixed(3));
     stage.style.setProperty("--c", pc.toFixed(3));
     for (const [el, [s, e, os, oe], path] of anims) {
       const t = clamp((p - s) / (e - s)) * (os ? 1 - clamp((p - os) / (oe - os)) : 1);
