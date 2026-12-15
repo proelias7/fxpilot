@@ -1,19 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { listen } from "@tauri-apps/api/event";
-import { Action, Source, Status, Target, control, controlGame, dockGame, getLogs, getStatus, inTauri, openDbEditor, sendCommand, undockGame } from "./api";
+import { Action, Source, Status, Target, control, dockGame, getLogs, getStatus, inTauri, openDbEditor, sendCommand, undockGame } from "./api";
 import { parseAnsi, stripAnsi } from "./ansi";
 
 const PROCS: { id: keyof Status; label: string }[] = [
-  { id: "db", label: "Banco" },
-  { id: "server", label: "Servidor" },
+  { id: "db", label: "Database" },
+  { id: "server", label: "Server" },
   { id: "client", label: "FiveM" },
 ];
 
 const SOURCES: { id: Source; label: string; empty: string }[] = [
-  { id: "server", label: "Servidor", empty: "Nenhuma linha ainda. O log completo aparece quando o fxpilot inicia o servidor." },
-  { id: "client", label: "Client", empty: "Nenhuma linha. O log vem do arquivo do FiveM; abra o game para começar." },
-  { id: "nui", label: "NUI", empty: "Nenhuma mensagem de console. Elas aparecem quando o game está dentro do servidor." },
+  { id: "server", label: "Server", empty: "No lines yet. The full log shows up when fxpilot starts the server." },
+  { id: "client", label: "Client", empty: "No lines. This log comes from the FiveM log file; open the game to start." },
+  { id: "nui", label: "NUI", empty: "No console messages. They show up once the game is inside the server." },
 ];
 
 const MAX_LINES = 3000;
@@ -45,7 +44,7 @@ const ICONS: Record<Action, string> = {
   stop: "M4.5 4.5h7v7h-7z",
   restart: "M12.5 8a4.5 4.5 0 1 1-1.4-3.25M12.5 3v2.5H10",
 };
-const ACTION_LABEL: Record<Action, string> = { start: "Iniciar", stop: "Parar", restart: "Reiniciar" };
+const ACTION_LABEL: Record<Action, string> = { start: "Start", stop: "Stop", restart: "Restart" };
 
 function ActionButton({ action, name, busy, onRun }: { action: Action; name: string; busy: boolean; onRun: () => void }) {
   return (
@@ -204,22 +203,6 @@ export default function App() {
     }
   };
 
-  // Com o game encaixado ele é só preview; "Controlar" entrega teclado e mouse até Ctrl+Alt ou a troca de janela.
-  const [controlling, setControlling] = useState(false);
-  useEffect(() => {
-    if (!inTauri) return;
-    const off = listen("control-ended", () => setControlling(false));
-    return () => void off.then((f) => f());
-  }, []);
-  const takeControl = async () => {
-    try {
-      await controlGame();
-      setControlling(true);
-    } catch (err) {
-      setNotice({ text: String(err), error: true });
-    }
-  };
-
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
 
   const submitCommand = async (e: React.FormEvent) => {
@@ -242,10 +225,10 @@ export default function App() {
     <div className="app">
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
-          {offline ? `Sem resposta do daemon do fxpilot: ${offline}` : notice!.text}
+          {offline ? `No response from the fxpilot daemon: ${offline}` : notice!.text}
           {!offline && (
             <button className="link" onClick={() => setNotice(null)}>
-              Fechar
+              Close
             </button>
           )}
         </p>
@@ -253,11 +236,11 @@ export default function App() {
 
       {/* Parte de cima: estados na lateral esquerda, preview do game à direita; logs embaixo, na largura toda. */}
       <div className="workspace">
-        <aside className="side" aria-label="Processos">
+        <aside className="side" aria-label="Processes">
           <ul className="procs">
             {PROCS.map(({ id, label }) => {
               const p = status?.[id];
-              const state = !p ? "…" : !p.running ? "parado" : p.owned ? "rodando" : "rodando, externo";
+              const state = !p ? "…" : !p.running ? "stopped" : p.owned ? "running" : "running, external";
               return (
                 <li key={id} className="proc" data-state={!p ? "unknown" : p.running ? "up" : "down"}>
                   <span className="dot" aria-hidden="true" />
@@ -281,49 +264,37 @@ export default function App() {
           </ul>
           <div className="side-actions">
             <button className="btn" disabled={busy !== null || !status} onClick={() => run("all", status && Object.values(status).every((p) => p.running) ? "restart" : "start")}>
-              {busy ? "Aguarde…" : status && Object.values(status).every((p) => p.running) ? "Reiniciar tudo" : "Iniciar tudo"}
+              {busy ? "Please wait…" : status && Object.values(status).every((p) => p.running) ? "Restart all" : "Start all"}
             </button>
             <button className="btn" disabled={busy !== null || !status || !Object.values(status).some((p) => p.running)} onClick={() => run("all", "stop")}>
-              Parar tudo
+              Stop all
             </button>
-            <button className="btn wide" disabled={!status?.db.running} onClick={openEditor} title="Abre o HeidiSQL já conectado no banco do servidor">
+            <button className="btn wide" disabled={!status?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
               <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
                 <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
                 <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
               </svg>
-              Banco de Dados
+              Database
             </button>
           </div>
-          {/* Na lateral, não no preview: a janela do FiveM encaixada fica por cima de tudo na área dele. */}
-          {docked && (
-            <div className="side-actions">
-              <span className="side-label">Game</span>
-              <button className="btn" onClick={takeControl} disabled={controlling} title="Passa teclado e mouse para o game encaixado. Ctrl+Alt devolve.">
-                {controlling ? "Ctrl+Alt sai" : "Controlar"}
-              </button>
-              <button className="btn" onClick={toggleDock} title="Devolve o game à janela própria">
-                Soltar game
-              </button>
-            </div>
-          )}
         </aside>
 
         <main className="stage" ref={stageRef} data-docked={docked ? "" : undefined}>
           {!docked && (
             <div className="stage-empty">
-              <h2>{clientUp ? "Game fora da janela" : "FiveM fechado"}</h2>
+              <h2>{clientUp ? "Game not docked" : "FiveM closed"}</h2>
               <p>
                 {clientUp
-                  ? !status?.client.loaded ? "O game está carregando. Ele encaixa nesta área quando entrar no servidor." : wantDock ? "Procurando a janela do game para encaixar nesta área." : "Encaixe para ver o game nesta área. O agente controla o game sem usar seu teclado e mouse."
-                  : "Inicie o FiveM para o agente poder jogar. Ele abre e conecta no servidor local."}
+                  ? !status?.client.loaded ? "The game is loading. It docks here once it joins the server." : wantDock ? "Looking for the game window to dock here." : "Dock the game to see it here. The agent plays without using your keyboard and mouse."
+                  : "Start FiveM so the agent can play. It opens and joins the local server."}
               </p>
               {clientUp ? (
-                <button className="btn primary" onClick={toggleDock} disabled={!inTauri || !status?.client.loaded} title={inTauri ? undefined : "Disponível só no aplicativo"}>
-                  Encaixar game
+                <button className="btn primary" onClick={toggleDock} disabled={!inTauri || !status?.client.loaded} title={inTauri ? undefined : "Only available in the app"}>
+                  Dock game
                 </button>
               ) : (
                 <button className="btn primary" onClick={() => run("client", "start")} disabled={busy !== null || !status}>
-                  Iniciar FiveM
+                  Start FiveM
                 </button>
               )}
             </div>
@@ -340,17 +311,17 @@ export default function App() {
               </button>
             ))}
           </div>
-          <input className="filter" type="search" placeholder="Filtrar" aria-label="Filtrar linhas" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <input className="filter" type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
           <label className="check">
             <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
-            Só erros{errorCount > 0 && <span className="count">{errorCount}</span>}
+            Errors only{errorCount > 0 && <span className="count">{errorCount}</span>}
           </label>
           <label className="check">
             <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
-            Acompanhar
+            Follow
           </label>
           <button className="link" onClick={() => setLines([])} disabled={!lines.length}>
-            Limpar
+            Clear
           </button>
         </div>
         <div
@@ -366,7 +337,7 @@ export default function App() {
           }}
         >
           {shown.length === 0 ? (
-            <p className="log-empty">{lines.length ? "Nenhuma linha passa pelo filtro." : SOURCES.find((s) => s.id === source)!.empty}</p>
+            <p className="log-empty">{lines.length ? "No lines match the filter." : SOURCES.find((s) => s.id === source)!.empty}</p>
           ) : (
             shown.map((line, i) => <Line key={i} raw={line} />)
           )}
@@ -377,8 +348,8 @@ export default function App() {
             <input
               value={command}
               onChange={(e) => setCommand(e.target.value)}
-              placeholder={source === "server" ? "Comando do servidor (ex.: ensure painel)" : "Comando do client, como no F8 (ex.: painel)"}
-              aria-label={source === "server" ? "Comando do servidor" : "Comando do client"}
+              placeholder={source === "server" ? "Server command (e.g. ensure panel)" : "Client command, like F8 (e.g. panel)"}
+              aria-label={source === "server" ? "Server command" : "Client command"}
               spellCheck={false}
             />
           </form>

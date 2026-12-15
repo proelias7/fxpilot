@@ -3,6 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
+// A janela "control" é só o botão que fica por cima do game encaixado.
+export const isControlWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label === "control";
 
 type Info = { url: string; token: string };
 let info: Promise<Info> | undefined;
@@ -24,7 +26,7 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
     body: payload ? JSON.stringify(payload) : undefined,
   });
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(body?.error ?? `o daemon respondeu ${res.status}`);
+  if (!res.ok) throw new Error(body?.error ?? `the daemon answered ${res.status}`);
   return body as T;
 }
 

@@ -6,12 +6,16 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{Emitter, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_LCONTROL, VK_LMENU, keybd_event};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_LCONTROL, VK_LMENU, keybd_event,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, SetForegroundWindow, FindWindowW, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowRect, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOSIZE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
-    SetWindowPos, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    FindWindowW, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOP, LWA_ALPHA,
+    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::w;
 
@@ -53,27 +57,37 @@ fn config_path() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(p));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    exe.ancestors().map(|dir| dir.join("fxpilot.toml")).find(|p| p.exists()).ok_or_else(|| "fxpilot.toml não encontrado; defina FXPILOT_CONFIG".to_string())
+    exe.ancestors()
+        .map(|dir| dir.join("fxpilot.toml"))
+        .find(|p| p.exists())
+        .ok_or_else(|| "fxpilot.toml not found; set FXPILOT_CONFIG".to_string())
 }
 
 /// Endereço e token da API do daemon. Sobe o daemon se ele não estiver no ar.
 #[tauri::command]
 fn daemon_info() -> Result<DaemonInfo, String> {
     let path = config_path()?;
-    let dir = path.parent().ok_or("fxpilot.toml sem pasta")?;
-    let cfg: toml::Table = std::fs::read_to_string(&path).map_err(|e| e.to_string())?.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    let listen = cfg["daemon"]["listen"].as_str().ok_or("fxpilot.toml sem daemon.listen")?.to_string();
-    let token = std::fs::read_to_string(dir.join(".bridge-token")).map_err(|_| "token do fxpilot ainda não foi criado; rode o núcleo uma vez")?;
+    let dir = path.parent().ok_or("fxpilot.toml has no folder")?;
+    let cfg: toml::Table =
+        std::fs::read_to_string(&path).map_err(|e| e.to_string())?.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    let listen = cfg["daemon"]["listen"].as_str().ok_or("fxpilot.toml has no daemon.listen")?.to_string();
+    let token = std::fs::read_to_string(dir.join(".bridge-token")).map_err(|_| "fxpilot token not created yet; run the core once")?;
 
-    let addr = listen.parse().map_err(|_| "daemon.listen inválido")?;
+    let addr = listen.parse().map_err(|_| "invalid daemon.listen")?;
     if TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_err() {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let core = [exe.with_file_name("fxpilot.exe"), exe.with_file_name("fxpilot-core.exe"), dir.join("target/release/fxpilot.exe")]
             .into_iter()
             .find(|p| p.exists())
-            .ok_or("executável do núcleo do fxpilot não encontrado")?;
+            .ok_or("fxpilot core executable not found")?;
         // CREATE_NO_WINDOW: o daemon roda sem console.
-        std::process::Command::new(core).arg("--config").arg(&path).arg("daemon").creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
+        std::process::Command::new(core)
+            .arg("--config")
+            .arg(&path)
+            .arg("daemon")
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|e| e.to_string())?;
         for _ in 0..50 {
             if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
                 break;
@@ -84,6 +98,33 @@ fn daemon_info() -> Result<DaemonInfo, String> {
     Ok(DaemonInfo { url: format!("http://{listen}"), token })
 }
 
+/// Lado do botão "Control" (px lógicos) e distância dele à borda do game.
+const CONTROL_SIZE: f64 = 30.0;
+const CONTROL_MARGIN: f64 = 8.0;
+
+/// Põe a janela "control" (transparente, só com o botão) no canto superior direito do game.
+/// Ela é dona-do-game: fica sempre acima dele, que por sua vez cobre a interface.
+fn place_control(window: &WebviewWindow, game: HWND, rect: &Rect) {
+    let Some(ctl) = window.get_webview_window("control") else { return };
+    let Ok(h) = ctl.hwnd() else { return };
+    let scale = ctl.scale_factor().unwrap_or(1.0);
+    let size = (CONTROL_SIZE * scale).round() as i32;
+    let margin = (CONTROL_MARGIN * scale).round() as i32;
+    unsafe {
+        let h = HWND(h.0 as *mut _);
+        SetWindowLongPtrW(h, GWLP_HWNDPARENT, game.0 as isize);
+        let _ = SetWindowPos(
+            h,
+            Some(HWND_TOP),
+            rect.x + rect.width - size - margin,
+            rect.y + margin,
+            size,
+            size,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
 /// Posiciona a janela do game sobre o retângulo dado (pixels físicos de tela), sem borda e presa a esta janela.
 #[tauri::command]
 fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(), String> {
@@ -91,7 +132,7 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
     let mut saved = dock.0.lock().unwrap();
     unsafe {
         // "grcWindow" é a classe da janela do GTA V / FiveM.
-        let game = FindWindowW(w!("grcWindow"), None).map_err(|_| "janela do game não encontrada; o FiveM está aberto?")?;
+        let game = FindWindowW(w!("grcWindow"), None).map_err(|_| "game window not found; is FiveM open?")?;
         let fresh = saved.as_ref().is_none_or(|o| o.hwnd != game.0 as isize);
         if fresh {
             // Estado deixado por uma execução anterior que não chegou a soltar o game.
@@ -120,8 +161,10 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
             // Encaixe novo: aplica o estilo sem borda e traz o game para a frente. Trocar o dono não
             // muda a ordem das janelas; sem HWND_TOP, ao encaixar de novo o game ficava atrás do
             // fxpilot e o preview aparecia preto.
-            return SetWindowPos(game, Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_FRAMECHANGED)
-                .map_err(|e| e.to_string());
+            SetWindowPos(game, Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_FRAMECHANGED)
+                .map_err(|e| e.to_string())?;
+            place_control(&window, game, &rect);
+            return Ok(());
         }
         // Acompanhando a janela: só move. Redimensionar (ou SWP_FRAMECHANGED) recria a imagem do game
         // e fazia o preview piscar a cada movimento. ASYNC: não trava a interface esperando o game.
@@ -130,16 +173,22 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
         let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS;
         if r.right - r.left == rect.width && r.bottom - r.top == rect.height {
             if r.left == rect.x && r.top == rect.y {
+                place_control(&window, game, &rect);
                 return Ok(());
             }
             flags |= SWP_NOSIZE;
         }
-        SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, flags).map_err(|e| e.to_string())
+        SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, flags).map_err(|e| e.to_string())?;
+        place_control(&window, game, &rect);
+        Ok(())
     }
 }
 
-fn restore(dock: &Dock) {
-    if let Some(o) = dock.0.lock().unwrap().take() {
+fn restore(app: &AppHandle) {
+    if let Some(ctl) = app.get_webview_window("control") {
+        let _ = ctl.hide();
+    }
+    if let Some(o) = app.state::<Dock>().0.lock().unwrap().take() {
         unsafe {
             let game = HWND(o.hwnd as *mut _);
             SetWindowLongPtrW(game, GWLP_HWNDPARENT, o.owner);
@@ -156,8 +205,10 @@ fn restore(dock: &Dock) {
 /// usuário aperta Ctrl+Alt esquerdos ou troca de janela; a interface é avisada por "control-ended".
 #[tauri::command]
 fn control_game(window: WebviewWindow, dock: State<Dock>) -> Result<(), String> {
-    let app = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    let game = dock.0.lock().unwrap().as_ref().ok_or("o game não está encaixado")?.hwnd;
+    // Chamado pelo botão da janela "control"; ao fim o foco volta para a janela principal.
+    let main = window.app_handle().get_webview_window("main").ok_or("main window not found")?;
+    let app = main.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let game = dock.0.lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
     let transparent = WS_EX_TRANSPARENT.0 as isize;
     unsafe {
         let hwnd = HWND(game as *mut _);
@@ -182,15 +233,15 @@ fn control_game(window: WebviewWindow, dock: State<Dock>) -> Result<(), String> 
             keybd_event(VK_LMENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
             let _ = SetForegroundWindow(HWND(app as *mut _));
         }
-        let _ = window.emit("control-ended", ());
+        let _ = window.app_handle().emit("control-ended", ());
     });
     Ok(())
 }
 
 /// Devolve a janela do game ao estilo, dono e posição originais.
 #[tauri::command]
-fn undock_game(dock: State<Dock>) {
-    restore(&dock);
+fn undock_game(app: AppHandle) {
+    restore(&app);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -199,9 +250,12 @@ pub fn run() {
         .manage(Dock::default())
         .invoke_handler(tauri::generate_handler![daemon_info, dock_game, undock_game, control_game])
         .on_window_event(|window, event| {
-            // Fechar o fxpilot não pode levar o game junto.
-            if matches!(event, WindowEvent::CloseRequested { .. }) {
-                restore(&window.state::<Dock>());
+            // Fechar o fxpilot não pode levar o game junto. A janela "control" fecha junto com a principal.
+            if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {
+                restore(window.app_handle());
+                if let Some(ctl) = window.app_handle().get_webview_window("control") {
+                    let _ = ctl.destroy();
+                }
             }
         })
         .run(tauri::generate_context!())
