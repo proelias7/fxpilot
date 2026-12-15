@@ -79,16 +79,51 @@ impl Config {
         Ok(cfg)
     }
 
-    fn server_cfg(&self) -> Result<String> {
-        let path = self.server.dir.join(&self.server.cfg);
-        std::fs::read_to_string(&path).with_context(|| format!("não li {}", path.display()))
+    /// Linhas do cfg do servidor na ordem em que o FXServer as lê, seguindo cada `exec`
+    /// (como o `dev/dev.cfg` que o fxmind gera e costuma incluir o `server.cfg`).
+    fn server_cfg(&self) -> Result<Vec<String>> {
+        let mut lines = Vec::new();
+        let mut seen = Vec::new();
+        self.read_cfg(&self.server.dir.join(&self.server.cfg), &mut lines, &mut seen, true)?;
+        Ok(lines)
     }
 
-    /// Valor de `set <nome> ...` no cfg do servidor, sem aspas.
+    fn read_cfg(&self, path: &Path, lines: &mut Vec<String>, seen: &mut Vec<PathBuf>, top: bool) -> Result<()> {
+        // Um exec em ciclo ou muito fundo é ignorado; o FXServer também não o executaria.
+        if seen.contains(&path.to_path_buf()) || seen.len() > 16 {
+            return Ok(());
+        }
+        seen.push(path.to_path_buf());
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if top => return Err(e).with_context(|| format!("não li {}", path.display())),
+            // Um exec para um arquivo que não existe só gera aviso no FXServer.
+            Err(_) => return Ok(()),
+        };
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(file) = trimmed.strip_prefix("exec ") {
+                let file = file.trim().trim_matches('"');
+                self.read_cfg(&self.server.dir.join(file), lines, seen, false)?;
+            } else {
+                lines.push(trimmed.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Valor de `set <nome> ...` no cfg do servidor (e nos que ele inclui com `exec`), sem aspas.
+    /// Vale o último, como no FXServer.
     pub fn convar(&self, name: &str) -> Result<String> {
         self.server_cfg()?
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("set ")?.trim().strip_prefix(name).map(|v| v.trim().trim_matches('"').to_string()))
+            .iter()
+            .rev()
+            .find_map(|l| {
+                let rest = l.strip_prefix("set ").or_else(|| l.strip_prefix("sets "))?.trim_start();
+                let value = rest.strip_prefix(name)?;
+                // "rcon_password_x" não é "rcon_password".
+                value.starts_with(char::is_whitespace).then(|| value.trim().trim_matches('"').to_string())
+            })
             .with_context(|| format!("{} não define {name}", self.server.cfg))
     }
 
@@ -181,6 +216,21 @@ mod tests {
         assert_eq!(c.database.as_deref(), Some("fivem"));
         assert!(!cfg.db.embedded);
         assert_eq!(cfg.db_bin().unwrap(), cfg.db.bin_dir.clone().unwrap());
+    }
+
+    #[test]
+    fn segue_exec_e_vale_o_ultimo_set() {
+        let cfg = config_com_cfg("set rcon_password \"primeira\"\nexec dev/dev.cfg\nexec \"nao/existe.cfg\"\nexec server.cfg\n");
+        let dev = cfg.server.dir.join("dev");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(
+            dev.join("dev.cfg"),
+            "set rcon_password_extra \"x\"\nset rcon_password \"do-dev\"\nset mysql_connection_string \"server=127.0.0.1;database=fx\"\n",
+        )
+        .unwrap();
+        // O exec de server.cfg aponta para ele mesmo: o ciclo é ignorado.
+        assert_eq!(cfg.convar("rcon_password").unwrap(), "do-dev");
+        assert_eq!(cfg.mysql().unwrap()["database"], "fx");
     }
 
     #[test]

@@ -4,14 +4,19 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ## [Não lançado]
 
+## [0.1.2] - 2026-12-15
+
 ### Adicionado
 
 - Banco embutido opcional (`db.embedded = true`): baixa o MariaDB portátil, cria a pasta de dados, o banco e o usuário do `mysql_connection_string`, sem instalar nada no Windows.
 - Botão **Banco de Dados** na interface e comando `db-editor`: abrem o HeidiSQL já conectado no banco (baixa o portátil se não houver um instalado).
 - CI no Windows testa o banco embutido de ponta a ponta.
 
+- Integração com o fxmind: o pack FiveM do fxmind baixa o fxpilot, gera o `fxpilot.toml` e serve as tools pelo MCP dele (README, seção "With fxmind").
+
 ### Alterado
 
+- As convars do servidor (`rcon_password`, `mysql_connection_string`) são lidas também nos cfg incluídos com `exec`, e vale o último `set`, como no FXServer.
 - `db.bin_dir` passa a ser opcional. Os executáveis com nome `mariadb-*` (MariaDB 11+) são usados quando existem.
 
 ## [0.1.1] - 2026-12-14
@@ -46,5 +51,6 @@ Primeira versão pública.
 - Interface Tauri + React com estado dos processos, logs e o game encaixado.
 - Licença MIT.
 
+[0.1.2]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.2
 [0.1.1]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.1
 [0.1.0]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.0
