@@ -28,8 +28,34 @@ pub struct Server {
 
 #[derive(Deserialize)]
 pub struct Db {
-    pub bin_dir: PathBuf,
+    /// Pasta com os executáveis de um MariaDB/MySQL instalado por fora. Ignorada com `embedded = true`.
+    #[serde(default)]
+    pub bin_dir: Option<PathBuf>,
+    /// Argumentos extras do mysqld.
+    #[serde(default)]
     pub args: Vec<String>,
+    /// true: o fxpilot baixa um MariaDB portátil para a pasta do fxpilot.toml e cuida dele sozinho.
+    #[serde(default)]
+    pub embedded: bool,
+    /// Versão do MariaDB embutido (de archive.mariadb.org).
+    #[serde(default = "mariadb_version")]
+    pub version: String,
+    /// heidisql.exe do botão "Banco de Dados". Sem ele: o instalado em Program Files ou o portátil baixado.
+    #[serde(default)]
+    pub editor: Option<PathBuf>,
+}
+
+fn mariadb_version() -> String {
+    "11.8.3".into()
+}
+
+/// Dados de conexão tirados do mysql_connection_string do servidor.
+pub struct MysqlConn {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    pub database: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +101,38 @@ impl Config {
             .collect())
     }
 
+    pub fn mysql_conn(&self) -> Result<MysqlConn> {
+        let m = self.mysql()?;
+        let get = |k: &str, default: &str| m.get(k).filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| default.into());
+        Ok(MysqlConn {
+            host: get("server", "127.0.0.1"),
+            port: get("port", "3306").parse().context("porta inválida no mysql_connection_string")?,
+            user: m.get("uid").or_else(|| m.get("user")).filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| "root".into()),
+            password: m.get("password").or_else(|| m.get("pwd")).cloned().unwrap_or_default(),
+            database: m.get("database").filter(|v| !v.is_empty()).cloned(),
+        })
+    }
+
+    /// Usuário com direito de desligar o banco. No embutido é sempre o root, criado pelo fxpilot.
+    pub fn mysql_admin(&self) -> Result<(String, String)> {
+        let c = self.mysql_conn()?;
+        Ok(if self.db.embedded && c.user != "root" { ("root".into(), String::new()) } else { (c.user, c.password) })
+    }
+
+    /// Pasta dos executáveis do banco: a do MariaDB embutido ou a de `db.bin_dir`.
+    pub fn db_bin(&self) -> Result<PathBuf> {
+        if self.db.embedded {
+            return Ok(crate::mariadb::bin_dir(self));
+        }
+        self.db.bin_dir.clone().context("defina db.bin_dir no fxpilot.toml ou use db.embedded = true")
+    }
+
+    /// Primeiro executável de `names` que existe na pasta do banco (o MariaDB novo usa nomes mariadb-*).
+    pub fn db_exe(&self, names: &[&str]) -> Result<PathBuf> {
+        let bin = self.db_bin()?;
+        Ok(names.iter().map(|n| bin.join(n)).find(|p| p.exists()).unwrap_or_else(|| bin.join(names[0])))
+    }
+
     /// Token compartilhado por todos os processos do fxpilot (bridge e API do daemon).
     pub fn token(&self) -> Result<String> {
         let path = self.dir.join(".bridge-token");
@@ -118,6 +176,19 @@ mod tests {
         // O valor pode conter "=": só o primeiro separa chave de valor.
         assert_eq!(m["password"], "p=1");
         assert!(cfg.convar("nao_existe").is_err());
+        let c = cfg.mysql_conn().unwrap();
+        assert_eq!((c.host.as_str(), c.port, c.user.as_str(), c.password.as_str()), ("127.0.0.1", 3307, "root", "p=1"));
+        assert_eq!(c.database.as_deref(), Some("fivem"));
+        assert!(!cfg.db.embedded);
+        assert_eq!(cfg.db_bin().unwrap(), cfg.db.bin_dir.clone().unwrap());
+    }
+
+    #[test]
+    fn embutido_usa_root_para_administrar() {
+        let mut cfg = config_com_cfg("set mysql_connection_string \"server=127.0.0.1;uid=fx;password=abc;database=fivem;port=3399\"\n");
+        cfg.db.embedded = true;
+        assert_eq!(cfg.mysql_admin().unwrap(), ("root".into(), String::new()));
+        assert!(cfg.db_bin().unwrap().starts_with(cfg.dir.join("mariadb")));
     }
 
     #[test]

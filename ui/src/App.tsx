@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { Action, Source, Status, Target, control, controlGame, dockGame, getLogs, getStatus, inTauri, sendCommand, undockGame } from "./api";
+import { Action, Source, Status, Target, control, controlGame, dockGame, getLogs, getStatus, inTauri, openDbEditor, sendCommand, undockGame } from "./api";
 import { parseAnsi, stripAnsi } from "./ansi";
 
 const PROCS: { id: keyof Status; label: string }[] = [
@@ -144,6 +144,15 @@ export default function App() {
     }
   };
 
+  const openEditor = async () => {
+    setNotice(null);
+    try {
+      setNotice({ text: (await openDbEditor()).done.join(" · "), error: false });
+    } catch (e) {
+      setNotice({ text: String((e as Error).message ?? e), error: true });
+    }
+  };
+
   // Game encaixado: a janela do FiveM é posicionada sobre a área do palco e acompanha a janela.
   const place = useCallback(async () => {
     const el = stageRef.current;
@@ -160,11 +169,17 @@ export default function App() {
 
   useEffect(() => {
     if (!docked) return;
-    const observer = new ResizeObserver(() => void place());
+    // Arrastar a janela gera dezenas de eventos por segundo: junta tudo em no máximo um encaixe por quadro.
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), void place()));
+    };
+    const observer = new ResizeObserver(schedule);
     observer.observe(stageRef.current!);
     const win = getCurrentWindow();
-    const off = [win.onMoved(() => void place()), win.onResized(() => void place())];
+    const off = [win.onMoved(schedule), win.onResized(schedule)];
     return () => {
+      cancelAnimationFrame(frame);
       observer.disconnect();
       off.forEach((p) => p.then((f) => f()));
     };
@@ -272,7 +287,26 @@ export default function App() {
             <button className="btn" disabled={busy !== null || !status || !Object.values(status).some((p) => p.running)} onClick={() => run("all", "stop")}>
               Parar tudo
             </button>
+            <button className="btn wide" disabled={!status?.db.running} onClick={openEditor} title="Abre o HeidiSQL já conectado no banco do servidor">
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
+                <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
+                <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
+              </svg>
+              Banco de Dados
+            </button>
           </div>
+          {/* Na lateral, não no preview: a janela do FiveM encaixada fica por cima de tudo na área dele. */}
+          {docked && (
+            <div className="side-actions">
+              <span className="side-label">Game</span>
+              <button className="btn" onClick={takeControl} disabled={controlling} title="Passa teclado e mouse para o game encaixado. Ctrl+Alt devolve.">
+                {controlling ? "Ctrl+Alt sai" : "Controlar"}
+              </button>
+              <button className="btn" onClick={toggleDock} title="Devolve o game à janela própria">
+                Soltar game
+              </button>
+            </div>
+          )}
         </aside>
 
         <main className="stage" ref={stageRef} data-docked={docked ? "" : undefined}>
@@ -293,16 +327,6 @@ export default function App() {
                   Iniciar FiveM
                 </button>
               )}
-            </div>
-          )}
-          {docked && (
-            <div className="undock">
-              <button className="btn" onClick={takeControl} disabled={controlling} title="Passa teclado e mouse para o game encaixado. Ctrl+Alt devolve.">
-                {controlling ? "Ctrl+Alt para sair" : "Controlar"}
-              </button>
-              <button className="btn" onClick={toggleDock} title="Devolve o game à janela própria">
-                Soltar game
-              </button>
             </div>
           )}
         </main>

@@ -40,6 +40,8 @@ export const control = (target: Target, action: Action) => call<{ done: string[]
 export const getLogs = (source: Source, since?: number) =>
   call<LogPage>(`/logs/${source}?raw=1&limit=${since === undefined ? 400 : 2000}${since === undefined ? "" : `&since=${since}`}`);
 
+export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
+
 export const sendCommand = (command: string, client: boolean) => call<{ output?: string }>(client ? "/client-command" : "/command", "POST", { command });
 
 export type Rect = { x: number; y: number; width: number; height: number };

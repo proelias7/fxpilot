@@ -10,7 +10,7 @@ use tauri::{Emitter, Manager, State, WebviewWindow, WindowEvent};
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_LCONTROL, VK_LMENU, keybd_event};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, SetForegroundWindow, FindWindowW, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowRect, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
+    GetForegroundWindow, SetForegroundWindow, FindWindowW, GWL_EXSTYLE, GWL_STYLE, LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT, GWLP_HWNDPARENT, GetWindowLongPtrW, GetWindowRect, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOSIZE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
     SetWindowPos, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::w;
@@ -92,7 +92,8 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
     unsafe {
         // "grcWindow" é a classe da janela do GTA V / FiveM.
         let game = FindWindowW(w!("grcWindow"), None).map_err(|_| "janela do game não encontrada; o FiveM está aberto?")?;
-        if saved.as_ref().is_none_or(|o| o.hwnd != game.0 as isize) {
+        let fresh = saved.as_ref().is_none_or(|o| o.hwnd != game.0 as isize);
+        if fresh {
             // Estado deixado por uma execução anterior que não chegou a soltar o game.
             let left_over = std::fs::read_to_string(state_file())
                 .ok()
@@ -115,7 +116,25 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
             let _ = std::fs::write(state_file(), toml::to_string(&original).unwrap_or_default());
             *saved = Some(original);
         }
-        SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED).map_err(|e| e.to_string())
+        if fresh {
+            // Encaixe novo: aplica o estilo sem borda e traz o game para a frente. Trocar o dono não
+            // muda a ordem das janelas; sem HWND_TOP, ao encaixar de novo o game ficava atrás do
+            // fxpilot e o preview aparecia preto.
+            return SetWindowPos(game, Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_FRAMECHANGED)
+                .map_err(|e| e.to_string());
+        }
+        // Acompanhando a janela: só move. Redimensionar (ou SWP_FRAMECHANGED) recria a imagem do game
+        // e fazia o preview piscar a cada movimento. ASYNC: não trava a interface esperando o game.
+        let mut r = RECT::default();
+        let _ = GetWindowRect(game, &mut r);
+        let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS;
+        if r.right - r.left == rect.width && r.bottom - r.top == rect.height {
+            if r.left == rect.x && r.top == rect.y {
+                return Ok(());
+            }
+            flags |= SWP_NOSIZE;
+        }
+        SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, flags).map_err(|e| e.to_string())
     }
 }
 

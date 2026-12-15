@@ -5,6 +5,7 @@ mod daemon;
 mod db;
 mod game;
 mod logbuf;
+mod mariadb;
 mod mcp;
 mod proc;
 mod supervisor;
@@ -13,7 +14,7 @@ use anyhow::{Result, bail};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// fxpilot [--config <fxpilot.toml>] [mcp | daemon | install]
+/// fxpilot [--config <fxpilot.toml>] [mcp | daemon | install | db-editor]
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut config = PathBuf::from("fxpilot.toml");
@@ -35,6 +36,10 @@ async fn main() -> Result<()> {
             eprintln!("{}", game::Game::new(cfg)?.bridge.install().await?);
             Ok(())
         }
-        other => bail!("comando desconhecido: {other} (use mcp, daemon ou install)"),
+        "db-editor" => {
+            eprintln!("{}", mariadb::open_editor(&cfg).await?);
+            Ok(())
+        }
+        other => bail!("comando desconhecido: {other} (use mcp, daemon, install ou db-editor)"),
     }
 }

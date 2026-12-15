@@ -15,10 +15,18 @@ endpoint = "127.0.0.1:30120"
 bridge_dir = "resources/[local]"
 
 [db]
-# Pasta com mysqld, mysqladmin, mysqldump e mysql.
+# true: o fxpilot baixa um MariaDB portátil para mariadb/ (ao lado deste arquivo), cria o banco e o
+# usuário do mysql_connection_string e cuida dele sozinho. Use uma porta livre no connection string (ex.: 3307).
+# false: usa o MariaDB/MySQL já instalado na máquina, em bin_dir.
+embedded = false
+# Versão do MariaDB embutido (archive.mariadb.org). Só vale com embedded = true.
+# version = "11.8.3"
+# Só com embedded = false: pasta com mysqld, mysqladmin, mysqldump e mysql.
 bin_dir = "<PASTA_BIN_DO_MARIADB>"    # ex.: C:/Program Files/MariaDB 11.4/bin
-# Argumentos do mysqld quando o fxpilot sobe o banco.
+# Argumentos extras do mysqld quando o fxpilot sobe o banco.
 args = []
+# heidisql.exe do botão "Banco de Dados". Sem isso: o instalado em Program Files ou o portátil baixado em heidisql/.
+# editor = "C:/Program Files/HeidiSQL/heidisql.exe"
 
 [client]
 # Normalmente %LOCALAPPDATA%/FiveM/FiveM.exe, escrito por extenso.

@@ -3,6 +3,7 @@
 
 use crate::config::Config;
 use crate::logbuf::{LogBuf, clean};
+use crate::mariadb;
 use crate::proc::NoWindow;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -74,8 +75,8 @@ impl Supervisor {
     }
 
     fn db_addr(&self) -> Result<String> {
-        let m = self.cfg.mysql()?;
-        Ok(format!("{}:{}", m.get("server").map_or("127.0.0.1", String::as_str), m.get("port").map_or("3306", String::as_str)))
+        let c = self.cfg.mysql_conn()?;
+        Ok(format!("{}:{}", c.host, c.port))
     }
 
     pub async fn server_owned(&self) -> bool {
@@ -98,7 +99,14 @@ impl Supervisor {
         if port_open(&addr).await {
             return Ok("o banco já estava rodando");
         }
-        let child = Command::new(self.cfg.db.bin_dir.join("mysqld.exe"))
+        let mut args = Vec::new();
+        if self.cfg.db.embedded {
+            mariadb::ensure_installed(&self.cfg).await?;
+            mariadb::ensure_datadir(&self.cfg).await?;
+            args = mariadb::server_args(&self.cfg)?;
+        }
+        let child = Command::new(self.cfg.db_exe(&["mariadbd.exe", "mysqld.exe"])?)
+            .args(&args)
             .args(&self.cfg.db.args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -110,6 +118,9 @@ impl Supervisor {
         if !wait_port(&addr, true, 40).await {
             bail!("o banco não abriu a porta {addr} em 40 s");
         }
+        if self.cfg.db.embedded {
+            mariadb::provision(&self.cfg).await?;
+        }
         Ok("banco iniciado")
     }
 
@@ -118,12 +129,12 @@ impl Supervisor {
         if !port_open(&addr).await {
             return Ok("o banco já estava parado");
         }
-        let m = self.cfg.mysql()?;
+        let c = self.cfg.mysql_conn()?;
+        let (user, password) = self.cfg.mysql_admin()?;
         // Desligamento limpo: matar o mysqld pode corromper tabelas.
-        Command::new(self.cfg.db.bin_dir.join("mysqladmin.exe"))
-            .args(["-h", m.get("server").map_or("127.0.0.1", String::as_str), "-P", m.get("port").map_or("3306", String::as_str)])
-            .args(["-u", m.get("uid").map_or("root", String::as_str), "shutdown"])
-            .env("MYSQL_PWD", m.get("password").map_or("", String::as_str))
+        Command::new(self.cfg.db_exe(&["mariadb-admin.exe", "mysqladmin.exe"])?)
+            .args(["-h", &c.host, "-P", &c.port.to_string(), "-u", &user, "shutdown"])
+            .env("MYSQL_PWD", password)
             .no_window()
             .status()
             .await
@@ -258,5 +269,48 @@ impl Supervisor {
             }
         }
         Ok(json!({ "done": done, "status": self.status().await? }))
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+
+    /// Baixa o MariaDB de verdade (~90 MB): roda só com `cargo test -- --ignored` (CI no Windows).
+    #[tokio::test]
+    #[ignore]
+    async fn banco_embutido_sobe_responde_e_para() {
+        let dir = std::env::temp_dir().join(format!("fxpilot-embedded-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("server.cfg"),
+            "set mysql_connection_string \"server=127.0.0.1;uid=fx;password=se'nha;database=fivem;port=3399\"\n",
+        )
+        .unwrap();
+        let toml = format!(
+            "[server]\ndir = '{d}'\nexe = 'FXServer.exe'\nargs = []\ncfg = 'server.cfg'\nendpoint = '127.0.0.1:30199'\nbridge_dir = 'resources'\n[db]\nembedded = true\n[client]\nexe = '{d}/FiveM.exe'\ndevtools = '127.0.0.1:13199'\n[daemon]\nlisten = '127.0.0.1:30198'\n",
+            d = dir.display().to_string().replace('\\', "/")
+        );
+        std::fs::write(dir.join("fxpilot.toml"), toml).unwrap();
+        let cfg = Arc::new(Config::load(&dir.join("fxpilot.toml")).unwrap());
+        let sup = Supervisor::new(cfg.clone());
+        let db = Db::new(cfg.clone());
+
+        let r = sup.control("db", "start").await.unwrap();
+        assert_eq!(r["status"]["db"]["running"], true, "{r}");
+        db.query("CREATE TABLE t (id INT PRIMARY KEY, nome VARCHAR(20))").await.unwrap();
+        db.query("INSERT INTO t VALUES (1, 'a')").await.unwrap();
+        db.snapshot("base").await.unwrap();
+        db.query("DELETE FROM t").await.unwrap();
+        db.restore("base").await.unwrap();
+        let rows = db.query("SELECT nome FROM t").await.unwrap();
+        assert_eq!(rows["rows"][0]["nome"], "a", "{rows}");
+
+        // Reinício usa a pasta de dados já criada.
+        sup.control("db", "restart").await.unwrap();
+        assert_eq!(db.query("SELECT COUNT(*) AS n FROM t").await.unwrap()["rows"][0]["n"], 1);
+        let r = sup.control("db", "stop").await.unwrap();
+        assert_eq!(r["status"]["db"]["running"], false, "{r}");
     }
 }

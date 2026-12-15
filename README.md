@@ -39,7 +39,7 @@ Check each one and install what is missing, asking the user for permission befor
 | Rust | `cargo --version` | `winget install Rustlang.Rustup` |
 | Node.js 20+ (only for the interface and the tests) | `node --version` | `winget install OpenJS.NodeJS.LTS` |
 | Local FiveM server with FXServer | ask the user for the folder (the one with `server.cfg` and `resources/`) | — |
-| MariaDB or MySQL | `Get-Command mysqld -ErrorAction SilentlyContinue` or `Get-ChildItem "$env:ProgramFiles\MariaDB*\bin\mysqld.exe"`; if not found, ask the user | — |
+| MariaDB or MySQL (optional) | `Get-Command mysqld -ErrorAction SilentlyContinue` or `Get-ChildItem "$env:ProgramFiles\MariaDB*\bin\mysqld.exe"` | use the embedded database (`db.embedded = true`, see step 3.1) |
 | FiveM client | `Test-Path "$env:LOCALAPPDATA\FiveM\FiveM.exe"` | — |
 
 After installing Rust or Node, open a new PowerShell so the `PATH` is updated.
@@ -89,10 +89,29 @@ Keys:
 | `server.cfg` | the `+exec` cfg, relative to `server.dir` |
 | `server.endpoint` | `127.0.0.1:<endpoint_add_tcp port>` |
 | `server.bridge_dir` | a folder inside `resources/`; fxpilot creates `agent_bridge` in it |
-| `db.bin_dir` | folder that contains `mysqld.exe`, `mysqldump.exe` and `mysql.exe` |
+| `db.embedded` | `true` to let fxpilot run its own MariaDB (step 3.1); `false` to use the one already installed |
+| `db.bin_dir` | only without `embedded`: folder that contains `mysqld.exe`, `mysqldump.exe` and `mysql.exe` |
+| `db.editor` | optional: full path to `heidisql.exe` for the **Banco de Dados** button |
 | `client.exe` | full path to `FiveM.exe` |
 | `client.devtools` | leave `127.0.0.1:13172` (FiveM NUI DevTools) |
 | `daemon.listen` | leave `127.0.0.1:30125`, or another free port |
+
+### 3.1 Embedded database (optional)
+
+With `embedded = true` under `[db]`, fxpilot does not need a MariaDB or MySQL installed on the machine. On the first `env_control` with `target: db` (or `all`), it:
+
+1. downloads the official portable MariaDB zip (`db.version`, default `11.8.3`) from archive.mariadb.org into `mariadb/` next to `fxpilot.toml`, using the `curl.exe` and `tar.exe` that ship with Windows 10/11;
+2. creates the data folder `mariadb/data`;
+3. starts `mariadbd` on `127.0.0.1` with the port from `mysql_connection_string`;
+4. creates the database from `mysql_connection_string` and, if `uid` is not `root`, that user with full access to it. With `uid=root`, root gets the connection string password.
+
+Nothing is installed in Windows: deleting `mariadb/` removes everything, data included. Pick a port that no other MySQL uses (for example `3307`), otherwise fxpilot sees the other server as already running. Snapshots and `db_query` work the same in both modes.
+
+Leave `embedded` out (or `false`) to keep using the MariaDB or MySQL already on the machine through `db.bin_dir`.
+
+### 3.2 Database editor
+
+The **Banco de Dados** button in the interface (or `fxpilot.exe --config fxpilot.toml db-editor`) opens HeidiSQL already connected to the server database. It uses `db.editor` if set, otherwise HeidiSQL installed in Program Files, otherwise it downloads the portable HeidiSQL into `heidisql/` next to `fxpilot.toml`. It works with the embedded database and with an installed one.
 
 Next to `fxpilot.toml`, fxpilot writes the token (`.bridge-token`), the logs (`logs/`) and the database snapshots (`snapshots/`). Without `--config`, it looks for `fxpilot.toml` in the current folder.
 
