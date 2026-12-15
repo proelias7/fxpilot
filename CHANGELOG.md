@@ -10,8 +10,11 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - Botão **Banco de Dados** na interface e comando `db-editor`: abrem o HeidiSQL já conectado no banco (baixa o portátil se não houver um instalado).
 - CI no Windows testa o banco embutido de ponta a ponta.
 
+- Integração com o fxmind: o pack FiveM do fxmind baixa o fxpilot, gera o `fxpilot.toml` e serve as tools pelo MCP dele (README, seção "With fxmind").
+
 ### Alterado
 
+- As convars do servidor (`rcon_password`, `mysql_connection_string`) são lidas também nos cfg incluídos com `exec`, e vale o último `set`, como no FXServer.
 - `db.bin_dir` passa a ser opcional. Os executáveis com nome `mariadb-*` (MariaDB 11+) são usados quando existem.
 
 ## [0.1.1] - 2026-12-14

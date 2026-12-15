@@ -22,6 +22,18 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 - **Daemon:** resident process that owns the database and any FXServer it starts. It exposes a local API (`daemon.listen`) used by the MCP and the interface. The MCP starts it on its own when needed.
 - **Server logs:** complete when fxpilot starts the server (process output, also written to `logs/server.log`). With a server started elsewhere, only what the bridge captured since it came up.
 
+## With fxmind (recommended)
+
+fxpilot is part of the FiveM pack of [fxmind](https://github.com/proelias7/fxmind). In a project with fxmind and the `fivem` pack, there is nothing to install by hand:
+
+```powershell
+fxmind fivem install
+```
+
+It downloads the pinned fxpilot release into `~/.fxmind/tools/fxpilot/`, writes `.fxmind/fxpilot/fxpilot.toml` from what it finds in the project (server folder, FXServer, cfg, FiveM client, MariaDB) and adds `server_mode "development"` to the dev cfg. The fxpilot tools (`game_run`, `nui_click`, `env_control`, ...) are then served by the fxmind MCP itself, with no second MCP to register. Values it cannot find stay as `<...>` in that file and `fxmind_fivem_status` lists them.
+
+The steps below are for using fxpilot without fxmind.
+
 ## Installation (instructions for the agent)
 
 Follow these steps in order. fxpilot only runs on Windows (it uses `.exe`, PowerShell and the `fivem://` protocol). All commands are PowerShell, run from the repository folder unless stated otherwise. Do not commit `fxpilot.toml`: it holds the machine's paths and is already in `.gitignore`.
@@ -55,7 +67,7 @@ cd fxpilot
 
 ### 2. Check the server cfg
 
-The cfg the server loads with `+exec` must have these three lines. Do not make up values: if any is missing, show it to the user and ask them to set it.
+The cfg the server loads with `+exec` (or a cfg it includes with `exec`) must have these three lines. Do not make up values: if any is missing, show it to the user and ask them to set it.
 
 ```cfg
 set rcon_password "a-password"
