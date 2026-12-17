@@ -143,17 +143,38 @@ cd ui; npm install; npm run tauri build
 
 The core ends up in `target/release/fxpilot.exe` and the interface in `ui/src-tauri/target/release/fxpilot-ui.exe`. The interface finds `fxpilot.toml` by walking up the folders from the executable, or through the `FXPILOT_CONFIG` variable.
 
-### 5. Register the MCP in Claude Code
+### 5. Register the MCP in your agent
 
-Run it in the server project folder, with this repository's absolute paths:
+Replace `<repo>` with this repository's absolute path (`(Get-Location).Path` inside it) and use absolute paths in the command and `--config` argument. When editing an existing config file, merge the `fxpilot` entry instead of overwriting existing servers.
+
+| Agent | Config location (project or global) | Format |
+|---|---|---|
+| **Claude Code** | `claude mcp add` or `.mcp.json` | CLI / `mcpServers` JSON |
+| **Cursor** | `.cursor\mcp.json` or `%USERPROFILE%\.cursor\mcp.json` | `mcpServers` JSON |
+| **Gemini CLI** | `.gemini\settings.json` or `%USERPROFILE%\.gemini\settings.json` | `mcpServers` JSON |
+| **Antigravity** | `%USERPROFILE%\.gemini\config\mcp_config.json` *(not `antigravity\mcp_config.json`)* | `mcpServers` JSON |
+| **Windsurf** | `%USERPROFILE%\.codeium\windsurf\mcp_config.json` | `mcpServers` JSON |
+| **Codex** | `codex mcp add`, `.codex\config.toml`, or `%USERPROFILE%\.codex\config.toml` | CLI / TOML |
+| **Grok** | `grok mcp add`, `.grok\config.toml`, or `%USERPROFILE%\.grok\config.toml` *(also reads `.mcp.json`)* | CLI / TOML |
+| **OpenCode** | `opencode.json` or `%USERPROFILE%\.config\opencode\opencode.json` | `opencode` JSON |
+| **VS Code Copilot** | `.vscode\mcp.json` | `servers` JSON |
+
+**CLI commands** (run in the server project folder for local/project scope):
 
 ```powershell
+# Claude Code
 claude mcp add fxpilot --scope local -- "<repo>\target\release\fxpilot.exe" --config "<repo>\fxpilot.toml" mcp
+
+# Codex
+codex mcp add fxpilot -- "<repo>\target\release\fxpilot.exe" --config "<repo>\fxpilot.toml" mcp
+
+# Grok
+grok mcp add fxpilot -- "<repo>\target\release\fxpilot.exe" --config "<repo>\fxpilot.toml" mcp
 ```
 
-Replace `<repo>` with this repository's absolute path (`(Get-Location).Path` inside it).
+**`mcpServers` JSON** (Claude Code `.mcp.json`, Cursor, Gemini CLI, Antigravity, Windsurf):
 
-Other MCP clients (stdio transport), for example in a `.mcp.json`:
+For **Antigravity**, always write to `%USERPROFILE%\.gemini\config\mcp_config.json` — do **not** put it in `%USERPROFILE%\.gemini\antigravity\mcp_config.json` (an empty file may exist there, which Antigravity ignores).
 
 ```json
 {
@@ -166,9 +187,46 @@ Other MCP clients (stdio transport), for example in a `.mcp.json`:
 }
 ```
 
+**TOML** (Codex `.codex\config.toml`, Grok `.grok\config.toml`):
+
+```toml
+[mcp_servers.fxpilot]
+command = "<repo>\\target\\release\\fxpilot.exe"
+args = ["--config", "<repo>\\fxpilot.toml", "mcp"]
+```
+
+**OpenCode** (`opencode.json` in the server project folder, or `%USERPROFILE%\.config\opencode\opencode.json`):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "fxpilot": {
+      "type": "local",
+      "command": ["<repo>\\target\\release\\fxpilot.exe", "--config", "<repo>\\fxpilot.toml", "mcp"],
+      "enabled": true
+    }
+  }
+}
+```
+
+**VS Code (GitHub Copilot)** (`.vscode\mcp.json` in the server project folder):
+
+```json
+{
+  "servers": {
+    "fxpilot": {
+      "type": "stdio",
+      "command": "<repo>\\target\\release\\fxpilot.exe",
+      "args": ["--config", "<repo>\\fxpilot.toml", "mcp"]
+    }
+  }
+}
+```
+
 ### 6. Verify
 
-The MCP only shows up after the client session restarts. Then, through the tools:
+The MCP only shows up after the client reloads its MCP servers (e.g., **Additional Options (...) > MCP Servers** in Antigravity) or restarts the session. Ask the user to reload or restart if the tools are not available yet. Then, through the tools:
 
 1. `env_status` — shows database, server and client.
 2. If the database is not up, `env_control` with `target: db`, `action: start`. Then, if the server is not up, `target: server`, `action: start`. (`target: all` starts database, server and client, in that order.)
