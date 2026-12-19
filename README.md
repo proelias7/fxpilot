@@ -65,6 +65,21 @@ git clone https://github.com/proelias7/fxpilot.git
 cd fxpilot
 ```
 
+### 1.2 Antivirus exclusion
+
+Antivirus software often blocks or quarantines `fxpilot.exe`, `fxpilot-ui.exe` and the build output (unsigned executables that launch processes, open local ports and download MariaDB/HeidiSQL). Add the fxpilot folder (this repository, or the folder where you extracted the release) to the antivirus exclusions before building or running it.
+
+Ask the user for permission first: it changes a security setting. For Windows Defender, run in an **administrator** PowerShell:
+
+```powershell
+Add-MpPreference -ExclusionPath "<fxpilot folder>"
+Add-MpPreference -ExclusionProcess "<fxpilot folder>\target\release\fxpilot.exe", "<fxpilot folder>\ui\src-tauri\target\release\fxpilot-ui.exe"
+```
+
+Check it with `(Get-MpPreference).ExclusionPath`. If the PowerShell is not elevated, ask the user to run these lines as administrator. With another antivirus (Avast, Kaspersky, Norton, ...), ask the user to add the same folder to its exclusion list by hand.
+
+If something stops working later (the executable disappears, `cargo build` fails with "access denied", or the daemon is killed), check the antivirus quarantine first.
+
 ### 2. Check the server cfg
 
 The cfg the server loads with `+exec` (or a cfg it includes with `exec`) must have these three lines. Do not make up values: if any is missing, show it to the user and ask them to set it.
