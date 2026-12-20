@@ -4,6 +4,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ## [Não lançado]
 
+## [0.1.4] - 2026-12-20
+
 ### Adicionado
 
 - `client.light.disable_reshade` (padrão `true`): enquanto o perfil leve está ativo, as DLLs do ReShade em `FiveM.app/plugins` (nome com "reshade", ou `dxgi.dll`/`d3d11.dll` junto de `ReShade.ini`/`reshade-shaders`) são renomeadas para `*.fxpilot-off` e devolvidas quando o FiveM fecha ou na partida do daemon.
@@ -72,6 +74,7 @@ Primeira versão pública.
 - Interface Tauri + React com estado dos processos, logs e o game encaixado.
 - Licença MIT.
 
+[0.1.4]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.4
 [0.1.3]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.3
 [0.1.2]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.2
 [0.1.1]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.1
