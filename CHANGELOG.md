@@ -4,6 +4,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ## [Não lançado]
 
+## [0.1.3] - 2026-12-20
+
 ### Adicionado
 
 - Tool MCP `ui_open` e comando `ui`: abrem a interface do fxpilot (`fxpilot-ui.exe`) e só respondem ok depois de ver o processo de pé, em vez de o agente iniciar só banco, servidor e jogo com `env_control` e dar a interface como aberta sem conferir. Se a interface já está aberta, devolve `already_running`.
@@ -56,6 +58,7 @@ Primeira versão pública.
 - Interface Tauri + React com estado dos processos, logs e o game encaixado.
 - Licença MIT.
 
+[0.1.3]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.3
 [0.1.2]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.2
 [0.1.1]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.1
 [0.1.0]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.0
