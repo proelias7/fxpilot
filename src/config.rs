@@ -73,11 +73,13 @@ pub struct Light {
     pub enabled: bool,
     pub width: u32,
     pub height: u32,
+    /// Desativa o ReShade do FiveM (plugins) enquanto o perfil leve estiver aplicado.
+    pub disable_reshade: bool,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        Self { enabled: true, width: 1280, height: 720 }
+        Self { enabled: true, width: 1280, height: 720, disable_reshade: true }
     }
 }
 

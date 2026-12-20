@@ -4,6 +4,18 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ## [Não lançado]
 
+### Adicionado
+
+- `client.light.disable_reshade` (padrão `true`): enquanto o perfil leve está ativo, as DLLs do ReShade em `FiveM.app/plugins` (nome com "reshade", ou `dxgi.dll`/`d3d11.dll` junto de `ReShade.ini`/`reshade-shaders`) são renomeadas para `*.fxpilot-off` e devolvidas quando o FiveM fecha ou na partida do daemon.
+- `game_connect` e `env_control` (client/all) devolvem `light_profile` (`applied`, `created`, `disabled` ou `failed: motivo`), para o agente ver se o perfil leve funcionou.
+- Daemon expõe `/version` e `/shutdown`; `version` também aparece em `/status`.
+
+### Corrigido
+
+- Daemon residente de versão antiga continuava atendendo o MCP novo, sem o perfil leve: o MCP agora compara a versão e reinicia o daemon (via `/shutdown` ou matando quem escuta na porta). Filhos do daemon antigo (servidor, banco) podem continuar de pé sem dono.
+- Sem `gta5_settings.xml` o perfil leve não fazia nada: agora o arquivo é criado (a partir do `settings.xml` da Rockstar em Documentos ou de um mínimo) e apagado ao restaurar.
+- O perfil leve só trocava tags existentes: agora insere `ScreenWidth`, `ScreenHeight`, `Windowed` e as tags gráficas que faltam em `<video>`/`<graphics>`.
+
 ## [0.1.3] - 2026-12-20
 
 ### Adicionado

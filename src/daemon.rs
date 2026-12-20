@@ -55,9 +55,24 @@ async fn auth(State(app): State<Arc<App>>, req: Request, next: Next) -> Response
     StatusCode::FORBIDDEN.into_response()
 }
 
+/// Versão do fxpilot que este daemon está rodando; o MCP a compara com a dele para reiniciar um daemon velho.
+async fn version() -> Response {
+    Json(json!({ "version": env!("CARGO_PKG_VERSION") })).into_response()
+}
+
+/// Encerra o daemon (usado pelo MCP quando a versão dele mudou). Responde antes de sair.
+async fn shutdown() -> Response {
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::process::exit(0);
+    });
+    Json(json!({ "ok": true })).into_response()
+}
+
 async fn status(State(app): State<Arc<App>>) -> Response {
     let mut status = app.sup.status().await;
     if let Ok(s) = &mut status {
+        s["version"] = env!("CARGO_PKG_VERSION").into();
         // Durante o carregamento só existem a página raiz e a tela de loading. A interface espera
         // este sinal para encaixar o game: mexer na janela dele antes disso trava o carregamento.
         let loaded = s["client"]["running"] == true
@@ -115,10 +130,12 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
 
 pub async fn run(cfg: Arc<Config>) -> Result<()> {
     // Sobra de uma queda: se o FiveM não está aberto, devolve as configurações gráficas do usuário.
-    crate::profile::restore_if_closed().await;
+    crate::profile::restore_if_closed(&cfg).await;
     let app = Arc::new(App { cfg: cfg.clone(), token: cfg.token()?, game: Game::new(cfg.clone())?, sup: Supervisor::new(cfg.clone()) });
     let router = Router::new()
         .route("/status", get(status))
+        .route("/version", get(version))
+        .route("/shutdown", post(shutdown))
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
         .route("/command", post(command))
@@ -151,8 +168,75 @@ impl DaemonClient {
 
     async fn ensure(&self) -> Result<()> {
         if self.running().await {
+            // Daemon residente de uma versão anterior (ex.: sem o perfil leve) seguiria atendendo o MCP novo.
+            match self.remote_version().await {
+                RemoteVersion::Unreachable => return Ok(()),
+                RemoteVersion::Reported(v) if version_matches(Some(&v)) => return Ok(()),
+                _ => {}
+            }
+            eprintln!("fxpilot: daemon em execução é de outra versão, reiniciando");
+            self.stop_daemon().await?;
+        }
+        self.spawn_daemon().await
+    }
+
+    /// Pergunta a versão ao daemon. Daemon antigo não tem `/version` (404) ou não responde com o campo.
+    async fn remote_version(&self) -> RemoteVersion {
+        let res =
+            match self.http.get(format!("http://{}/version", self.cfg.daemon.listen)).header("x-fxpilot-token", &self.token).send().await {
+                Ok(r) => r,
+                Err(_) => return RemoteVersion::Unreachable,
+            };
+        if !res.status().is_success() {
+            return RemoteVersion::Unknown;
+        }
+        match res.json::<Value>().await.ok().as_ref().and_then(parse_version) {
+            Some(v) => RemoteVersion::Reported(v),
+            None => RemoteVersion::Unknown,
+        }
+    }
+
+    /// Derruba o daemon velho: pede `/shutdown` e, se ele não suporta (versões antigas), mata quem escuta na porta.
+    /// Os filhos dele (FXServer, banco) podem continuar de pé sem dono; o daemon novo os detecta pela porta.
+    async fn stop_daemon(&self) -> Result<()> {
+        let _ = self.send(self.http.post(format!("http://{}/shutdown", self.cfg.daemon.listen))).await;
+        if self.wait_port_free(Duration::from_secs(5)).await {
             return Ok(());
         }
+        if let Some(port) = listen_port(&self.cfg.daemon.listen) {
+            let out = tokio::process::Command::new("netstat")
+                .args(["-ano", "-p", "tcp"])
+                .no_window()
+                .output()
+                .await
+                .context("não rodei o netstat")?;
+            if let Some(pid) = parse_netstat_pid(&String::from_utf8_lossy(&out.stdout), port).filter(|p| *p != std::process::id()) {
+                tokio::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/F"])
+                    .no_window()
+                    .output()
+                    .await
+                    .context("não rodei o taskkill")?;
+            }
+        }
+        if !self.wait_port_free(Duration::from_secs(10)).await {
+            anyhow::bail!("não consegui encerrar o daemon antigo do fxpilot em {}", self.cfg.daemon.listen);
+        }
+        Ok(())
+    }
+
+    async fn wait_port_free(&self, max: Duration) -> bool {
+        let deadline = std::time::Instant::now() + max;
+        while self.running().await {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        true
+    }
+
+    async fn spawn_daemon(&self) -> Result<()> {
         // Start-Process não repassa os handles herdados: com spawn direto o daemon seguraria o
         // stdin/stdout do MCP e a sessão que o iniciou não conseguiria encerrar.
         let quote = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
@@ -209,5 +293,74 @@ impl DaemonClient {
             query.push(("contains", c.to_string()));
         }
         self.send(self.http.get(format!("http://{}/logs/server", self.cfg.daemon.listen)).query(&query)).await
+    }
+}
+
+enum RemoteVersion {
+    /// Respondeu com a versão.
+    Reported(String),
+    /// Está de pé mas não informa versão (daemon antigo) ou recusou a consulta.
+    Unknown,
+    /// Não deu para falar com ele; não mexe.
+    Unreachable,
+}
+
+fn parse_version(body: &Value) -> Option<String> {
+    body["version"].as_str().map(str::to_string)
+}
+
+/// Só a mesma versão do binário atual serve; sem versão (daemon antigo) não serve.
+fn version_matches(reported: Option<&str>) -> bool {
+    reported == Some(env!("CARGO_PKG_VERSION"))
+}
+
+fn listen_port(listen: &str) -> Option<u16> {
+    listen.rsplit_once(':')?.1.parse().ok()
+}
+
+/// PID que escuta (LISTENING) na porta, a partir da saída de `netstat -ano`.
+fn parse_netstat_pid(out: &str, port: u16) -> Option<u32> {
+    let suffix = format!(":{port}");
+    out.lines().find_map(|l| {
+        let cols: Vec<&str> = l.split_whitespace().collect();
+        // TCP  127.0.0.1:30125  0.0.0.0:0  LISTENING  1234
+        if cols.len() >= 5 && cols[0].eq_ignore_ascii_case("tcp") && cols[1].ends_with(&suffix) && cols[3].eq_ignore_ascii_case("listening")
+        {
+            cols[4].parse().ok()
+        } else {
+            None
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compara_versao() {
+        assert!(version_matches(Some(env!("CARGO_PKG_VERSION"))));
+        assert!(!version_matches(Some("0.0.1")));
+        assert!(!version_matches(None));
+    }
+
+    #[test]
+    fn le_versao_do_corpo() {
+        assert_eq!(parse_version(&json!({ "version": "0.1.4" })).as_deref(), Some("0.1.4"));
+        assert_eq!(parse_version(&json!({ "error": "x" })), None);
+    }
+
+    #[test]
+    fn acha_pid_na_saida_do_netstat() {
+        let out = "Conexões ativas\n\n  Proto  Endereço local          Endereço externo       Estado           PID\n  \
+            TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1000\n  \
+            TCP    127.0.0.1:30125        0.0.0.0:0              LISTENING       4321\n  \
+            TCP    127.0.0.1:30125        127.0.0.1:50000        ESTABLISHED     4321\n  \
+            TCP    127.0.0.1:130125       0.0.0.0:0              LISTENING       77\n";
+        assert_eq!(parse_netstat_pid(out, 30125), Some(4321));
+        assert_eq!(parse_netstat_pid(out, 135), Some(1000));
+        assert_eq!(parse_netstat_pid(out, 9999), None);
+        assert_eq!(listen_port("127.0.0.1:30125"), Some(30125));
+        assert_eq!(listen_port("abc"), None);
     }
 }

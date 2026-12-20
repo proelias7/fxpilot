@@ -39,6 +39,7 @@ devtools = "127.0.0.1:13172"
 # enabled = true    # false = o FiveM abre com as suas configurações
 # width = 1280
 # height = 720
+# disable_reshade = true  # renomeia as DLLs do ReShade em FiveM.app/plugins (*.fxpilot-off) enquanto o perfil leve estiver ativo
 
 [daemon]
 # API local do supervisor (status, start/stop, logs). Usada pelo MCP e pela interface.

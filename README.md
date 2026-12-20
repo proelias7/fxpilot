@@ -121,7 +121,7 @@ Keys:
 | `db.editor` | optional: full path to `heidisql.exe` for the **Banco de Dados** button |
 | `client.exe` | full path to `FiveM.exe` |
 | `client.devtools` | leave `127.0.0.1:13172` (FiveM NUI DevTools) |
-| `client.light` | optional `[client.light]` (`enabled`, `width`, `height`): FiveM opened by fxpilot runs with low graphics in a small window; your `gta5_settings.xml` is backed up and restored when it closes. `enabled = false` turns it off |
+| `client.light` | optional `[client.light]` (`enabled`, `width`, `height`, `disable_reshade`): FiveM opened by fxpilot runs with low graphics in a small window; your `gta5_settings.xml` is backed up and restored when it closes (if it doesn't exist, one is created from `Documents/Rockstar Games/GTA V/settings.xml` or a minimal file, and deleted afterwards). With `disable_reshade = true` (default) ReShade DLLs in `FiveM.app/plugins` are renamed to `*.fxpilot-off` meanwhile. `game_connect` and `env_control` report the result in `light_profile`. `enabled = false` turns it off |
 | `daemon.listen` | leave `127.0.0.1:30125`, or another free port |
 
 ### 3.1 Embedded database (optional)
