@@ -8,6 +8,7 @@ mod logbuf;
 mod mariadb;
 mod mcp;
 mod proc;
+mod profile;
 mod supervisor;
 
 use anyhow::{Result, bail};

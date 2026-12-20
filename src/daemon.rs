@@ -114,6 +114,8 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
 }
 
 pub async fn run(cfg: Arc<Config>) -> Result<()> {
+    // Sobra de uma queda: se o FiveM não está aberto, devolve as configurações gráficas do usuário.
+    crate::profile::restore_if_closed().await;
     let app = Arc::new(App { cfg: cfg.clone(), token: cfg.token()?, game: Game::new(cfg.clone())?, sup: Supervisor::new(cfg.clone()) });
     let router = Router::new()
         .route("/status", get(status))

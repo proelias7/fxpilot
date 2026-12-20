@@ -33,6 +33,12 @@ args = []
 exe = "<CAMINHO_DO_FIVEM_EXE>"       # ex.: C:/Users/<usuario>/AppData/Local/FiveM/FiveM.exe
 # DevTools da NUI do FiveM.
 devtools = "127.0.0.1:13172"
+# Perfil gráfico leve (qualidade mínima, janela pequena) só para o FiveM aberto pelo fxpilot.
+# Seu gta5_settings.xml é salvo antes e restaurado quando o FiveM fecha.
+# [client.light]
+# enabled = true    # false = o FiveM abre com as suas configurações
+# width = 1280
+# height = 720
 
 [daemon]
 # API local do supervisor (status, start/stop, logs). Usada pelo MCP e pela interface.

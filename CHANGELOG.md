@@ -4,6 +4,10 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ## [Não lançado]
 
+### Adicionado
+
+- Perfil gráfico leve para o FiveM aberto pelo fxpilot (qualidade mínima, janela 1280x720 por padrão). O `gta5_settings.xml` do usuário é salvo antes e restaurado quando o FiveM fecha, ou na próxima partida do daemon se houve queda. Configurável em `[client.light]` (`enabled`, `width`, `height`).
+
 ## [0.1.2] - 2026-12-15
 
 ### Adicionado

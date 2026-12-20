@@ -169,6 +169,7 @@ struct Marks {
 }
 
 pub struct Game {
+    cfg: Arc<Config>,
     pub bridge: Bridge,
     pub cdp: Cdp,
     /// Resource do último nui_click: é onde nui_type escreve quando não recebe resource.
@@ -205,7 +206,7 @@ fn client_log(since: Option<u64>) -> Result<(Vec<String>, u64)> {
 
 impl Game {
     pub fn new(cfg: Arc<Config>) -> Result<Self> {
-        Ok(Self { cdp: Cdp::new(&cfg.client.devtools), bridge: Bridge::new(cfg)?, last_nui: Default::default() })
+        Ok(Self { cdp: Cdp::new(&cfg.client.devtools), bridge: Bridge::new(cfg.clone())?, cfg, last_nui: Default::default() })
     }
 
     /// Executa uma ação da bridge no client, pelo NUI callback (não passa pelo servidor).
@@ -355,6 +356,11 @@ impl Game {
             Place::Closed => {
                 // O FiveM só aceita ser aberto pelo shell: iniciado como processo filho ele mostra
                 // "This application should be launched directly from the shell" e sai.
+                // Perfil leve só nesta execução: o arquivo do usuário volta quando o FiveM fechar.
+                if self.cfg.client.light.enabled {
+                    crate::profile::apply(&self.cfg);
+                    crate::profile::restore_when_closed();
+                }
                 tokio::process::Command::new("explorer.exe").arg(format!("fivem://connect/{endpoint}")).status().await?;
                 "abriu o FiveM"
             }
