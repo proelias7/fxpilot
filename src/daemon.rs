@@ -324,8 +324,8 @@ fn parse_netstat_pid(out: &str, port: u16) -> Option<u32> {
     out.lines().find_map(|l| {
         let cols: Vec<&str> = l.split_whitespace().collect();
         // TCP  127.0.0.1:30125  0.0.0.0:0  LISTENING  1234
-        if cols.len() >= 5 && cols[0].eq_ignore_ascii_case("tcp") && cols[1].ends_with(&suffix) && cols[3].eq_ignore_ascii_case("listening")
-        {
+        // O estado vem traduzido (LISTENING, ESCUTANDO...): a linha de escuta é a de endereço externo ":0".
+        if cols.len() >= 5 && cols[0].eq_ignore_ascii_case("tcp") && cols[1].ends_with(&suffix) && cols[2].ends_with(":0") {
             cols[4].parse().ok()
         } else {
             None
@@ -359,6 +359,8 @@ mod tests {
             TCP    127.0.0.1:130125       0.0.0.0:0              LISTENING       77\n";
         assert_eq!(parse_netstat_pid(out, 30125), Some(4321));
         assert_eq!(parse_netstat_pid(out, 135), Some(1000));
+        let pt = "  TCP    127.0.0.1:30125        0.0.0.0:0              ESCUTANDO       555\n";
+        assert_eq!(parse_netstat_pid(pt, 30125), Some(555));
         assert_eq!(parse_netstat_pid(out, 9999), None);
         assert_eq!(listen_port("127.0.0.1:30125"), Some(30125));
         assert_eq!(listen_port("abc"), None);
