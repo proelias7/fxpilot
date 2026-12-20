@@ -208,14 +208,15 @@ impl Supervisor {
         Ok("servidor parado")
     }
 
-    async fn start_client(&self) -> Result<&'static str> {
+    /// Devolve a mensagem e o status do perfil leve (None se o FiveM já estava aberto).
+    async fn start_client(&self) -> Result<(&'static str, Option<String>)> {
         if port_open(&self.cfg.client.devtools).await {
-            return Ok("o FiveM já estava aberto (use game_connect para entrar no servidor)");
+            return Ok(("o FiveM já estava aberto (use game_connect para entrar no servidor)", None));
         }
         // Perfil leve só nesta execução: o arquivo do usuário volta quando o FiveM fechar.
+        let light = crate::profile::apply(&self.cfg);
         if self.cfg.client.light.enabled {
-            crate::profile::apply(&self.cfg);
-            crate::profile::restore_when_closed();
+            crate::profile::restore_when_closed(&self.cfg);
         }
         // Pelo Explorer: o FiveM se recusa a abrir como processo filho de outro programa.
         Command::new("explorer.exe")
@@ -226,7 +227,7 @@ impl Supervisor {
         if !wait_port(&self.cfg.client.devtools, true, 120).await {
             bail!("o FiveM não abriu em 120 s");
         }
-        Ok("FiveM aberto (use game_connect para entrar no servidor)")
+        Ok(("FiveM aberto (use game_connect para entrar no servidor)", Some(light)))
     }
 
     async fn stop_client(&self) -> Result<&'static str> {
@@ -241,6 +242,7 @@ impl Supervisor {
     /// target: db | server | client | all.  action: start | stop | restart.
     pub async fn control(&self, target: &str, action: &str) -> Result<Value> {
         let mut done: Vec<String> = Vec::new();
+        let mut light_profile: Option<String> = None;
         let stop = matches!(action, "stop" | "restart");
         let start = matches!(action, "start" | "restart");
         if !stop && !start {
@@ -270,10 +272,16 @@ impl Supervisor {
                 done.push(self.start_server().await?.into());
             }
             if has("client") {
-                done.push(self.start_client().await?.into());
+                let (msg, light) = self.start_client().await?;
+                done.push(msg.into());
+                light_profile = light;
             }
         }
-        Ok(json!({ "done": done, "status": self.status().await? }))
+        let mut result = json!({ "done": done, "status": self.status().await? });
+        if let Some(l) = light_profile {
+            result["light_profile"] = l.into();
+        }
+        Ok(result)
     }
 }
 

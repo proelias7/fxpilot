@@ -4,6 +4,22 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ## [Não lançado]
 
+## [0.1.4] - 2026-12-20
+
+### Adicionado
+
+- `client.light.disable_reshade` (padrão `true`): enquanto o perfil leve está ativo, as DLLs do ReShade em `FiveM.app/plugins` (nome com "reshade", ou `dxgi.dll`/`d3d11.dll` junto de `ReShade.ini`/`reshade-shaders`) são renomeadas para `*.fxpilot-off` e devolvidas quando o FiveM fecha ou na partida do daemon.
+- `game_connect` e `env_control` (client/all) devolvem `light_profile` (`applied`, `created`, `disabled` ou `failed: motivo`), para o agente ver se o perfil leve funcionou.
+- Interface: botão para recolher o painel de logs; recolhido, o palco do game ocupa a altura toda.
+- Daemon expõe `/version` e `/shutdown`; `version` também aparece em `/status`.
+
+### Corrigido
+
+- Interface: o game encaixado volta para o palco quando o FiveM troca o modo de vídeo (antes ele saía com borda e não voltava).
+- Daemon residente de versão antiga continuava atendendo o MCP novo, sem o perfil leve: o MCP agora compara a versão e reinicia o daemon (via `/shutdown` ou matando quem escuta na porta). Filhos do daemon antigo (servidor, banco) podem continuar de pé sem dono.
+- Sem `gta5_settings.xml` o perfil leve não fazia nada: agora o arquivo é criado (a partir do `settings.xml` da Rockstar em Documentos ou de um mínimo) e apagado ao restaurar.
+- O perfil leve só trocava tags existentes: agora insere `ScreenWidth`, `ScreenHeight`, `Windowed` e as tags gráficas que faltam em `<video>`/`<graphics>`.
+
 ## [0.1.3] - 2026-12-20
 
 ### Adicionado
@@ -58,6 +74,7 @@ Primeira versão pública.
 - Interface Tauri + React com estado dos processos, logs e o game encaixado.
 - Licença MIT.
 
+[0.1.4]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.4
 [0.1.3]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.3
 [0.1.2]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.2
 [0.1.1]: https://github.com/proelias7/fxpilot/releases/tag/v0.1.1

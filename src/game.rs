@@ -350,6 +350,7 @@ impl Game {
         let endpoint = self.bridge.endpoint();
         // Garante a bridge rodando no servidor antes de o client carregar as resources.
         self.bridge.server("eval", &json!({ "code": "true" })).await?;
+        let mut light_profile: Option<String> = None;
         let how = match self.cdp.place().await {
             Place::InServer => "já estava no servidor",
             Place::Menu(_) => "conectou pelo menu do FiveM",
@@ -357,9 +358,9 @@ impl Game {
                 // O FiveM só aceita ser aberto pelo shell: iniciado como processo filho ele mostra
                 // "This application should be launched directly from the shell" e sai.
                 // Perfil leve só nesta execução: o arquivo do usuário volta quando o FiveM fechar.
+                light_profile = Some(crate::profile::apply(&self.cfg));
                 if self.cfg.client.light.enabled {
-                    crate::profile::apply(&self.cfg);
-                    crate::profile::restore_when_closed();
+                    crate::profile::restore_when_closed(&self.cfg);
                 }
                 tokio::process::Command::new("explorer.exe").arg(format!("fivem://connect/{endpoint}")).status().await?;
                 "abriu o FiveM"
@@ -376,7 +377,11 @@ impl Game {
                 }
                 Place::InServer if self.cdp.has_context("agent_bridge").await.unwrap_or(false) => {
                     if let Ok(state) = self.client("state", Value::Null).await {
-                        return Ok(json!({ "ok": true, "how": how, "state": state }));
+                        let mut result = json!({ "ok": true, "how": how, "state": state });
+                        if let Some(l) = light_profile {
+                            result["light_profile"] = l.into();
+                        }
+                        return Ok(result);
                     }
                 }
                 _ => {}

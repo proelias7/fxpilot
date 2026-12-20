@@ -157,7 +157,17 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
             let _ = std::fs::write(state_file(), toml::to_string(&original).unwrap_or_default());
             *saved = Some(original);
         }
-        if fresh {
+        // O FiveM recria o modo de vídeo (ao aplicar settings, trocar resolução ou sair da tela de
+        // carregamento) e devolve borda e dono à janela dele: o game escapava do palco e não voltava.
+        // Detecta e reaplica sem borda + dono, trazendo o game de volta para cima do fxpilot.
+        let frame = (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU).0 as isize;
+        let style = GetWindowLongPtrW(game, GWL_STYLE);
+        let escaped = !fresh && (style & frame != 0 || GetWindowLongPtrW(game, GWLP_HWNDPARENT) != app_hwnd);
+        if escaped {
+            SetWindowLongPtrW(game, GWL_STYLE, (style & !frame) | WS_POPUP.0 as isize);
+            SetWindowLongPtrW(game, GWLP_HWNDPARENT, app_hwnd);
+        }
+        if fresh || escaped {
             // Encaixe novo: aplica o estilo sem borda e traz o game para a frente. Trocar o dono não
             // muda a ordem das janelas; sem HWND_TOP, ao encaixar de novo o game ficava atrás do
             // fxpilot e o preview aparecia preto.
