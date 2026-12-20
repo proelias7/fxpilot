@@ -62,6 +62,23 @@ pub struct MysqlConn {
 pub struct Client {
     pub exe: PathBuf,
     pub devtools: String,
+    /// Perfil gráfico leve, só para o FiveM aberto pelo fxpilot.
+    #[serde(default)]
+    pub light: Light,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+pub struct Light {
+    pub enabled: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self { enabled: true, width: 1280, height: 720 }
+    }
 }
 
 #[derive(Deserialize)]

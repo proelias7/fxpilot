@@ -212,6 +212,11 @@ impl Supervisor {
         if port_open(&self.cfg.client.devtools).await {
             return Ok("o FiveM já estava aberto (use game_connect para entrar no servidor)");
         }
+        // Perfil leve só nesta execução: o arquivo do usuário volta quando o FiveM fechar.
+        if self.cfg.client.light.enabled {
+            crate::profile::apply(&self.cfg);
+            crate::profile::restore_when_closed();
+        }
         // Pelo Explorer: o FiveM se recusa a abrir como processo filho de outro programa.
         Command::new("explorer.exe")
             .arg(format!("fivem://connect/{}", self.cfg.server.endpoint))
