@@ -6,6 +6,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Tool MCP `ui_open` e comando `ui`: abrem a interface do fxpilot (`fxpilot-ui.exe`) e só respondem ok depois de ver o processo de pé, em vez de o agente iniciar só banco, servidor e jogo com `env_control` e dar a interface como aberta sem conferir. Se a interface já está aberta, devolve `already_running`.
 - Perfil gráfico leve para o FiveM aberto pelo fxpilot (qualidade mínima, janela 1280x720 por padrão). O `gta5_settings.xml` do usuário é salvo antes e restaurado quando o FiveM fecha, ou na próxima partida do daemon se houve queda. Configurável em `[client.light]` (`enabled`, `width`, `height`).
 
 ## [0.1.2] - 2026-12-15

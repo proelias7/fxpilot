@@ -10,12 +10,13 @@ mod mcp;
 mod proc;
 mod profile;
 mod supervisor;
+mod ui;
 
 use anyhow::{Result, bail};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// fxpilot [--config <fxpilot.toml>] [mcp | daemon | install | db-editor]
+/// fxpilot [--config <fxpilot.toml>] [mcp | daemon | install | db-editor | ui]
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut config = PathBuf::from("fxpilot.toml");
@@ -41,6 +42,10 @@ async fn main() -> Result<()> {
             eprintln!("{}", mariadb::open_editor(&cfg).await?);
             Ok(())
         }
-        other => bail!("comando desconhecido: {other} (use mcp, daemon, install ou db-editor)"),
+        "ui" => {
+            eprintln!("{}", ui::open(&cfg).await?);
+            Ok(())
+        }
+        other => bail!("comando desconhecido: {other} (use mcp, daemon, install, db-editor ou ui)"),
     }
 }

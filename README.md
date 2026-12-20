@@ -258,7 +258,10 @@ If the server is already running on its own, `fxpilot.exe --config fxpilot.toml 
 | Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect` |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
+| Interface | `ui_open` |
 | Database | `db_query`, `db_snapshot`, `db_restore`, `db_snapshots` |
+
+`ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `env_control` only starts the database, server and client, so agents asked to "open fxpilot" should call `ui_open`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
 
 `game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs.
 

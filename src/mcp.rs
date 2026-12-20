@@ -111,6 +111,7 @@ struct SnapshotArgs {
 
 #[derive(Clone)]
 struct Fxdev {
+    cfg: Arc<Config>,
     daemon: Arc<DaemonClient>,
     db: Arc<Db>,
     game: Arc<Game>,
@@ -241,6 +242,13 @@ impl Fxdev {
     }
 
     #[tool(
+        description = "Abre a interface do fxpilot (janela com estado, logs e o jogo acoplado) e confirma que o processo da janela está rodando. Use quando o usuário pedir para abrir ou rodar o fxpilot: env_control só inicia banco, servidor e client, não abre a interface. Falha se a janela não abrir."
+    )]
+    async fn ui_open(&self) -> Result<CallToolResult, String> {
+        reply(crate::ui::open(&self.cfg).await)
+    }
+
+    #[tool(
         description = "Executa SQL no banco do servidor local e devolve as linhas (até 500) ou as linhas afetadas. Aceita escrita: use db_snapshot antes de mudanças que queira desfazer."
     )]
     async fn db_query(&self, Parameters(a): Parameters<SqlArgs>) -> Result<CallToolResult, String> {
@@ -268,12 +276,13 @@ impl Fxdev {
 #[tool_handler(
     router = self.tool_router,
     name = "fxpilot",
-    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client; db_query e db_snapshot/db_restore, do banco."
+    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client (só iniciam processos, não abrem a interface). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco."
 )]
 impl ServerHandler for Fxdev {}
 
 pub async fn serve(cfg: Arc<Config>) -> Result<()> {
     let server = Fxdev {
+        cfg: cfg.clone(),
         daemon: Arc::new(DaemonClient::new(cfg.clone())?),
         db: Arc::new(Db::new(cfg.clone())),
         game: Arc::new(Game::new(cfg)?),

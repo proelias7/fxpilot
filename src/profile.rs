@@ -2,11 +2,9 @@
 //! usuário é copiado para um backup antes de ser reescrito e devolvido quando o FiveM fecha.
 
 use crate::config::Config;
-use crate::proc::NoWindow;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::process::Command;
 use tokio::time::sleep;
 
 const BACKUP_NAME: &str = "gta5_settings.fxpilot-backup.xml";
@@ -135,11 +133,7 @@ pub fn restore() {
 
 /// Algum processo do FiveM (FiveM.exe, FiveM_bXXXX_GTAProcess.exe...) está de pé? None se não deu para saber.
 pub async fn fivem_running() -> Option<bool> {
-    let out = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).no_window().output().await.ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).to_lowercase().lines().any(|l| l.trim_start_matches('"').starts_with("fivem")))
+    crate::proc::process_running("fivem").await
 }
 
 /// Restaura na partida do daemon, caso uma queda tenha deixado o backup para trás.
