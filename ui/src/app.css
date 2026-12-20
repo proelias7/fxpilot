@@ -74,6 +74,11 @@ input {
   padding: 8px;
 }
 
+/* Logs recolhidos: o palco ganha a altura toda e o game encaixado cresce junto. */
+.workspace[data-full] {
+  flex: 1 1 auto;
+}
+
 .side {
   display: flex;
   flex-direction: column;
@@ -348,6 +353,58 @@ html[data-view="control"] #root {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   overflow: hidden;
+}
+
+.logs[data-collapsed] {
+  flex: 0 0 auto;
+}
+
+.logs[data-collapsed] .logs-bar {
+  border-bottom: 0;
+}
+
+.logs[data-collapsed] .log {
+  display: none;
+}
+
+/* Botão de recolher: seta que gira quando os logs estão fechados. */
+.collapse {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 150ms, background-color 150ms;
+}
+
+.collapse:hover {
+  color: var(--text);
+  background: var(--raised);
+}
+
+.collapse svg {
+  width: 14px;
+  height: 14px;
+  transition: transform 150ms;
+}
+
+.logs[data-collapsed] .collapse svg {
+  transform: rotate(-90deg);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .logs-bar {

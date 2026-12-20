@@ -68,6 +68,12 @@ export default function App() {
   const [onlyErrors, setOnlyErrors] = useState(false);
   const [follow, setFollow] = useState(true);
   const [command, setCommand] = useState("");
+  // Logs recolhidos: o palco do game ocupa a altura toda.
+  const [logsOpen, setLogsOpen] = useState(() => localStorage.getItem("logsOpen") !== "0");
+  const toggleLogs = () => {
+    localStorage.setItem("logsOpen", logsOpen ? "0" : "1");
+    setLogsOpen(!logsOpen);
+  };
 
   const [docked, setDocked] = useState(false);
   // O game fica encaixado por padrão; "Soltar game" desliga até o usuário encaixar de novo.
@@ -177,7 +183,11 @@ export default function App() {
     observer.observe(stageRef.current!);
     const win = getCurrentWindow();
     const off = [win.onMoved(schedule), win.onResized(schedule)];
+    // O FiveM mexe na própria janela ao trocar o modo de vídeo; conferir a cada segundo traz o game de volta ao palco.
+    // Quando nada mudou, o encaixe só compara a posição e não toca na janela.
+    const watch = setInterval(schedule, 1000);
     return () => {
+      clearInterval(watch);
       cancelAnimationFrame(frame);
       observer.disconnect();
       off.forEach((p) => p.then((f) => f()));
@@ -235,7 +245,7 @@ export default function App() {
       )}
 
       {/* Parte de cima: estados na lateral esquerda, preview do game à direita; logs embaixo, na largura toda. */}
-      <div className="workspace">
+      <div className="workspace" data-full={logsOpen ? undefined : ""}>
         <aside className="side" aria-label="Processes">
           <ul className="procs">
             {PROCS.map(({ id, label }) => {
@@ -302,8 +312,14 @@ export default function App() {
         </main>
       </div>
 
-      <section className="logs" aria-label="Logs">
+      <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""}>
         <div className="logs-bar">
+          <button className="collapse" onClick={toggleLogs} aria-expanded={logsOpen} aria-controls="log-body" title={logsOpen ? "Collapse logs" : "Expand logs"}>
+            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <path d="M4 6l4 4 4-4" />
+            </svg>
+            <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
+          </button>
           <div className="tabs" role="tablist">
             {SOURCES.map((s) => (
               <button key={s.id} role="tab" aria-selected={source === s.id} className="tab" onClick={() => setSource(s.id)}>
@@ -325,6 +341,8 @@ export default function App() {
           </button>
         </div>
         <div
+          id="log-body"
+          hidden={!logsOpen}
           className="log"
           ref={logRef}
           role="log"
@@ -342,7 +360,7 @@ export default function App() {
             shown.map((line, i) => <Line key={i} raw={line} />)
           )}
         </div>
-        {source !== "nui" && (
+        {logsOpen && source !== "nui" && (
           <form className="command" onSubmit={submitCommand}>
             <span aria-hidden="true">&gt;</span>
             <input
