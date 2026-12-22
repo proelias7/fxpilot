@@ -50,3 +50,15 @@ export type Rect = { x: number; y: number; width: number; height: number };
 export const dockGame = (rect: Rect) => invoke<void>("dock_game", { rect });
 export const undockGame = () => invoke<void>("undock_game");
 export const controlGame = () => invoke<void>("control_game");
+
+export type UpdateState = "disabled" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "error";
+export type UpdateInfo = { current: string; latest: string | null; state: UpdateState; error: string | null; reason: string | null };
+
+export const getUpdate = () => call<UpdateInfo>("/update");
+export const checkUpdate = () => call<UpdateInfo>("/update/check", "POST");
+export const downloadUpdate = () => call<UpdateInfo>("/update/download", "POST");
+// Fecha o daemon atual e abre a janela de novo: os dois sobem com os executáveis novos.
+export const restartApp = async () => {
+  await call("/shutdown", "POST").catch(() => {});
+  await invoke<void>("restart_app");
+};

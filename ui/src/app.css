@@ -534,3 +534,71 @@ html[data-view="control"] #root {
   color: var(--muted);
   font-family: var(--ui);
 }
+
+/* Aviso de atualização: faixa no topo, com o acento laranja só na borda e no botão. */
+.update {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 6px 10px 6px 12px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.update > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+
+.update[data-error] {
+  background: var(--error-ground);
+  color: var(--error);
+  box-shadow: inset 3px 0 0 var(--error);
+}
+
+.update[data-error] > svg {
+  color: var(--error);
+}
+
+.update-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.btn.small {
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line-2);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2400ms;
+  }
+}

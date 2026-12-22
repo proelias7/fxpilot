@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Action, Source, Status, Target, control, dockGame, getLogs, getStatus, inTauri, openDbEditor, sendCommand, undockGame } from "./api";
 import { parseAnsi, stripAnsi } from "./ansi";
+import UpdateBar from "./Update";
 
 const PROCS: { id: keyof Status; label: string }[] = [
   { id: "db", label: "Database" },
@@ -233,6 +234,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <UpdateBar status={status} />
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
           {offline ? `No response from the fxpilot daemon: ${offline}` : notice!.text}
