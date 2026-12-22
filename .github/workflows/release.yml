@@ -3,6 +3,14 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: [master]
+    paths:
+      - "src/**"
+      - "ui/**"
+      - "bridge/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/release.yml"
   pull_request:
     paths:
       - ".github/workflows/release.yml"
@@ -19,11 +27,77 @@ env:
 permissions:
   contents: write
 
+# Um release por vez: dois merges seguidos não disputam a mesma versão.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+
+      # Em push na master a versão sai do Cargo.toml (ou patch+1 da última tag, se já existir).
+      # Em tag/dispatch o TAG já vem do evento. Se a versão difere do Cargo.toml, ela é
+      # ajustada só no CI (sem commit), mantendo os lockfiles coerentes para o --locked.
+      - name: Resolver versão
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          $rx = [regex]'(?m)^version\s*=\s*"[^"]*"'
+          function Get-PkgVersion($path) {
+            $m = $rx.Match([IO.File]::ReadAllText((Resolve-Path $path)))
+            if (-not $m.Success) { throw "sem version em $path" }
+            [regex]::Match($m.Value, '"([^"]*)"').Groups[1].Value
+          }
+
+          $tag = $env:TAG
+          $cargoVer = Get-PkgVersion Cargo.toml
+          if (-not $tag -and $env:GITHUB_EVENT_NAME -eq "push" -and $env:GITHUB_REF -eq "refs/heads/master") {
+            $remote = git ls-remote --tags origin "refs/tags/v*"
+            if ($LASTEXITCODE -ne 0) { throw "git ls-remote falhou" }
+            $existing = @()
+            foreach ($line in $remote) {
+              $m = [regex]::Match($line, 'refs/tags/v(\d+\.\d+\.\d+)$')
+              if ($m.Success) { $existing += [version]$m.Groups[1].Value }
+            }
+            if ($existing -notcontains [version]$cargoVer) {
+              $tag = "v$cargoVer"
+            } else {
+              $latest = $existing | Sort-Object | Select-Object -Last 1
+              $tag = "v$($latest.Major).$($latest.Minor).$($latest.Build + 1)"
+            }
+          }
+
+          if ($tag) {
+            "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            $ver = $tag.TrimStart("v")
+            Write-Host "Versão do release: $ver (Cargo.toml: $cargoVer)"
+            if ($ver -ne $cargoVer) {
+              foreach ($f in "Cargo.toml", "ui/src-tauri/Cargo.toml") {
+                $path = (Resolve-Path $f).Path
+                [IO.File]::WriteAllText($path, $rx.Replace([IO.File]::ReadAllText($path), "version = `"$ver`"", 1), $utf8)
+              }
+              $conf = (Resolve-Path ui/src-tauri/tauri.conf.json).Path
+              $rxJson = [regex]'"version"\s*:\s*"[^"]*"'
+              [IO.File]::WriteAllText($conf, $rxJson.Replace([IO.File]::ReadAllText($conf), "`"version`": `"$ver`"", 1), $utf8)
+
+              cargo update -w
+              if ($LASTEXITCODE -ne 0) { throw "cargo update -w (raiz) falhou" }
+              Push-Location ui/src-tauri
+              cargo update -w
+              $rc = $LASTEXITCODE
+              Pop-Location
+              if ($rc -ne 0) { throw "cargo update -w (ui/src-tauri) falhou" }
+              Push-Location ui
+              npm version $ver --no-git-tag-version --allow-same-version
+              $rc = $LASTEXITCODE
+              Pop-Location
+              if ($rc -ne 0) { throw "npm version falhou" }
+            }
+          }
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -63,10 +137,67 @@ jobs:
           Compress-Archive -Path $out -DestinationPath "$out.zip"
           "ZIP=$out.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      # Schemas das tools MCP do fxpilot.exe recém-compilado. O `mcp` só precisa de um toml válido
+      # e de um server.cfg com rcon_password, então o ambiente é mínimo (o exemplo tem <...>).
+      - name: Extrair tools MCP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP "fxpilot-dump"
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          Set-Content -Path "$tmp/server.cfg" -Value "set rcon_password x"
+          $d = $tmp -replace '\\', '/'
+          @"
+          [server]
+          dir = '$d'
+          exe = 'FXServer.exe'
+          args = []
+          cfg = 'server.cfg'
+          endpoint = '127.0.0.1:30120'
+          bridge_dir = 'resources'
+          [db]
+          bin_dir = '$d'
+          args = []
+          [client]
+          exe = '$d/FiveM.exe'
+          devtools = '127.0.0.1:13172'
+          [daemon]
+          listen = '127.0.0.1:30125'
+          "@ | Set-Content -Path "$tmp/fxpilot.toml"
+          node scripts/dump-tools.mjs target/release/fxpilot.exe "$tmp/fxpilot.toml" fxpilot-tools.json
+          if ($LASTEXITCODE -ne 0) { throw "dump-tools falhou" }
+          $tools = Get-Content fxpilot-tools.json -Raw | ConvertFrom-Json
+          if ($tools -isnot [array] -or $tools.Count -eq 0) { throw "fxpilot-tools.json vazio" }
+          Write-Host "$($tools.Count) tools"
+
+      - name: Gerar manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sha = { param($f) (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() }
+          $tag = if ($env:TAG) { $env:TAG } else { "dev" }
+          $ver = if ($env:TAG) { $env:TAG.TrimStart("v") } else { "dev" }
+          $manifest = [ordered]@{
+            version    = $ver
+            tag        = $tag
+            archive    = $env:ZIP
+            archiveSHA = & $sha $env:ZIP
+            files      = [ordered]@{
+              "fxpilot.exe"    = & $sha target/release/fxpilot.exe
+              "fxpilot-ui.exe" = & $sha ui/src-tauri/target/release/fxpilot-ui.exe
+            }
+            tools      = "fxpilot-tools.json"
+            toolsSHA   = & $sha fxpilot-tools.json
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content fxpilot-manifest.json
+
       - uses: actions/upload-artifact@v7
         with:
           name: fxpilot-windows-x64
-          path: ${{ env.ZIP }}
+          path: |
+            ${{ env.ZIP }}
+            fxpilot-manifest.json
+            fxpilot-tools.json
 
       - name: Publicar release
         if: startsWith(env.TAG, 'v')
@@ -74,5 +205,9 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
-          files: ${{ env.ZIP }}
+          files: |
+            ${{ env.ZIP }}
+            fxpilot-manifest.json
+            fxpilot-tools.json
           generate_release_notes: true
+          make_latest: true
