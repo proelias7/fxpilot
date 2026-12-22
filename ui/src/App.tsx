@@ -16,6 +16,11 @@ const SOURCES: { id: Source; label: string; empty: string }[] = [
 ];
 
 const MAX_LINES = 3000;
+
+// Divisória entre o preview e o console: altura da parte de cima em % da janela e mínimo, em px, de cada lado.
+const SPLIT_DEFAULT = 58;
+const SPLIT_MIN_PX = 150;
+
 const isError = (line: string) => /error|exception|traceback|failed/i.test(line);
 
 // "14:12:52 resto": o horário vem do daemon, só no log do servidor iniciado pelo fxpilot.
@@ -73,6 +78,24 @@ export default function App() {
   const toggleLogs = () => {
     localStorage.setItem("logsOpen", logsOpen ? "0" : "1");
     setLogsOpen(!logsOpen);
+  };
+
+  const appRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  // Distância entre o ponteiro e a borda da área de cima no início do arraste; null = parado.
+  const grab = useRef<number | null>(null);
+  const [split, setSplit] = useState(() => Number(localStorage.getItem("split")) || SPLIT_DEFAULT);
+  useEffect(() => localStorage.setItem("split", String(split)), [split]);
+  const resizeTo = (px: number) => {
+    const total = appRef.current!.clientHeight;
+    const max = Math.max(SPLIT_MIN_PX, total - SPLIT_MIN_PX);
+    setSplit((Math.min(max, Math.max(SPLIT_MIN_PX, px)) / total) * 100);
+  };
+  const onSplitKey = (e: React.KeyboardEvent) => {
+    const step = { ArrowUp: -24, ArrowDown: 24 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    resizeTo(workspaceRef.current!.offsetHeight + step);
   };
 
   const [docked, setDocked] = useState(false);
@@ -133,7 +156,7 @@ export default function App() {
       autoScroll.current = true;
       logRef.current.scrollTop = logRef.current.scrollHeight;
     }
-  }, [shown.length, follow, source]);
+  }, [shown.length, follow, source, split]);
 
   const run = async (target: Target, action: Action) => {
     setBusy(target);
@@ -232,7 +255,7 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div className="app" ref={appRef}>
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
           {offline ? `No response from the fxpilot daemon: ${offline}` : notice!.text}
@@ -245,7 +268,12 @@ export default function App() {
       )}
 
       {/* Parte de cima: estados na lateral esquerda, preview do game à direita; logs embaixo, na largura toda. */}
-      <div className="workspace" data-full={logsOpen ? undefined : ""}>
+      <div
+        className="workspace"
+        ref={workspaceRef}
+        data-full={logsOpen ? undefined : ""}
+        style={logsOpen ? { flexBasis: `clamp(${SPLIT_MIN_PX}px, ${split}%, calc(100% - ${SPLIT_MIN_PX}px))` } : undefined}
+      >
         <aside className="side" aria-label="Processes">
           <ul className="procs">
             {PROCS.map(({ id, label }) => {
@@ -311,6 +339,27 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {logsOpen && (
+        <div
+          className="splitter"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize preview and console"
+          aria-valuenow={Math.round(split)}
+          tabIndex={0}
+          title="Drag to resize, double-click to reset"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            grab.current = e.clientY - workspaceRef.current!.offsetHeight;
+          }}
+          onPointerMove={(e) => grab.current !== null && resizeTo(e.clientY - grab.current)}
+          onLostPointerCapture={() => (grab.current = null)}
+          onDoubleClick={() => setSplit(SPLIT_DEFAULT)}
+          onKeyDown={onSplitKey}
+        />
+      )}
 
       <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""}>
         <div className="logs-bar">

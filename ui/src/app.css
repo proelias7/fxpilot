@@ -68,15 +68,47 @@ input {
 /* Área de cima: estados na lateral esquerda, preview do game à direita. Os logs ficam embaixo. */
 .workspace {
   display: flex;
-  flex: 0 0 58%;
+  flex: 0 0 auto; /* a altura vem da divisória (App.tsx) */
   min-height: 0;
   gap: 8px;
-  padding: 8px;
+  padding: 8px 8px 0;
 }
 
 /* Logs recolhidos: o palco ganha a altura toda e o game encaixado cresce junto. */
 .workspace[data-full] {
   flex: 1 1 auto;
+  padding-bottom: 8px;
+}
+
+/* Divisória arrastável entre o preview e o console; ocupa o vão entre os dois. */
+.splitter {
+  display: grid;
+  place-items: center;
+  flex: 0 0 10px;
+  margin: 0 8px;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.splitter::before {
+  content: "";
+  width: 44px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--line-2);
+  transition: width 150ms, background-color 150ms;
+}
+
+.splitter:hover::before,
+.splitter:active::before,
+.splitter:focus-visible::before {
+  width: 88px;
+  background: var(--accent);
+}
+
+.splitter:focus-visible {
+  outline: none;
 }
 
 .side {
