@@ -9,6 +9,9 @@ pub struct Config {
     pub db: Db,
     pub client: Client,
     pub daemon: Daemon,
+    /// Atualização automática pelo release do GitHub.
+    #[serde(default)]
+    pub update: Update,
     /// Caminho do fxpilot.toml; a pasta dele guarda token, logs e snapshots.
     #[serde(skip)]
     pub path: PathBuf,
@@ -86,6 +89,18 @@ impl Default for Light {
 #[derive(Deserialize)]
 pub struct Daemon {
     pub listen: String,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+pub struct Update {
+    pub auto: bool,
+}
+
+impl Default for Update {
+    fn default() -> Self {
+        Self { auto: true }
+    }
 }
 
 impl Config {
@@ -258,6 +273,15 @@ mod tests {
         cfg.db.embedded = true;
         assert_eq!(cfg.mysql_admin().unwrap(), ("root".into(), String::new()));
         assert!(cfg.db_bin().unwrap().starts_with(cfg.dir.join("mariadb")));
+    }
+
+    #[test]
+    fn atualizacao_automatica_ligada_por_padrao() {
+        let cfg = config_com_cfg("set rcon_password atualiza\n");
+        assert!(cfg.update.auto);
+        let text = std::fs::read_to_string(&cfg.path).unwrap() + "[update]\nauto = false\n";
+        std::fs::write(&cfg.path, text).unwrap();
+        assert!(!Config::load(&cfg.path).unwrap().update.auto);
     }
 
     #[test]
