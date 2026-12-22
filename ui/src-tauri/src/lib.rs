@@ -6,9 +6,9 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
-use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmRegisterThumbnail,
     DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
@@ -23,9 +23,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ClipCursor, FindWindowExW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetClipCursor, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP, LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED,
-    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP, LWA_ALPHA, SMTO_ABORTIFHUNG, SMTO_BLOCK, SWP_ASYNCWINDOWPOS,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, WM_NULL, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{PWSTR, w};
 
@@ -136,8 +137,19 @@ type Preview = PerPlayer<Live>;
 struct Live {
     hwnd: isize,
     thumb: isize,
-    /// Posição da janela do game antes de ir para trás do fxpilot.
-    rect: [i32; 4],
+    /// Quando este hwnd apareceu pela primeira vez.
+    since: Instant,
+    /// Posição da janela do game antes de ir para trás do fxpilot; `None` enquanto não foi movida.
+    rect: Option<[i32; 4]>,
+}
+
+/// Quanto a janela recém-criada fica sem ser tocada: movê-la logo após a criação travava o game.
+const SETTLE: Duration = Duration::from_secs(10);
+
+/// A thread da janela está processando mensagens?
+unsafe fn responds(window: HWND) -> bool {
+    let flags = SMTO_ABORTIFHUNG | SMTO_BLOCK;
+    unsafe { SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), flags, 50, None) }.0 != 0
 }
 
 /// `game` está acima de `app` na ordem das janelas?
@@ -156,7 +168,8 @@ unsafe fn is_above(game: HWND, app: HWND) -> bool {
 
 /// Mostra o game no palco antes de ele entrar no servidor. Trocar estilo, dono ou tamanho da janela dele
 /// durante o carregamento o trava; aqui ela só é movida, sem esperar resposta, para trás do fxpilot, e a
-/// imagem vem de uma miniatura do DWM. `rect` é relativo à área interna do fxpilot, em pixels físicos.
+/// imagem vem de uma miniatura do DWM. Nos primeiros segundos da janela, ou enquanto ela não responde,
+/// nem isso: só a miniatura. `rect` é relativo à área interna do fxpilot, em pixels físicos.
 /// Devolve false enquanto a janela do game não existe.
 #[tauri::command]
 fn preview_game(window: WebviewWindow, preview: State<Preview>, player: Player, rect: Rect) -> Result<bool, String> {
@@ -172,10 +185,9 @@ fn preview_game(window: WebviewWindow, preview: State<Preview>, player: Player, 
         let mut r = RECT::default();
         GetWindowRect(game, &mut r).map_err(|e| e.to_string())?;
         let (width, height) = (r.right - r.left, r.bottom - r.top);
-        let fresh = live.is_none();
-        if fresh {
+        if live.is_none() {
             let thumb = DwmRegisterThumbnail(app, game).map_err(|e| e.to_string())?;
-            *live = Some(Live { hwnd: game.0 as isize, thumb, rect: [r.left, r.top, r.right, r.bottom] });
+            *live = Some(Live { hwnd: game.0 as isize, thumb, since: Instant::now(), rect: None });
             grow_to_cover(&window, width, height);
         }
         let props = DWM_THUMBNAIL_PROPERTIES {
@@ -194,7 +206,9 @@ fn preview_game(window: WebviewWindow, preview: State<Preview>, player: Player, 
         GetWindowRect(app, &mut a).map_err(|e| e.to_string())?;
         let x = a.left + (a.right - a.left - width) / 2;
         let y = a.top + (a.bottom - a.top - height) / 2;
-        if (r.left, r.top) != (x, y) || is_above(game, app) {
+        let l = live.as_mut().unwrap();
+        if ((r.left, r.top) != (x, y) || is_above(game, app)) && l.since.elapsed() >= SETTLE && responds(game) {
+            l.rect.get_or_insert([r.left, r.top, r.right, r.bottom]);
             let had_focus = GetForegroundWindow() == game;
             let _ = SetWindowPos(game, Some(app), x, y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
             if had_focus {
@@ -293,9 +307,10 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rec
             let mut r = RECT::default();
             GetWindowRect(game, &mut r).map_err(|e| e.to_string())?;
             // O carregamento deixou a janela atrás do fxpilot: a posição original é a de antes disso.
-            let before = preview.filter(|l| l.hwnd == game.0 as isize).map_or([r.left, r.top, r.right, r.bottom], |l| {
-                [l.rect[0], l.rect[1], l.rect[0] + r.right - r.left, l.rect[1] + r.bottom - r.top]
-            });
+            let before = preview
+                .filter(|l| l.hwnd == game.0 as isize)
+                .and_then(|l| l.rect)
+                .map_or([r.left, r.top, r.right, r.bottom], |p| [p[0], p[1], p[0] + r.right - r.left, p[1] + r.bottom - r.top]);
             let style = left_over.map_or_else(|| GetWindowLongPtrW(game, GWL_STYLE), |o| o.style);
             let rect = left_over.map_or(before, |o| o.rect);
             let ex_style = left_over.map_or_else(|| GetWindowLongPtrW(game, GWL_EXSTYLE), |o| o.ex_style);
@@ -349,10 +364,12 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rec
 }
 
 fn restore(app: &AppHandle, player: Player) {
-    if let Some(l) = stop_preview(app, player) {
+    if let Some(l) = stop_preview(app, player)
+        && let Some(rect) = l.rect
+    {
         let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
         unsafe {
-            let _ = SetWindowPos(HWND(l.hwnd as *mut _), Some(HWND_TOP), l.rect[0], l.rect[1], 0, 0, flags);
+            let _ = SetWindowPos(HWND(l.hwnd as *mut _), Some(HWND_TOP), rect[0], rect[1], 0, 0, flags);
         }
     }
     // O game vai sair do palco: um desenho em andamento perde o lugar.

@@ -32,6 +32,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 - A interface não abria quando a pasta tinha `[` ou `]` no nome (o PowerShell os tratava como curinga), e a falha agora traz o erro do PowerShell na hora em vez de esperar 15 s.
 - Interface: o mouse ficava preso dentro do preview depois de encaixar o game ou arrastar a divisória.
+- Interface: com ela já aberta, o game travava no carregamento ("Creating backbuffer") porque a janela dele era movida para trás do fxpilot logo depois de criada.
 - Interface: o "Restart all" nunca aparecia, porque o campo de versão do `/status` contava como um processo parado.
 - Um `fxpilot.toml` diferente usando o mesmo `daemon.listen` derrubava o daemon do outro (e com ele o dono do servidor): o 403 do token agora vira um erro explicando o conflito, sem encerrar nada.
 - `game_connect` pedia a conexão ao menu antes de o FiveM terminar de inicializar, o que o derrubava com `glue.dll+96E1C`; agora espera o `INIT_CORE` no log do client (ou 60 s no menu).
