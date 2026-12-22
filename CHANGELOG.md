@@ -4,6 +4,14 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ## [Não lançado]
 
+### Adicionado
+
+- Comandos `version` (ou `--version`, `-V`) e `check`, que funcionam sem uma config válida. `check` só lê: valida o `fxpilot.toml`, os caminhos e o cfg do servidor, imprime um JSON com `ok` e `problems` e sai com código 0 ou 1, sem mostrar senhas.
+
+### Alterado
+
+- Instalação (README e prompt do site): o agente agora procura um fxpilot já instalado (passo 0) e, se achar, só configura o que falta, sem clonar, recompilar nem encerrar processos.
+
 ### Corrigido
 
 - `game_connect` pedia a conexão ao menu antes de o FiveM terminar de inicializar, o que o derrubava com `glue.dll+96E1C`; agora espera o `INIT_CORE` no log do client (ou 60 s no menu).

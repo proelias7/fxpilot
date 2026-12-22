@@ -40,9 +40,43 @@ Follow these steps in order. fxpilot only runs on Windows (it uses `.exe`, Power
 
 Never make up paths, passwords or database names. Whatever you cannot find out with the commands below, ask the user.
 
+### 0. Look for an existing install
+
+Do this **before** cloning, downloading, building or stopping any process. These checks only read:
+
+```powershell
+# Running fxpilot: the executable, and the toml in --config on its command line
+Get-CimInstance Win32_Process -Filter "Name='fxpilot.exe'" | Format-List ExecutablePath, CommandLine
+# Already registered in an agent (add the other files of the step 5 table)
+".mcp.json", ".cursor\mcp.json", "$env:USERPROFILE\.claude.json", "$env:USERPROFILE\.codex\config.toml" |
+  Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Select-String -LiteralPath $_ -Pattern fxpilot }
+# Installed by fxmind
+Get-ChildItem "$env:USERPROFILE\.fxmind\tools\fxpilot\*\fxpilot.exe" -ErrorAction SilentlyContinue
+# Clone or extracted release, in a folder the user mentions
+Test-Path -LiteralPath "<folder>\target\release\fxpilot.exe", "<folder>\fxpilot.exe", "<folder>\fxpilot.toml"
+```
+
+Use `-LiteralPath`: FiveM folders often contain `[...]`, which PowerShell otherwise reads as a wildcard. Also look at your own tools: if the fxpilot ones are there, `env_status` returns the running `version`.
+
+| Found | Do |
+|---|---|
+| fxpilot managed by fxmind (executable under `.fxmind\tools`, tools served by the fxmind MCP) | nothing to install; do not register a second MCP |
+| executable and `fxpilot.toml` | run `& "<exe>" --config "<toml>" check`, fix only the reported problems (steps 2 and 3), do step 5 if it is not registered in this agent, then step 6 |
+| executable without `fxpilot.toml` | steps 1.2, 2, 3, 5 and 6 |
+| clone without executable | do not clone again; continue at step 1 |
+| nothing | all the steps |
+
+If there are several, use the one already registered or running; otherwise ask the user. Where the steps below say `<repo>\target\release\fxpilot.exe`, use the executable you found.
+
+`check` prints JSON with `ok` and `problems` (exit code 0 or 1). It changes nothing and never prints passwords. fxpilot 0.1.4 and older have no `version` or `check` and answer with an error; that does not mean the build is broken: validate with steps 2 and 3 by hand and `env_status`.
+
+**With an existing executable, do not clone, pull, rebuild or stop fxpilot processes unless the user asks for an update.** An older version is still usable: tell the user and offer the update.
+
+**Updating:** Windows cannot overwrite a running `fxpilot.exe`. Only with the user's permission, first stop the server, database and client that fxpilot owns (`env_control`), then the fxpilot processes. If the build fails, keep using the existing executable.
+
 ### 1. Prerequisites
 
-Check each one and install what is missing, asking the user for permission before installing:
+Check each one and install what is missing, asking the user for permission before installing. Git, the Build Tools and Rust are only needed to build from source (step 4):
 
 | Item | How to check | If missing |
 |---|---|---|
@@ -57,6 +91,8 @@ Check each one and install what is missing, asking the user for permission befor
 After installing Rust or Node, open a new PowerShell so the `PATH` is updated.
 
 ### 1.1 Get the repository
+
+Skip if step 0 found a clone or an executable.
 
 If you are not in it yet:
 
@@ -144,6 +180,8 @@ The **Banco de Dados** button in the interface (or `fxpilot.exe --config fxpilot
 Next to `fxpilot.toml`, fxpilot writes the token (`.bridge-token`), the logs (`logs/`) and the database snapshots (`snapshots/`). Without `--config`, it looks for `fxpilot.toml` in the current folder.
 
 ### 4. Build
+
+Skip if step 0 found an existing `fxpilot.exe` (unless the user asked for an update).
 
 To skip building, download the zip from the [latest release](https://github.com/proelias7/fxpilot/releases/latest): it ships `fxpilot.exe`, `fxpilot-ui.exe` and `fxpilot.example.toml`. Extract it to a folder, create `fxpilot.toml` next to the executables, and use that folder as `<repo>\target\release` in the next steps (`--config` points to its `fxpilot.toml`). In that case Rust and Node are not needed.
 
@@ -242,7 +280,7 @@ args = ["--config", "<repo>\\fxpilot.toml", "mcp"]
 
 ### 6. Verify
 
-The MCP only shows up after the client reloads its MCP servers (e.g., **Additional Options (...) > MCP Servers** in Antigravity) or restarts the session. Ask the user to reload or restart if the tools are not available yet. Then, through the tools:
+The MCP only shows up after the client reloads its MCP servers (e.g., **Additional Options (...) > MCP Servers** in Antigravity) or restarts the session. Ask the user to reload or restart if the tools are not available yet. You can validate the configuration before that with `& "<repo>\target\release\fxpilot.exe" --config "<repo>\fxpilot.toml" check`. Then, through the tools:
 
 1. `env_status` — shows database, server and client.
 2. If the database is not up, `env_control` with `target: db`, `action: start`. Then, if the server is not up, `target: server`, `action: start`. (`target: all` starts database, server and client, in that order.)
