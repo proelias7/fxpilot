@@ -3,6 +3,7 @@ import { Action, Player, Source, Proc, Status, Target, control, getLogs, getStat
 import GameActions from "./GameActions";
 import GameSlot from "./GameSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
+import UpdateBar from "./Update";
 
 const PROCS: { id: Proc; label: string }[] = [
   { id: "db", label: "Database" },
@@ -202,6 +203,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <UpdateBar status={status} />
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
           {offline ? `No response from the fxpilot daemon: ${offline}` : notice!.text}

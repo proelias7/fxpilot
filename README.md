@@ -203,6 +203,8 @@ The core ends up in `target/release/fxpilot.exe` and the interface in `ui/src-ta
 
 On Windows, `fxpilot.exe` checks the latest GitHub release in the background when it starts as `mcp`, `daemon` or `ui`, at most once every 6 hours. A newer version is downloaded, verified against the SHA-256 hashes in the release's `fxpilot-manifest.json`, and swapped in next to the running executable (`fxpilot.exe`, plus `fxpilot-ui.exe` if it is already there). It applies the next time fxpilot starts; the previous files are kept as `*.old` until then.
 
+The fxpilot window also checks for an update when it opens and shows it with a **Download** button. Once downloaded, choose **Restart now** or **Install on next start**.
+
 It is skipped for cargo builds (executables under a `target` folder) and for installs managed by fxmind (`.fxmind/tools/fxpilot`), which updates fxpilot itself. To disable it, set this in `fxpilot.toml`, or set the `FXPILOT_NO_UPDATE=1` environment variable:
 
 ```toml

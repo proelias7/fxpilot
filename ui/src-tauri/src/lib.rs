@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -552,6 +552,56 @@ fn undock_game(app: AppHandle, player: Player) {
     restore(&app, player);
 }
 
+/// Reabre a interface depois de uma atualização. A interface pede `/shutdown` ao daemon antes, para a
+/// nova janela subir o daemon pelo fxpilot.exe novo.
+#[tauri::command]
+async fn restart_app(app: AppHandle) -> Result<(), String> {
+    // Pelo nome: depois da troca o executável em execução é o fxpilot-ui.exe.old.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("fxpilot-ui.exe");
+    if !exe.is_file() {
+        return Err("fxpilot-ui.exe not found".into());
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // O daemon antigo ainda responde por ~300 ms depois do /shutdown: se a nova janela o
+        // encontrasse de pé, não subiria outro e ficaria sem daemon.
+        wait_daemon_exit();
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: a nova janela não depende desta.
+        // Ambiente (FXPILOT_CONFIG) e pasta atual são herdados.
+        std::process::Command::new(exe).creation_flags(0x0000_0008 | 0x0000_0200).spawn().map_err(|e| e.to_string())?;
+        // Na thread principal, como o encaixe: solta o game antes de sair (exit não dispara CloseRequested).
+        let main = handle.clone();
+        handle
+            .run_on_main_thread(move || {
+                for player in Player::ALL {
+                    restore(&main, player);
+                }
+                main.exit(0);
+            })
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Espera (até 3 s) o daemon parar de escutar. Sem config legível, não há o que esperar.
+fn wait_daemon_exit() {
+    let Some(addr) = config_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|cfg| cfg.get("daemon")?.get("listen")?.as_str()?.parse::<SocketAddr>().ok())
+    else {
+        return;
+    };
+    for _ in 0..30 {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -567,7 +617,8 @@ pub fn run() {
             start_drawing,
             drawing_frame,
             show_drawing,
-            end_drawing
+            end_drawing,
+            restart_app
         ])
         .on_window_event(|window, event| {
             // Alt+F4 na janela de desenho só cancela o desenho; destruída, ela não abriria de novo.

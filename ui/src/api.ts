@@ -67,3 +67,15 @@ export const showDrawing = () => invoke<void>("show_drawing");
 export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", ended);
 /** Entrega ao agente a imagem desenhada (JPEG em base64) e o recado. */
 export const sendDrawing = (player: Player, image: string, note: string) => call<{ ok: boolean; path: string }>(`/drawing?player=${player}`, "POST", { image, note });
+
+export type UpdateState = "disabled" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "error";
+export type UpdateInfo = { current: string; latest: string | null; state: UpdateState; error: string | null; reason: string | null };
+
+export const getUpdate = () => call<UpdateInfo>("/update");
+export const checkUpdate = () => call<UpdateInfo>("/update/check", "POST");
+export const downloadUpdate = () => call<UpdateInfo>("/update/download", "POST");
+// Fecha o daemon atual e abre a janela de novo: os dois sobem com os executáveis novos.
+export const restartApp = async () => {
+  await call("/shutdown", "POST").catch(() => {});
+  await invoke<void>("restart_app");
+};
