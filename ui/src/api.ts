@@ -3,8 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
-// A janela "control" é só o botão que fica por cima do game encaixado.
-export const isControlWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label === "control";
+// As janelas "control" e "control2" são só o botão que fica por cima do game encaixado.
+export const isControlWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label?.startsWith("control");
 
 type Info = { url: string; token: string };
 let info: Promise<Info> | undefined;
@@ -31,10 +31,14 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
 }
 
 export type ProcState = { running: boolean; owned: boolean };
-export type Status = { db: ProcState; server: ProcState; client: ProcState & { loaded?: boolean } };
-export type Target = keyof Status | "all";
+export type ClientState = ProcState & { loaded?: boolean };
+/** `client2` (segunda instância do FiveM) falta em daemon antigo. */
+export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState };
+export type Proc = keyof Status;
+export type Player = 1 | 2;
+export type Target = Proc | "all";
 export type Action = "start" | "stop" | "restart";
-export type Source = "server" | "client" | "nui";
+export type Source = "server" | "client" | "nui" | "client2" | "nui2";
 export type LogPage = { lines: string[]; cursor: number };
 
 export const getStatus = () => call<Status>("/status");
@@ -44,11 +48,13 @@ export const getLogs = (source: Source, since?: number) =>
 
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
 
-export const sendCommand = (command: string, client: boolean) => call<{ output?: string }>(client ? "/client-command" : "/command", "POST", { command });
+/** Comando no console do servidor ou, nas abas de client, no F8 do jogador. */
+export const sendCommand = (command: string, source: Source) =>
+  call<{ output?: string }>(source === "server" ? "/command" : `/client-command?player=${source === "client2" ? 2 : 1}`, "POST", { command });
 
 export type Rect = { x: number; y: number; width: number; height: number };
-export const dockGame = (rect: Rect) => invoke<void>("dock_game", { rect });
+export const dockGame = (player: Player, rect: Rect) => invoke<void>("dock_game", { player, rect });
 /** Mostra o game no palco durante o carregamento. `rect` relativo à área interna da janela; false = a janela do game ainda não existe. */
-export const previewGame = (rect: Rect) => invoke<boolean>("preview_game", { rect });
-export const undockGame = () => invoke<void>("undock_game");
+export const previewGame = (player: Player, rect: Rect) => invoke<boolean>("preview_game", { player, rect });
+export const undockGame = (player: Player) => invoke<void>("undock_game", { player });
 export const controlGame = () => invoke<void>("control_game");

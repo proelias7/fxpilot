@@ -5,12 +5,14 @@ use crate::bridge::Bridge;
 use crate::cdp::{Cdp, Place};
 use crate::config::Config;
 use crate::logbuf::clean;
+use crate::players::Player;
+use crate::supervisor::port_open;
 use anyhow::{Context, Result, anyhow, bail};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
@@ -83,7 +85,7 @@ pub enum Step {
 }
 
 impl Step {
-    fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Step::Lua { .. } => "lua",
             Step::Command { .. } => "command",
@@ -162,15 +164,17 @@ fn js(body: &str, args: &Value) -> String {
 }
 
 /// Posições de leitura dos três logs, para devolver só o que apareceu depois.
-struct Marks {
+pub struct Marks {
     server: Option<u64>,
     client: Option<u64>,
     nui: u64,
 }
 
+/// Um dos clients FiveM: o do player 1 ou o do player 2.
 pub struct Game {
     cfg: Arc<Config>,
-    pub bridge: Bridge,
+    player: Player,
+    pub bridge: Arc<Bridge>,
     pub cdp: Cdp,
     /// Resource do último nui_click: é onde nui_type escreve quando não recebe resource.
     last_nui: std::sync::Mutex<Option<String>>,
@@ -192,16 +196,45 @@ fn is_error(line: &str) -> bool {
     ["error", "exception", "traceback", "failed"].iter().any(|k| l.contains(k))
 }
 
-/// Lê o log mais recente do client FiveM a partir do byte `since` (ou os últimos 128 KB).
-fn client_log(since: Option<u64>) -> Result<(Vec<String>, u64)> {
-    let dir = PathBuf::from(std::env::var("LOCALAPPDATA")?).join("FiveM/FiveM.app/logs");
-    let path = std::fs::read_dir(&dir)?
+/// Quanto do começo de um log do client basta para saber de qual instância ele é.
+const LOG_HEAD: u64 = 8 * 1024;
+
+/// De qual player é o log, pelo começo dele: o segundo FiveM mostra `-cl2` nos argumentos e `cl2_`
+/// nos nomes de processo. None se ainda não há nada escrito.
+fn log_player(head: &str) -> Option<Player> {
+    if head.is_empty() {
+        return None;
+    }
+    Some(if head.contains("-cl2") || head.contains("cl2_") { Player::Two } else { Player::One })
+}
+
+/// Log mais recente do player em `dir`. Os dois clients escrevem na mesma pasta.
+fn newest_log(dir: &Path, player: Player) -> Result<PathBuf> {
+    let mut logs: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("CitizenFX_log_")))
-        .max()
-        .with_context(|| format!("nenhum log do client em {}", dir.display()))?;
-    let mut file = std::fs::File::open(&path)?;
+        .collect();
+    // O nome leva a data e a hora: do mais novo para o mais velho.
+    logs.sort_unstable_by(|a, b| b.cmp(a));
+    logs.into_iter()
+        .find(|path| {
+            let mut head = Vec::new();
+            std::fs::File::open(path).and_then(|f| f.take(LOG_HEAD).read_to_end(&mut head)).is_ok()
+                && log_player(&String::from_utf8_lossy(&head)) == Some(player)
+        })
+        .with_context(|| match player {
+            Player::One => format!("nenhum log do client em {}", dir.display()),
+            Player::Two => {
+                format!("nenhum log do player 2 (FiveM -cl2) em {}; abra-o com game_connect com player 2", dir.display())
+            }
+        })
+}
+
+/// Lê o log mais recente do client FiveM do player a partir do byte `since` (ou os últimos 128 KB).
+fn client_log(player: Player, since: Option<u64>) -> Result<(Vec<String>, u64)> {
+    let dir = PathBuf::from(std::env::var("LOCALAPPDATA")?).join("FiveM/FiveM.app/logs");
+    let mut file = std::fs::File::open(newest_log(&dir, player)?)?;
     let len = file.metadata()?.len();
     let start = match since {
         Some(s) if s <= len => s,
@@ -216,8 +249,8 @@ fn client_log(since: Option<u64>) -> Result<(Vec<String>, u64)> {
 }
 
 impl Game {
-    pub fn new(cfg: Arc<Config>) -> Result<Self> {
-        Ok(Self { cdp: Cdp::new(&cfg.client.devtools), bridge: Bridge::new(cfg.clone())?, cfg, last_nui: Default::default() })
+    pub fn new(cfg: Arc<Config>, bridge: Arc<Bridge>, player: Player) -> Result<Self> {
+        Ok(Self { cdp: Cdp::new(&cfg.devtools(player)), bridge, cfg, player, last_nui: Default::default() })
     }
 
     /// Executa uma ação da bridge no client, pelo NUI callback (não passa pelo servidor).
@@ -367,15 +400,10 @@ impl Game {
         let how = match self.cdp.place().await {
             Place::InServer => "já estava no servidor",
             Place::Menu(_) => "conectou pelo menu do FiveM",
+            // O player 2 ainda carregando: abrir de novo criaria outra instância.
+            Place::Closed if self.player == Player::Two && port_open(&self.cfg.devtools(self.player)).await => "o FiveM já estava abrindo",
             Place::Closed => {
-                // O FiveM só aceita ser aberto pelo shell: iniciado como processo filho ele mostra
-                // "This application should be launched directly from the shell" e sai.
-                // Perfil leve só nesta execução: o arquivo do usuário volta quando o FiveM fechar.
-                light_profile = Some(crate::profile::apply(&self.cfg));
-                if self.cfg.client.light.enabled {
-                    crate::profile::restore_when_closed(&self.cfg);
-                }
-                tokio::process::Command::new("explorer.exe").arg(format!("fivem://connect/{endpoint}")).status().await?;
+                light_profile = Some(crate::launch::open_client(&self.cfg, self.player).await?);
                 "abriu o FiveM"
             }
         };
@@ -390,7 +418,7 @@ impl Game {
                 Place::Menu(ws) => {
                     let since = *menu_since.get_or_insert_with(Instant::now);
                     if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(45))
-                        && menu_ready(&client_log(Some(0)).map(|(lines, _)| lines).unwrap_or_default(), since.elapsed())
+                        && menu_ready(&client_log(self.player, Some(0)).map(|(lines, _)| lines).unwrap_or_default(), since.elapsed())
                     {
                         Cdp::eval_once(&ws, &format!("window.invokeNative('connectTo', {})", json!(endpoint))).await?;
                         asked = Some(Instant::now());
@@ -427,7 +455,7 @@ impl Game {
                 Ok((lines, r["cursor"].as_u64().unwrap_or(0)))
             }
             LogSource::Client => {
-                let (lines, cursor) = client_log(since)?;
+                let (lines, cursor) = client_log(self.player, since)?;
                 Ok((lines.iter().map(|l| clean(l)).collect(), cursor))
             }
             LogSource::Nui => {
@@ -447,24 +475,30 @@ impl Game {
         Ok(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip }))
     }
 
-    async fn marks(&self) -> Marks {
+    /// Cursores atuais dos logs; o do servidor só com `server`.
+    pub async fn marks(&self, server: bool) -> Marks {
         // Conecta antes de ler o cursor: ao conectar, o DevTools reenvia mensagens antigas do console.
         let _ = self.cdp.resources().await;
         Marks {
             // "since" enorme: a rota devolve só o cursor atual.
-            server: self.bridge.server("logs", &json!({ "since": 1_000_000_000_000_000u64 })).await.ok().and_then(|r| r["cursor"].as_u64()),
-            client: client_log(None).ok().map(|(_, cursor)| cursor),
+            server: match server {
+                true => {
+                    self.bridge.server("logs", &json!({ "since": 1_000_000_000_000_000u64 })).await.ok().and_then(|r| r["cursor"].as_u64())
+                }
+                false => None,
+            },
+            client: client_log(self.player, None).ok().map(|(_, cursor)| cursor),
             nui: self.cdp.console.lock().unwrap().seq,
         }
     }
 
-    /// Linhas com cara de erro que apareceram nos três logs depois de `marks`.
-    async fn errors_since(&self, marks: &Marks) -> Value {
+    /// Linhas com cara de erro que apareceram nos logs depois de `marks`.
+    pub async fn errors_since(&self, marks: &Marks) -> serde_json::Map<String, Value> {
         let mut out = serde_json::Map::new();
         for (name, source, since) in [
             ("server", LogSource::Server, marks.server),
-            ("client", LogSource::Client, marks.client),
-            ("nui", LogSource::Nui, Some(marks.nui)),
+            (self.player.client_name(), LogSource::Client, marks.client),
+            (self.player.nui_name(), LogSource::Nui, Some(marks.nui)),
         ] {
             let Some(since) = since else { continue };
             if let Ok((lines, _)) = self.log_lines(source, Some(since)).await {
@@ -475,10 +509,15 @@ impl Game {
                 }
             }
         }
-        Value::Object(out)
+        out
     }
 
-    async fn step(&self, step: &Step) -> Result<Value> {
+    /// Estado do player, ou o erro no lugar dele.
+    pub async fn state(&self) -> Value {
+        self.client("state", json!({})).await.unwrap_or_else(|e| json!({ "error": format!("{e:#}") }))
+    }
+
+    pub async fn step(&self, step: &Step) -> Result<Value> {
         match step {
             Step::Lua { code, side } => self.lua(*side, code).await,
             Step::Command { command } => self.client("command", json!({ "command": command })).await,
@@ -501,33 +540,6 @@ impl Game {
             Step::NuiKey { key } => self.nui_key(key).await,
             Step::NuiEval { resource, code } => Ok(json!({ "value": self.cdp.eval(resource, code).await? })),
         }
-    }
-
-    /// Roda os passos em ordem e para no primeiro que falhar. Devolve o resultado de cada um,
-    /// o estado final do player e os erros novos dos logs.
-    pub async fn run(&self, steps: &[Step]) -> Value {
-        let marks = self.marks().await;
-        let mut done = Vec::new();
-        let mut stopped_at = None;
-        for (i, step) in steps.iter().enumerate() {
-            let started = Instant::now();
-            let (ok, result) = match self.step(step).await {
-                Ok(v) => (v.get("ok").and_then(Value::as_bool).unwrap_or(true), v),
-                Err(e) => (false, json!({ "error": format!("{e:#}") })),
-            };
-            done.push(json!({ "do": step.name(), "ok": ok, "ms": started.elapsed().as_millis() as u64, "result": result }));
-            if !ok {
-                stopped_at = Some(i);
-                break;
-            }
-        }
-        json!({
-            "ok": stopped_at.is_none(),
-            "steps": done,
-            "stoppedAt": stopped_at,
-            "state": self.client("state", json!({})).await.unwrap_or_else(|e| json!({ "error": format!("{e:#}") })),
-            "newErrors": self.errors_since(&marks).await,
-        })
     }
 }
 
@@ -563,6 +575,33 @@ mod tests {
         .unwrap();
         assert_eq!(steps.iter().map(Step::name).collect::<Vec<_>>(), ["command", "nui_click", "controls", "lua", "go_to"]);
         assert!(serde_json::from_value::<Vec<Step>>(json!([{ "do": "nao_existe" }])).is_err());
+    }
+
+    #[test]
+    fn separa_os_logs_dos_dois_clients() {
+        let one = r#"[         0] [FiveM] hello from "C:\FiveM\FiveM.exe" """#;
+        let two = r#"[         0] [FiveM] hello from "C:\FiveM\FiveM.exe" "-cl2 +connect 127.0.0.1:30120""#;
+        assert_eq!(log_player(one), Some(Player::One));
+        assert_eq!(log_player(two), Some(Player::Two));
+        assert_eq!(log_player("[ 100] [cl2_b3258_GTAP] MainThrd/ x"), Some(Player::Two));
+        assert_eq!(log_player(""), None);
+
+        let dir = std::env::temp_dir().join(format!("fxpilot-logs-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write("CitizenFX_log_2026-12-22T100000.log", one);
+        let error = newest_log(&dir, Player::Two).unwrap_err().to_string();
+        assert!(error.contains("player 2"), "{error}");
+        write("CitizenFX_log_2026-12-22T110000.log", two);
+        // Recém-criado e vazio: ainda não é de ninguém.
+        write("CitizenFX_log_2026-12-22T120000.log", "");
+        // Só o começo do arquivo conta.
+        write("CitizenFX_log_2026-12-22T090000.log", &format!("{}-cl2", " ".repeat(LOG_HEAD as usize)));
+        let name = |player| newest_log(&dir, player).unwrap().file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(name(Player::One), "CitizenFX_log_2026-12-22T100000.log");
+        assert_eq!(name(Player::Two), "CitizenFX_log_2026-12-22T110000.log");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

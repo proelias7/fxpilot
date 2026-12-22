@@ -269,20 +269,64 @@ button:disabled {
   color: var(--error);
 }
 
-/* Palco do game: ocupa o resto da área de cima; o game encaixa em 16:9 centralizado nele. */
+/* Palco: um lugar por jogador. Com dois, ficam lado a lado, ou empilhados se o palco for estreito. */
 .stage {
-  position: relative;
+  container-type: size;
   flex: 1;
   min-width: 0;
-  display: grid;
-  place-items: center;
+}
+
+.slots {
+  display: flex;
+  gap: 8px;
+  height: 100%;
+}
+
+/* O game encaixa em 16:9, centralizado na área do lugar. */
+.slot {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: #090b0f;
+  overflow: hidden;
 }
 
-.stage[data-docked] {
+.slot[data-docked] {
   border-color: var(--brand);
+}
+
+.slot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  flex: none;
+  padding: 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.slot-name {
+  font-weight: 700;
+}
+
+.slot-area {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+}
+
+@container (max-aspect-ratio: 1 / 1) {
+  .slots {
+    flex-direction: column;
+  }
 }
 
 /* Janela "control": transparente, só o botão "Control" por cima do game encaixado. */

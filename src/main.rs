@@ -6,9 +6,11 @@ mod config;
 mod daemon;
 mod db;
 mod game;
+mod launch;
 mod logbuf;
 mod mariadb;
 mod mcp;
+mod players;
 mod proc;
 mod profile;
 mod supervisor;
@@ -50,7 +52,7 @@ async fn main() -> Result<()> {
         "call" => std::process::exit(cli::call(cfg, &rest).await?),
         "daemon" => daemon::run(cfg).await,
         "install" => {
-            eprintln!("{}", game::Game::new(cfg)?.bridge.install().await?);
+            eprintln!("{}", bridge::Bridge::new(cfg)?.install().await?);
             Ok(())
         }
         "db-editor" => {

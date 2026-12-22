@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { controlGame } from "./api";
 
-// Botão "Control" na janela transparente que o backend põe no canto superior direito do game encaixado.
+// Botão "Control" na janela transparente que o backend põe no canto superior direito do game encaixado, uma por jogador.
 // Clicar entrega teclado e mouse ao game; enquanto isso ele fica ativo. Clicar de novo traz o foco
 // para esta janela, o que já devolve o game ao modo preview (assim como Ctrl+Alt).
 export default function Control() {
   const [active, setActive] = useState(false);
   useEffect(() => {
-    const off = listen("control-ended", () => setActive(false));
+    const off = listen<string>("control-ended", (e) => e.payload === getCurrentWindow().label && setActive(false));
     return () => void off.then((f) => f());
   }, []);
   const take = async () => {

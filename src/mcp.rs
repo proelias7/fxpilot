@@ -3,7 +3,8 @@
 use crate::config::Config;
 use crate::daemon::DaemonClient;
 use crate::db::Db;
-use crate::game::{Game, LogSource, Side, Step};
+use crate::game::{LogSource, Side};
+use crate::players::{Player, Players, RunStep};
 use anyhow::Result;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -15,7 +16,17 @@ use serde_json::Value;
 use std::sync::Arc;
 
 #[derive(Deserialize, JsonSchema)]
+struct PlayerArgs {
+    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    #[serde(default)]
+    player: Player,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct LuaArgs {
+    /// Qual FiveM: 1 (padrão) ou 2. Ignorado com side = "server".
+    #[serde(default)]
+    player: Player,
     /// Expressão Lua ("GetEntityCoords(PlayerPedId())") ou bloco com `return`. Pode usar Wait().
     code: String,
     /// "client" (padrão) ou "server".
@@ -25,18 +36,27 @@ struct LuaArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct RunArgs {
-    /// Passos executados em ordem; para no primeiro que falhar.
-    steps: Vec<Step>,
+    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    #[serde(default)]
+    player: Player,
+    /// Passos executados em ordem; para no primeiro que falhar. Cada um aceita o próprio `player`.
+    steps: Vec<RunStep>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct ResourceArgs {
+    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    #[serde(default)]
+    player: Player,
     /// Nome da resource dona da NUI (ex.: "painel").
     resource: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct ClickArgs {
+    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    #[serde(default)]
+    player: Player,
     /// Nome da resource dona da NUI.
     resource: String,
     /// Texto visível do elemento (ou placeholder de um campo). Use este ou `selector`.
@@ -49,6 +69,9 @@ struct ClickArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct TypeArgs {
+    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    #[serde(default)]
+    player: Player,
     /// Texto a acrescentar ao campo.
     text: String,
     /// Resource dona da NUI. Sem ela, usa a do último nui_click.
@@ -59,12 +82,18 @@ struct TypeArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct KeyArgs {
+    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    #[serde(default)]
+    player: Player,
     /// Escape, Enter, Tab, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight ou um caractere.
     key: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct NuiEvalArgs {
+    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    #[serde(default)]
+    player: Player,
     /// Nome da resource dona da NUI.
     resource: String,
     /// Expressão JS; promises são aguardadas. O valor precisa ser serializável em JSON.
@@ -79,7 +108,10 @@ struct CommandArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct LogsArgs {
-    /// "server" (console do FXServer), "client" (log do FiveM) ou "nui" (console JS das NUIs).
+    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    #[serde(default)]
+    player: Player,
+    /// "server" (console do FXServer), "client" (log do FiveM) ou "nui" (console JS das NUIs). client e nui seguem `player`.
     source: LogSource,
     /// Cursor devolvido por uma chamada anterior: traz só o que veio depois. Sem ele, traz o final do log.
     since: Option<u64>,
@@ -91,7 +123,7 @@ struct LogsArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct ControlArgs {
-    /// "db", "server", "client" ou "all".
+    /// "db", "server", "client" (player 1), "client2" (player 2) ou "all".
     target: String,
     /// "start", "stop" ou "restart".
     action: String,
@@ -114,7 +146,7 @@ pub struct Fxdev {
     cfg: Arc<Config>,
     daemon: Arc<DaemonClient>,
     db: Arc<Db>,
-    game: Arc<Game>,
+    game: Arc<Players>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -131,88 +163,88 @@ impl Fxdev {
     #[tool(
         description = "Estado do player no game: coordenadas, direção, velocidade, vida, veículo, se há NUI com foco. Não usa teclado, mouse nem foco da janela."
     )]
-    async fn game_state(&self) -> Result<CallToolResult, String> {
-        reply(self.game.client("state", Value::Null).await)
+    async fn game_state(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
+        reply(self.game.get(a.player).client("state", Value::Null).await)
     }
 
     #[tool(
         description = "Executa Lua no client ou no servidor do FiveM e devolve o valor. Use para natives, exports, eventos e leitura de estado. Devolve { ok, result } ou { ok: false, error }."
     )]
     async fn game_lua(&self, Parameters(a): Parameters<LuaArgs>) -> Result<CallToolResult, String> {
-        reply(self.game.lua(a.side, &a.code).await)
+        reply(self.game.get(a.player).lua(a.side, &a.code).await)
     }
 
     #[tool(
-        description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Devolve o resultado de cada passo, o estado final do player e os erros novos dos logs (server, client, nui). Prefira esta tool a várias chamadas soltas."
+        description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Cada passo aceita `player` (1 ou 2) no lugar do da chamada, para intercalar os dois num lote. Devolve o resultado de cada passo, o estado final do player da chamada (`state`; o do outro, se usado, em `state1`/`state2`) e os erros novos dos logs (server, client, nui; client2, nui2 do player 2). Prefira esta tool a várias chamadas soltas."
     )]
     async fn game_run(&self, Parameters(a): Parameters<RunArgs>) -> Result<CallToolResult, String> {
-        reply(Ok(self.game.run(&a.steps).await))
+        reply(Ok(self.game.run(a.player, &a.steps).await))
     }
 
     #[tool(
         description = "Captura o cenário do jogo em JPEG (a camada NUI não aparece; para a interface use nui_screenshot). Prefira game_state e nui_snapshot quando texto resolver: são muito mais rápidos."
     )]
-    async fn game_screenshot(&self) -> Result<CallToolResult, String> {
-        image(self.game.screenshot_game().await)
+    async fn game_screenshot(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
+        image(self.game.get(a.player).screenshot_game().await)
     }
 
     #[tool(
-        description = "Leva o client FiveM para dentro do servidor local (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar. Abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). É o jeito de abrir o jogo: nunca rode FiveM.exe nem fivem:// por fora."
+        description = "Leva o client FiveM para dentro do servidor local (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar. Abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). É o jeito de abrir o jogo: nunca rode FiveM.exe nem fivem:// por fora. Com player 2, abre um segundo client (FiveM -cl2) para testar multiplayer: só depois de o player 1 estar aberto, e escolhendo outro personagem na tela de personagens (o mesmo nos dois é derrubado)."
     )]
-    async fn game_connect(&self) -> Result<CallToolResult, String> {
-        reply(self.game.connect().await)
+    async fn game_connect(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
+        reply(self.game.get(a.player).connect().await)
     }
 
     #[tool(
         description = "Lista as resources cuja NUI tem texto visível agora, com uma prévia. Use para descobrir qual interface está aberta."
     )]
-    async fn nui_list(&self) -> Result<CallToolResult, String> {
-        reply(self.game.nui_list().await)
+    async fn nui_list(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
+        reply(self.game.get(a.player).nui_list().await)
     }
 
     #[tool(
         description = "Lê a NUI de uma resource: texto visível e elementos clicáveis (tag, rótulo, centro x/y). Substitui screenshot para entender a tela."
     )]
     async fn nui_snapshot(&self, Parameters(a): Parameters<ResourceArgs>) -> Result<CallToolResult, String> {
-        reply(self.game.nui_snapshot(&a.resource).await)
+        reply(self.game.get(a.player).nui_snapshot(&a.resource).await)
     }
 
     #[tool(
         description = "Clica num elemento da NUI achado por texto visível ou seletor CSS. O clique é injetado no navegador da NUI: não move o cursor nem exige foco."
     )]
     async fn nui_click(&self, Parameters(a): Parameters<ClickArgs>) -> Result<CallToolResult, String> {
-        reply(self.game.nui_click(&a.resource, &a.text, &a.selector, a.timeout_ms.unwrap_or(2000)).await)
+        reply(self.game.get(a.player).nui_click(&a.resource, &a.text, &a.selector, a.timeout_ms.unwrap_or(2000)).await)
     }
 
     #[tool(
         description = "Escreve texto num campo da NUI: o do seletor, ou o último clicado com nui_click. Acrescenta ao valor atual e dispara os eventos de input; funciona com o game sem foco."
     )]
     async fn nui_type(&self, Parameters(a): Parameters<TypeArgs>) -> Result<CallToolResult, String> {
-        reply(self.game.nui_type(&a.resource, &a.selector, &a.text).await)
+        reply(self.game.get(a.player).nui_type(&a.resource, &a.selector, &a.text).await)
     }
 
     #[tool(
         description = "Envia uma tecla à NUI que está com o foco do jogo (ex.: Escape para fechar, Enter para confirmar). Não edita campos de texto; para isso use nui_type."
     )]
     async fn nui_key(&self, Parameters(a): Parameters<KeyArgs>) -> Result<CallToolResult, String> {
-        reply(self.game.nui_key(&a.key).await)
+        reply(self.game.get(a.player).nui_key(&a.key).await)
     }
 
     #[tool(description = "Avalia JavaScript no contexto da NUI de uma resource e devolve o valor.")]
     async fn nui_eval(&self, Parameters(a): Parameters<NuiEvalArgs>) -> Result<CallToolResult, String> {
-        reply(self.game.cdp.eval(&a.resource, &a.code).await)
+        reply(self.game.get(a.player).cdp.eval(&a.resource, &a.code).await)
     }
 
     #[tool(
         description = "Captura só a camada NUI em JPEG (o cenário do jogo sai preto). Mais rápido que game_screenshot para conferir layout de interface."
     )]
-    async fn nui_screenshot(&self) -> Result<CallToolResult, String> {
-        image(self.game.screenshot_nui().await)
+    async fn nui_screenshot(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
+        image(self.game.get(a.player).screenshot_nui().await)
     }
 
     #[tool(description = "Executa um comando no console do servidor (ensure, restart, stop, refresh, etc.) e devolve a saída.")]
     async fn server_command(&self, Parameters(a): Parameters<CommandArgs>) -> Result<CallToolResult, String> {
-        reply(self.game.server_command(&a.command).await)
+        reply(self.game.one.server_command(&a.command).await)
     }
 
     #[tool(
@@ -224,18 +256,18 @@ impl Fxdev {
         if matches!(a.source, LogSource::Server) && self.daemon.running().await {
             return reply(self.daemon.server_logs(a.since, a.contains.as_deref(), limit).await);
         }
-        reply(self.game.logs(a.source, a.since, a.contains.as_deref(), limit).await)
+        reply(self.game.get(a.player).logs(a.source, a.since, a.contains.as_deref(), limit).await)
     }
 
     #[tool(
-        description = "Estado do ambiente local: banco, FXServer e client FiveM. Para cada um diz se está rodando e se foi o fxpilot que iniciou (owned). Só o servidor iniciado pelo fxpilot tem log completo."
+        description = "Estado do ambiente local: banco, FXServer e client FiveM (`client` = player 1, `client2` = player 2). Para cada um diz se está rodando e se foi o fxpilot que iniciou (owned). Só o servidor iniciado pelo fxpilot tem log completo."
     )]
     async fn env_status(&self) -> Result<CallToolResult, String> {
         reply(self.daemon.status().await)
     }
 
     #[tool(
-        description = "Inicia, para ou reinicia banco, FXServer, client FiveM ou tudo (target: db | server | client | all; action: start | stop | restart). Reiniciar o servidor derruba o client: chame game_connect depois. Iniciar o client (client ou all) abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). Suba servidor e FiveM só por aqui: nunca rode o .bat do servidor, FiveM.exe nem fivem:// por fora. Pode levar minutos."
+        description = "Inicia, para ou reinicia banco, FXServer, client FiveM ou tudo (target: db | server | client | client2 | all; action: start | stop | restart). client2 é o FiveM do player 2 (abre só com o player 1 aberto); all não o abre, mas stop e restart o fecham. Reiniciar o servidor derruba o client: chame game_connect depois. Iniciar o client (client ou all) abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). Suba servidor e FiveM só por aqui: nunca rode o .bat do servidor, FiveM.exe nem fivem:// por fora. Pode levar minutos."
     )]
     async fn env_control(&self, Parameters(a): Parameters<ControlArgs>) -> Result<CallToolResult, String> {
         reply(self.daemon.control(&a.target, &a.action).await)
@@ -276,7 +308,7 @@ impl Fxdev {
 #[tool_handler(
     router = self.tool_router,
     name = "fxpilot",
-    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco."
+    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; na tela de personagens do player 2 escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco."
 )]
 impl ServerHandler for Fxdev {}
 
@@ -286,7 +318,7 @@ impl Fxdev {
             cfg: cfg.clone(),
             daemon: Arc::new(DaemonClient::new(cfg.clone())?),
             db: Arc::new(Db::new(cfg.clone())),
-            game: Arc::new(Game::new(cfg)?),
+            game: Arc::new(Players::new(cfg)?),
             tool_router: Self::tool_router(),
         })
     }

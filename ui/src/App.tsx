@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Action, Source, Status, Target, control, dockGame, getLogs, getStatus, inTauri, openDbEditor, previewGame, sendCommand, undockGame } from "./api";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Action, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, sendCommand } from "./api";
+import GameSlot from "./GameSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
 
-const PROCS: { id: keyof Status; label: string }[] = [
+const PROCS: { id: Proc; label: string }[] = [
   { id: "db", label: "Database" },
   { id: "server", label: "Server" },
   { id: "client", label: "FiveM" },
+  { id: "client2", label: "FiveM, player 2" },
 ];
 
 const SOURCES: { id: Source; label: string; empty: string }[] = [
@@ -14,6 +15,15 @@ const SOURCES: { id: Source; label: string; empty: string }[] = [
   { id: "client", label: "Client", empty: "No lines. This log comes from the FiveM log file; open the game to start." },
   { id: "nui", label: "NUI", empty: "No console messages. They show up once the game is inside the server." },
 ];
+
+// Abas do jogador 2: só aparecem com ele aberto.
+const SOURCES_2: typeof SOURCES = [
+  { id: "client2", label: "Client 2", empty: "No lines. This log comes from the log file of the second FiveM." },
+  { id: "nui2", label: "NUI 2", empty: "No console messages. They show up once player 2 is inside the server." },
+];
+
+// O jogador 2 é opcional: "Start all" e "Restart all" cuidam só do ambiente principal.
+const MAIN = ["db", "server", "client"] as const;
 
 const MAX_LINES = 3000;
 const isError = (line: string) => /error|exception|traceback|failed/i.test(line);
@@ -60,6 +70,7 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [offline, setOffline] = useState<string | null>(null);
   const [busy, setBusy] = useState<Target | null>(null);
+  const [starting2, setStarting2] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   const [source, setSource] = useState<Source>("server");
@@ -75,10 +86,6 @@ export default function App() {
     setLogsOpen(!logsOpen);
   };
 
-  const [docked, setDocked] = useState(false);
-  // O game fica encaixado por padrão; "Soltar game" desliga até o usuário encaixar de novo.
-  const [wantDock, setWantDock] = useState(() => localStorage.getItem("wantDock") !== "0");
-  const stageRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
   // Marca a rolagem feita pelo código, para o onScroll não a confundir com a do usuário.
   const autoScroll = useRef(false);
@@ -137,6 +144,7 @@ export default function App() {
 
   const run = async (target: Target, action: Action) => {
     setBusy(target);
+    setStarting2(target === "client2" && action !== "stop");
     setNotice(null);
     try {
       const r = await control(target, action);
@@ -146,6 +154,7 @@ export default function App() {
       setNotice({ text: String((e as Error).message ?? e), error: true });
     } finally {
       setBusy(null);
+      setStarting2(false);
     }
   };
 
@@ -158,103 +167,14 @@ export default function App() {
     }
   };
 
-  // Game encaixado: a janela do FiveM é posicionada sobre a área do palco e acompanha a janela.
-  const stageRect = useCallback(() => {
-    const el = stageRef.current;
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    const width = Math.min(r.width, (r.height * 16) / 9);
-    const height = (width * 9) / 16;
-    const left = r.left + (r.width - width) / 2;
-    const top = r.top + (r.height - height) / 2;
-    const k = window.devicePixelRatio;
-    return { x: Math.round(left * k), y: Math.round(top * k), width: Math.round(width * k), height: Math.round(height * k) };
-  }, []);
-
-  const place = useCallback(async () => {
-    const rect = stageRect();
-    if (!rect) return;
-    const origin = await getCurrentWindow().innerPosition();
-    await dockGame({ ...rect, x: origin.x + rect.x, y: origin.y + rect.y });
-  }, [stageRect]);
-
-  const clientUp = status?.client.running ?? false;
-  // Carregando: o palco mostra a imagem ao vivo da janela do game, que só é encaixada depois de entrar no servidor.
-  const loading = inTauri && clientUp && wantDock && !docked && !status?.client.loaded;
-  const [previewing, setPreviewing] = useState(false);
-
-  useEffect(() => {
-    if (!loading) return setPreviewing(false);
-    let live = true;
-    const show = async () => {
-      const rect = stageRect();
-      const shown = rect ? await previewGame(rect).catch(() => false) : false;
-      if (live) setPreviewing(shown);
-    };
-    void show();
-    const observer = new ResizeObserver(() => void show());
-    observer.observe(stageRef.current!);
-    const off = getCurrentWindow().onMoved(() => void show());
-    const watch = setInterval(show, 500);
-    return () => {
-      live = false;
-      clearInterval(watch);
-      observer.disconnect();
-      off.then((f) => f());
-    };
-  }, [loading, stageRect]);
-
-  // FiveM fechado: tira o que sobrou da miniatura e volta a encaixar na próxima abertura.
-  useEffect(() => {
-    if (!inTauri || !status || clientUp) return;
-    void undockGame();
-    setWantDock(localStorage.getItem("wantDock") !== "0");
-  }, [clientUp, status === null]);
-
-  // Solta o game só nesta abertura, para usar o menu do FiveM com o mouse.
-  const releasePreview = async () => {
-    setWantDock(false);
-    await undockGame();
-  };
-
-  useEffect(() => {
-    if (!docked) return;
-    // Arrastar a janela gera dezenas de eventos por segundo: junta tudo em no máximo um encaixe por quadro.
-    let frame = 0;
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), void place()));
-    };
-    const observer = new ResizeObserver(schedule);
-    observer.observe(stageRef.current!);
-    const win = getCurrentWindow();
-    const off = [win.onMoved(schedule), win.onResized(schedule)];
-    // O FiveM mexe na própria janela ao trocar o modo de vídeo; conferir a cada segundo traz o game de volta ao palco.
-    // Quando nada mudou, o encaixe só compara a posição e não toca na janela.
-    const watch = setInterval(schedule, 1000);
-    return () => {
-      clearInterval(watch);
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      off.forEach((p) => p.then((f) => f()));
-    };
-  }, [docked, place]);
-
-  // Encaixa sozinho quando o FiveM está aberto. Se a janela do game ainda não existe, tenta de novo a cada leitura de estado.
-  useEffect(() => {
-    if (!inTauri) return;
-    if (!clientUp) return setDocked(false);
-    // Só depois de o game carregar: mexer na janela dele durante o carregamento o trava.
-    if (wantDock && !docked && status?.client.loaded) place().then(() => setDocked(true), () => {});
-  }, [status, clientUp, wantDock, docked, place]);
-
-  const toggleDock = async () => {
-    localStorage.setItem("wantDock", docked ? "0" : "1");
-    setWantDock(!docked);
-    if (docked) {
-      await undockGame();
-      setDocked(false);
-    }
-  };
+  const player1Up = status?.client.running ?? false;
+  const player2Up = status?.client2?.running ?? false;
+  // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
+  const showPlayer2 = player2Up || starting2;
+  const sources = player2Up || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
+  const allUp = !!status && MAIN.every((id) => status[id].running);
+  const anyUp = !!status && PROCS.some(({ id }) => status[id]?.running);
+  const isClientLog = source === "client" || source === "client2";
 
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
 
@@ -264,10 +184,10 @@ export default function App() {
     if (!text) return;
     setCommand("");
     try {
-      const { output } = await sendCommand(text, source === "client");
+      const { output } = await sendCommand(text, source);
       // O client não devolve saída: o eco marca onde o comando entrou no log.
       // Com o servidor iniciado por fora não há log ao vivo: mostra a resposta aqui.
-      if (source === "client") setLines((old) => [...old, `> ${text}`]);
+      if (isClientLog) setLines((old) => [...old, `> ${text}`]);
       else if (output && !status?.server.owned) setLines((old) => [...old, `> ${text}`, ...output.split("\n")]);
     } catch (err) {
       setNotice({ text: String((err as Error).message ?? err), error: true });
@@ -294,7 +214,9 @@ export default function App() {
             {PROCS.map(({ id, label }) => {
               const p = status?.[id];
               // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
-              const state = !p ? "…" : !p.running ? "stopped" : p.owned || id === "client" ? "running" : "running, external";
+              const state = !p ? "…" : !p.running ? "stopped" : p.owned || id === "client" || id === "client2" ? "running" : "running, external";
+              // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
+              const waitsPlayer1 = id === "client2" && !player1Up;
               return (
                 <li key={id} className="proc" data-state={!p ? "unknown" : p.running ? "up" : "down"}>
                   <span className="dot" aria-hidden="true" />
@@ -309,7 +231,7 @@ export default function App() {
                         <ActionButton action="stop" name={label} busy={busy !== null} onRun={() => run(id, "stop")} />
                       </>
                     ) : (
-                      <ActionButton action="start" name={label} busy={busy !== null || !p} onRun={() => run(id, "start")} />
+                      <ActionButton action="start" name={label} busy={busy !== null || !p || waitsPlayer1} onRun={() => run(id, "start")} />
                     )}
                   </span>
                 </li>
@@ -317,10 +239,10 @@ export default function App() {
             })}
           </ul>
           <div className="side-actions">
-            <button className="btn" disabled={busy !== null || !status} onClick={() => run("all", status && Object.values(status).every((p) => p.running) ? "restart" : "start")}>
-              {busy ? "Please wait…" : status && Object.values(status).every((p) => p.running) ? "Restart all" : "Start all"}
+            <button className="btn" disabled={busy !== null || !status} onClick={() => run("all", allUp ? "restart" : "start")}>
+              {busy ? "Please wait…" : allUp ? "Restart all" : "Start all"}
             </button>
-            <button className="btn" disabled={busy !== null || !status || !Object.values(status).some((p) => p.running)} onClick={() => run("all", "stop")}>
+            <button className="btn" disabled={busy !== null || !anyUp} onClick={() => run("all", "stop")}>
               Stop all
             </button>
             <button className="btn wide" disabled={!status?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
@@ -330,34 +252,14 @@ export default function App() {
               </svg>
               Database
             </button>
-            {previewing && (
-              <button className="btn wide" onClick={releasePreview} title="Moves FiveM back to its own window so you can use its menu">
-                Show game window
-              </button>
-            )}
           </div>
         </aside>
 
-        <main className="stage" ref={stageRef} data-docked={docked || previewing ? "" : undefined}>
-          {!docked && (
-            <div className="stage-empty">
-              <h2>{clientUp ? "Game not docked" : "FiveM closed"}</h2>
-              <p>
-                {clientUp
-                  ? !status?.client.loaded ? wantDock ? "Waiting for the game window." : "The game is loading in its own window. You can dock it once it joins the server." : wantDock ? "Looking for the game window to dock here." : "Dock the game to see it here. The agent plays without using your keyboard and mouse."
-                  : "Start FiveM so the agent can play. It opens and joins the local server."}
-              </p>
-              {clientUp ? (
-                <button className="btn primary" onClick={toggleDock} disabled={!inTauri || !status?.client.loaded} title={inTauri ? undefined : "Only available in the app"}>
-                  Dock game
-                </button>
-              ) : (
-                <button className="btn primary" onClick={() => run("client", "start")} disabled={busy !== null || !status}>
-                  Start FiveM
-                </button>
-              )}
-            </div>
-          )}
+        <main className="stage">
+          <div className="slots">
+            <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !status} onStart={() => run("client", "start")} />
+            {showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} />}
+          </div>
         </main>
       </div>
 
@@ -370,7 +272,7 @@ export default function App() {
             <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
           </button>
           <div className="tabs" role="tablist">
-            {SOURCES.map((s) => (
+            {sources.map((s) => (
               <button key={s.id} role="tab" aria-selected={source === s.id} className="tab" onClick={() => setSource(s.id)}>
                 {s.label}
               </button>
@@ -404,12 +306,12 @@ export default function App() {
           }}
         >
           {shown.length === 0 ? (
-            <p className="log-empty">{lines.length ? "No lines match the filter." : SOURCES.find((s) => s.id === source)!.empty}</p>
+            <p className="log-empty">{lines.length ? "No lines match the filter." : sources.find((s) => s.id === source)!.empty}</p>
           ) : (
             shown.map((line, i) => <Line key={i} raw={line} />)
           )}
         </div>
-        {logsOpen && source !== "nui" && (
+        {logsOpen && (source === "server" || isClientLog) && (
           <form className="command" onSubmit={submitCommand}>
             <span aria-hidden="true">&gt;</span>
             <input

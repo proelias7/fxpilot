@@ -7,21 +7,22 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
-use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmRegisterThumbnail,
     DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_LCONTROL, VK_LMENU, keybd_event,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    HWND_TOP, LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    FindWindowExW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOP, LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED,
+    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
-use windows::core::w;
+use windows::core::{PWSTR, w};
 
 #[derive(Serialize)]
 struct DaemonInfo {
@@ -48,12 +49,91 @@ struct Original {
     rect: [i32; 4],
 }
 
-fn state_file() -> PathBuf {
-    std::env::temp_dir().join("fxpilot-dock.json")
+/// Jogador 1 (FiveM normal) ou 2 (segunda instância, `-cl2`), como a interface manda.
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(try_from = "u8")]
+enum Player {
+    One,
+    Two,
 }
 
-#[derive(Default)]
-struct Dock(Mutex<Option<Original>>);
+impl TryFrom<u8> for Player {
+    type Error = String;
+    fn try_from(n: u8) -> Result<Self, String> {
+        match n {
+            1 => Ok(Self::One),
+            2 => Ok(Self::Two),
+            _ => Err(format!("unknown player {n}")),
+        }
+    }
+}
+
+impl Player {
+    const ALL: [Player; 2] = [Player::One, Player::Two];
+
+    /// Janela com o botão "Control" deste jogador.
+    fn control_label(self) -> &'static str {
+        match self {
+            Self::One => "control",
+            Self::Two => "control2",
+        }
+    }
+
+    fn state_file(self) -> PathBuf {
+        std::env::temp_dir().join(match self {
+            Self::One => "fxpilot-dock.json",
+            Self::Two => "fxpilot-dock-2.json",
+        })
+    }
+}
+
+/// O processo da janela é da segunda instância? As imagens dela se chamam `FiveM_cl2_bXXXX_GTAProcess.exe`.
+unsafe fn is_second_client(window: HWND) -> bool {
+    let mut pid = 0;
+    let mut name = [0u16; 1024];
+    let mut len = name.len() as u32;
+    unsafe {
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(process);
+        if read.is_err() {
+            return false;
+        }
+    }
+    let path = String::from_utf16_lossy(&name[..len as usize]).to_lowercase();
+    path.rsplit('\\').next().is_some_and(|image| image.starts_with("fivem_cl2_"))
+}
+
+/// Janela do game do jogador. "grcWindow" é a classe da janela do GTA V / FiveM, igual nas duas instâncias.
+fn find_game(player: Player) -> Option<HWND> {
+    let mut last = None;
+    // Limite: as janelas podem mudar durante a leitura.
+    for _ in 0..50 {
+        let window = unsafe { FindWindowExW(None, last, w!("grcWindow"), None) }.ok()?;
+        if unsafe { is_second_client(window) } == (player == Player::Two) {
+            return Some(window);
+        }
+        last = Some(window);
+    }
+    None
+}
+
+/// Um estado por jogador.
+struct PerPlayer<T>([Mutex<Option<T>>; 2]);
+
+impl<T> PerPlayer<T> {
+    fn new() -> Self {
+        Self([Mutex::new(None), Mutex::new(None)])
+    }
+
+    fn of(&self, player: Player) -> &Mutex<Option<T>> {
+        &self.0[player as usize]
+    }
+}
+
+type Dock = PerPlayer<Original>;
+type Preview = PerPlayer<Live>;
 
 /// Imagem ao vivo do game no palco enquanto ele ainda carrega (miniatura do DWM).
 struct Live {
@@ -62,9 +142,6 @@ struct Live {
     /// Posição da janela do game antes de ir para trás do fxpilot.
     rect: [i32; 4],
 }
-
-#[derive(Default)]
-struct Preview(Mutex<Option<Live>>);
 
 /// `game` está acima de `app` na ordem das janelas?
 unsafe fn is_above(game: HWND, app: HWND) -> bool {
@@ -85,11 +162,11 @@ unsafe fn is_above(game: HWND, app: HWND) -> bool {
 /// imagem vem de uma miniatura do DWM. `rect` é relativo à área interna do fxpilot, em pixels físicos.
 /// Devolve false enquanto a janela do game não existe.
 #[tauri::command]
-fn preview_game(window: WebviewWindow, preview: State<Preview>, rect: Rect) -> Result<bool, String> {
+fn preview_game(window: WebviewWindow, preview: State<Preview>, player: Player, rect: Rect) -> Result<bool, String> {
     let app = HWND(window.hwnd().map_err(|e| e.to_string())?.0 as *mut _);
-    let mut live = preview.0.lock().unwrap();
+    let mut live = preview.of(player).lock().unwrap();
     unsafe {
-        let game = FindWindowW(w!("grcWindow"), None).ok();
+        let game = find_game(player);
         // Fechou, ou o FiveM recriou a janela: a miniatura antiga não serve mais.
         if live.as_ref().is_some_and(|l| game.is_none_or(|g| g.0 as isize != l.hwnd)) {
             let _ = DwmUnregisterThumbnail(live.take().unwrap().thumb);
@@ -146,8 +223,8 @@ fn grow_to_cover(window: &WebviewWindow, width: i32, height: i32) {
 }
 
 /// Tira a miniatura do palco e devolve a posição que o game tinha.
-fn stop_preview(app: &AppHandle) -> Option<Live> {
-    let live = app.state::<Preview>().0.lock().unwrap().take()?;
+fn stop_preview(app: &AppHandle, player: Player) -> Option<Live> {
+    let live = app.state::<Preview>().of(player).lock().unwrap().take()?;
     unsafe {
         let _ = DwmUnregisterThumbnail(live.thumb);
     }
@@ -205,10 +282,10 @@ fn daemon_info() -> Result<DaemonInfo, String> {
 const CONTROL_SIZE: f64 = 30.0;
 const CONTROL_MARGIN: f64 = 8.0;
 
-/// Põe a janela "control" (transparente, só com o botão) no canto superior direito do game.
+/// Põe a janela "control" do jogador (transparente, só com o botão) no canto superior direito do game.
 /// Ela é dona-do-game: fica sempre acima dele, que por sua vez cobre a interface.
-fn place_control(window: &WebviewWindow, game: HWND, rect: &Rect) {
-    let Some(ctl) = window.get_webview_window("control") else { return };
+fn place_control(window: &WebviewWindow, player: Player, game: HWND, rect: &Rect) {
+    let Some(ctl) = window.get_webview_window(player.control_label()) else { return };
     let Ok(h) = ctl.hwnd() else { return };
     let scale = ctl.scale_factor().unwrap_or(1.0);
     let size = (CONTROL_SIZE * scale).round() as i32;
@@ -230,17 +307,16 @@ fn place_control(window: &WebviewWindow, game: HWND, rect: &Rect) {
 
 /// Posiciona a janela do game sobre o retângulo dado (pixels físicos de tela), sem borda e presa a esta janela.
 #[tauri::command]
-fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(), String> {
+fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rect) -> Result<(), String> {
     let app_hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    let mut saved = dock.0.lock().unwrap();
-    let preview = stop_preview(window.app_handle());
+    let mut saved = dock.of(player).lock().unwrap();
+    let preview = stop_preview(window.app_handle(), player);
     unsafe {
-        // "grcWindow" é a classe da janela do GTA V / FiveM.
-        let game = FindWindowW(w!("grcWindow"), None).map_err(|_| "game window not found; is FiveM open?")?;
+        let game = find_game(player).ok_or("game window not found; is FiveM open?")?;
         let fresh = saved.as_ref().is_none_or(|o| o.hwnd != game.0 as isize);
         if fresh {
             // Estado deixado por uma execução anterior que não chegou a soltar o game.
-            let left_over = std::fs::read_to_string(state_file())
+            let left_over = std::fs::read_to_string(player.state_file())
                 .ok()
                 .and_then(|t| toml::from_str::<Original>(&t).ok())
                 .filter(|o| o.hwnd == game.0 as isize);
@@ -262,7 +338,7 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
             // Dono = esta janela: o game fica sempre acima dela e some junto quando ela minimiza.
             SetWindowLongPtrW(game, GWLP_HWNDPARENT, app_hwnd);
             let original = Original { hwnd: game.0 as isize, style, ex_style, owner: 0, rect };
-            let _ = std::fs::write(state_file(), toml::to_string(&original).unwrap_or_default());
+            let _ = std::fs::write(player.state_file(), toml::to_string(&original).unwrap_or_default());
             *saved = Some(original);
         }
         // O FiveM recria o modo de vídeo (ao aplicar settings, trocar resolução ou sair da tela de
@@ -281,7 +357,7 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
             // fxpilot e o preview aparecia preto.
             SetWindowPos(game, Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_FRAMECHANGED)
                 .map_err(|e| e.to_string())?;
-            place_control(&window, game, &rect);
+            place_control(&window, player, game, &rect);
             return Ok(());
         }
         // Acompanhando a janela: só move. Redimensionar (ou SWP_FRAMECHANGED) recria a imagem do game
@@ -291,28 +367,28 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
         let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS;
         if r.right - r.left == rect.width && r.bottom - r.top == rect.height {
             if r.left == rect.x && r.top == rect.y {
-                place_control(&window, game, &rect);
+                place_control(&window, player, game, &rect);
                 return Ok(());
             }
             flags |= SWP_NOSIZE;
         }
         SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, flags).map_err(|e| e.to_string())?;
-        place_control(&window, game, &rect);
+        place_control(&window, player, game, &rect);
         Ok(())
     }
 }
 
-fn restore(app: &AppHandle) {
-    if let Some(l) = stop_preview(app) {
+fn restore(app: &AppHandle, player: Player) {
+    if let Some(l) = stop_preview(app, player) {
         let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
         unsafe {
             let _ = SetWindowPos(HWND(l.hwnd as *mut _), Some(HWND_TOP), l.rect[0], l.rect[1], 0, 0, flags);
         }
     }
-    if let Some(ctl) = app.get_webview_window("control") {
+    if let Some(ctl) = app.get_webview_window(player.control_label()) {
         let _ = ctl.hide();
     }
-    if let Some(o) = app.state::<Dock>().0.lock().unwrap().take() {
+    if let Some(o) = app.state::<Dock>().of(player).lock().unwrap().take() {
         unsafe {
             let game = HWND(o.hwnd as *mut _);
             SetWindowLongPtrW(game, GWLP_HWNDPARENT, o.owner);
@@ -320,7 +396,7 @@ fn restore(app: &AppHandle) {
             SetWindowLongPtrW(game, GWL_EXSTYLE, o.ex_style);
             let [left, top, right, bottom] = o.rect;
             let _ = SetWindowPos(game, None, left, top, right - left, bottom - top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED);
-            let _ = std::fs::remove_file(state_file());
+            let _ = std::fs::remove_file(player.state_file());
         }
     }
 }
@@ -329,10 +405,11 @@ fn restore(app: &AppHandle) {
 /// usuário aperta Ctrl+Alt esquerdos ou troca de janela; a interface é avisada por "control-ended".
 #[tauri::command]
 fn control_game(window: WebviewWindow, dock: State<Dock>) -> Result<(), String> {
-    // Chamado pelo botão da janela "control"; ao fim o foco volta para a janela principal.
+    // Chamado pelo botão da janela "control" de um dos jogadores; ao fim o foco volta para a janela principal.
+    let player = Player::ALL.into_iter().find(|p| p.control_label() == window.label()).ok_or("not a control window")?;
     let main = window.app_handle().get_webview_window("main").ok_or("main window not found")?;
     let app = main.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    let game = dock.0.lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
+    let game = dock.of(player).lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
     let transparent = WS_EX_TRANSPARENT.0 as isize;
     unsafe {
         let hwnd = HWND(game as *mut _);
@@ -348,7 +425,7 @@ fn control_game(window: WebviewWindow, dock: State<Dock>) -> Result<(), String> 
             std::thread::sleep(Duration::from_millis(40));
         }
         // Se o game foi solto nesse meio tempo, a janela já voltou ao estilo original.
-        if window.state::<Dock>().0.lock().unwrap().as_ref().is_some_and(|o| o.hwnd == game) {
+        if window.state::<Dock>().of(player).lock().unwrap().as_ref().is_some_and(|o| o.hwnd == game) {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | transparent);
         }
         if GetForegroundWindow() == hwnd {
@@ -357,29 +434,31 @@ fn control_game(window: WebviewWindow, dock: State<Dock>) -> Result<(), String> 
             keybd_event(VK_LMENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
             let _ = SetForegroundWindow(HWND(app as *mut _));
         }
-        let _ = window.app_handle().emit("control-ended", ());
+        let _ = window.app_handle().emit("control-ended", window.label());
     });
     Ok(())
 }
 
 /// Devolve a janela do game ao estilo, dono e posição originais.
 #[tauri::command]
-fn undock_game(app: AppHandle) {
-    restore(&app);
+fn undock_game(app: AppHandle, player: Player) {
+    restore(&app, player);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .manage(Dock::default())
-        .manage(Preview::default())
+        .manage(Dock::new())
+        .manage(Preview::new())
         .invoke_handler(tauri::generate_handler![daemon_info, preview_game, dock_game, undock_game, control_game])
         .on_window_event(|window, event| {
-            // Fechar o fxpilot não pode levar o game junto. A janela "control" fecha junto com a principal.
+            // Fechar o fxpilot não pode levar o game junto. As janelas "control" fecham junto com a principal.
             if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {
-                restore(window.app_handle());
-                if let Some(ctl) = window.app_handle().get_webview_window("control") {
-                    let _ = ctl.destroy();
+                for player in Player::ALL {
+                    restore(window.app_handle(), player);
+                    if let Some(ctl) = window.app_handle().get_webview_window(player.control_label()) {
+                        let _ = ctl.destroy();
+                    }
                 }
             }
         })

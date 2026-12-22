@@ -157,6 +157,7 @@ Keys:
 | `db.editor` | optional: full path to `heidisql.exe` for the **Banco de Dados** button |
 | `client.exe` | full path to `FiveM.exe` |
 | `client.devtools` | leave `127.0.0.1:13172` (FiveM NUI DevTools) |
+| `client.devtools2` | optional: NUI DevTools of player 2 (`FiveM.exe -cl2`). Default: `[::1]` with the port of `client.devtools` |
 | `client.light` | optional `[client.light]` (`enabled`, `width`, `height`, `disable_reshade`): FiveM opened by fxpilot runs with low graphics in a small window; your `gta5_settings.xml` is backed up and restored when it closes (if it doesn't exist, one is created from `Documents/Rockstar Games/GTA V/settings.xml` or a minimal file, and deleted afterwards). With `disable_reshade = true` (default) ReShade DLLs in `FiveM.app/plugins` are renamed to `*.fxpilot-off` meanwhile. `game_connect` and `env_control` report the result in `light_profile`. `enabled = false` turns it off |
 | `client.open_ui` | optional, under `[client]`, default `true`: `game_connect` and `env_control` (client/all) also open the fxpilot interface, and report it in `interface` (`opened`, `already_open`, `disabled` or `failed: reason`). A missing interface never stops the game from opening |
 | `daemon.listen` | leave `127.0.0.1:30125`, or another free port. Each `fxpilot.toml` has its own token, so two of them cannot share a running daemon: the second one gets an error and nothing is stopped |
@@ -337,6 +338,28 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 `ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `game_connect` and `env_control` (client/all) already open it along with the game (`client.open_ui`); call `ui_open` when the user asks only to open fxpilot, or when `interface` came back as `failed`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
 
 `game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs.
+
+## Testing multiplayer with a second player
+
+FiveM can run a second client on the same PC (`FiveM.exe -cl2`), and fxpilot drives both.
+
+1. `game_connect` opens player 1.
+2. `game_connect` with `{"player": 2}` opens player 2. Player 1 must already be open: both use DevTools port 13172, the first client gets `127.0.0.1` and the second falls back to IPv6 `[::1]` (`client.devtools2`).
+3. On player 2's character screen, pick **another** character with `nui_snapshot` and `nui_click` with `"player": 2`. Both clients share the same license, and loading the same character on both gets one kicked.
+4. Pass `player` to any client tool (`game_*`, `nui_*`, `logs`), or per step in `game_run` to interleave the two in one batch:
+
+```json
+{ "steps": [
+  { "do": "command", "command": "trade" },
+  { "do": "nui_click", "resource": "trade", "text": "Accept", "player": 2 }
+] }
+```
+
+`env_control` with `target: client2` starts, stops or restarts only player 2; `client` only player 1. `all` never opens player 2, but its `stop` and `restart` close it. `env_status` reports it as `client2`.
+
+Some frameworks reject a second connection with the same license: you may need to turn that duplicate-license check off on the development server.
+
+fxpilot opens player 2 through a shortcut it writes next to `fxpilot.toml` (`fxpilot-player2.lnk`). The two clients share `gta5_settings.xml`, so the light profile is restored only after both are closed.
 
 ## Caveats
 

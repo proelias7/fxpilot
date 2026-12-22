@@ -2,8 +2,9 @@
 //! API HTTP só em localhost, protegida pelo token do fxpilot (header x-fxpilot-token).
 
 use crate::config::Config;
-use crate::game::{Game, LogSource};
+use crate::game::LogSource;
 use crate::logbuf::clean;
+use crate::players::{Player, Players};
 use crate::proc::NoWindow;
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result};
@@ -22,7 +23,7 @@ use tower_http::cors::CorsLayer;
 struct App {
     cfg: Arc<Config>,
     token: String,
-    game: Game,
+    game: Players,
     sup: Supervisor,
 }
 
@@ -38,6 +39,12 @@ struct LogQuery {
 #[derive(Deserialize)]
 struct CommandBody {
     command: String,
+}
+
+#[derive(Deserialize)]
+struct PlayerQuery {
+    #[serde(default)]
+    player: Player,
 }
 
 fn reply(result: Result<Value>) -> Response {
@@ -75,14 +82,18 @@ async fn status(State(app): State<Arc<App>>) -> Response {
         s["version"] = env!("CARGO_PKG_VERSION").into();
         // Durante o carregamento só existem a página raiz e a tela de loading. A interface espera
         // este sinal para encaixar o game: mexer na janela dele antes disso trava o carregamento.
-        let loaded = s["client"]["running"] == true
-            && app
-                .game
-                .cdp
-                .resources()
-                .await
-                .is_ok_and(|r| r.iter().any(|n| n == "agent_bridge") || r.iter().filter(|n| *n != "game").count() >= 2);
-        s["client"]["loaded"] = loaded.into();
+        for player in Player::ALL {
+            let name = player.client_name();
+            let loaded = s[name]["running"] == true
+                && app
+                    .game
+                    .get(player)
+                    .cdp
+                    .resources()
+                    .await
+                    .is_ok_and(|r| r.iter().any(|n| n == "agent_bridge") || r.iter().filter(|n| *n != "game").count() >= 2);
+            s[name]["loaded"] = loaded.into();
+        }
     }
     reply(status)
 }
@@ -103,20 +114,22 @@ async fn db_editor(State(app): State<Arc<App>>) -> Response {
 }
 
 async fn command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.game.server_command(&body.command).await)
+    reply(app.game.one.server_command(&body.command).await)
 }
 
-/// Comando no console do client (o mesmo que digitar no F8).
-async fn client_command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.game.client("command", serde_json::json!({ "command": body.command })).await)
+/// Comando no console do client (o mesmo que digitar no F8). `?player=2` vai para o segundo FiveM.
+async fn client_command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<CommandBody>) -> Response {
+    reply(app.game.get(q.player).client("command", serde_json::json!({ "command": body.command })).await)
 }
 
 async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q): Query<LogQuery>) -> Response {
     let limit = q.limit.unwrap_or(200);
-    let source = match source.as_str() {
-        "server" => LogSource::Server,
-        "client" => LogSource::Client,
-        "nui" => LogSource::Nui,
+    let (source, player) = match source.as_str() {
+        "server" => (LogSource::Server, Player::One),
+        "client" => (LogSource::Client, Player::One),
+        "nui" => (LogSource::Nui, Player::One),
+        "client2" => (LogSource::Client, Player::Two),
+        "nui2" => (LogSource::Nui, Player::Two),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     // Servidor iniciado pelo fxpilot: log completo da saída do processo. Senão, o buffer da bridge.
@@ -131,13 +144,13 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
         let skip = lines.len().saturating_sub(limit);
         return Json(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip, "from": "process" })).into_response();
     }
-    reply(app.game.logs(source, q.since, q.contains.as_deref(), limit).await)
+    reply(app.game.get(player).logs(source, q.since, q.contains.as_deref(), limit).await)
 }
 
 pub async fn run(cfg: Arc<Config>) -> Result<()> {
     // Sobra de uma queda: se o FiveM não está aberto, devolve as configurações gráficas do usuário.
     crate::profile::restore_if_closed(&cfg).await;
-    let app = Arc::new(App { cfg: cfg.clone(), token: cfg.token()?, game: Game::new(cfg.clone())?, sup: Supervisor::new(cfg.clone()) });
+    let app = Arc::new(App { cfg: cfg.clone(), token: cfg.token()?, game: Players::new(cfg.clone())?, sup: Supervisor::new(cfg.clone()) });
     let router = Router::new()
         .route("/status", get(status))
         .route("/version", get(version))
@@ -415,7 +428,7 @@ mod tests {
         let app = Arc::new(App {
             cfg: cfg.clone(),
             token: cfg.token().unwrap(),
-            game: Game::new(cfg.clone()).unwrap(),
+            game: Players::new(cfg.clone()).unwrap(),
             sup: Supervisor::new(cfg.clone()),
         });
         let router =

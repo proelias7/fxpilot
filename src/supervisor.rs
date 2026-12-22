@@ -4,6 +4,7 @@
 use crate::config::Config;
 use crate::logbuf::{LogBuf, clean};
 use crate::mariadb;
+use crate::players::Player;
 use crate::proc::NoWindow;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ pub struct Supervisor {
     pub server_log: Arc<StdMutex<LogBuf>>,
 }
 
-async fn port_open(addr: &str) -> bool {
+pub async fn port_open(addr: &str) -> bool {
     timeout(Duration::from_millis(400), TcpStream::connect(addr)).await.is_ok_and(|r| r.is_ok())
 }
 
@@ -43,13 +44,23 @@ fn alive(child: &mut Option<Child>) -> bool {
     child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
 }
 
-/// Encerra todo processo cujo executável está dentro de `dir`.
-async fn kill_under(dir: &str) -> Result<()> {
-    let script = format!(
-        "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', 'OrdinalIgnoreCase') }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
+/// PowerShell que encerra os processos cujo executável está dentro de `dir`. Com `player`, só os daquele
+/// FiveM: o segundo roda como `FiveM_cl2_*` ou com `-cl2` na linha de comando.
+fn kill_script(dir: &str, player: Option<Player>) -> String {
+    const SECOND: &str = r#"($_.Name -like 'FiveM_cl2_*' -or $_.CommandLine -match '(\s|\x22)-cl2(\s|\x22|$)')"#;
+    let filter = match player {
+        None => String::new(),
+        Some(Player::One) => format!(" -and -not {SECOND}"),
+        Some(Player::Two) => format!(" -and {SECOND}"),
+    };
+    format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', 'OrdinalIgnoreCase'){filter} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
         dir.replace('/', "\\").replace('\'', "''")
-    );
-    Command::new("powershell").args(["-NoProfile", "-Command", &script]).no_window().status().await?;
+    )
+}
+
+async fn kill_under(dir: &str, player: Option<Player>) -> Result<()> {
+    Command::new("powershell").args(["-NoProfile", "-Command", &kill_script(dir, player)]).no_window().status().await?;
     Ok(())
 }
 
@@ -90,7 +101,8 @@ impl Supervisor {
         Ok(json!({
             "db": state(port_open(&self.db_addr()?).await, db_owned),
             "server": state(port_open(&self.cfg.server.endpoint).await, server_owned),
-            "client": state(port_open(&self.cfg.client.devtools).await, false),
+            "client": state(port_open(&self.cfg.devtools(Player::One)).await, false),
+            "client2": state(port_open(&self.cfg.devtools(Player::Two)).await, false),
         }))
     }
 
@@ -197,7 +209,7 @@ impl Supervisor {
         } else if port_open(endpoint).await {
             // Iniciado por fora (dev_start.bat): encerra pelo caminho do executável.
             let exe = self.cfg.server.dir.join(&self.cfg.server.exe);
-            kill_under(&exe.parent().unwrap_or(&self.cfg.server.dir).to_string_lossy()).await?;
+            kill_under(&exe.parent().unwrap_or(&self.cfg.server.dir).to_string_lossy(), None).await?;
         } else {
             return Ok("o servidor já estava parado");
         }
@@ -209,39 +221,45 @@ impl Supervisor {
     }
 
     /// Devolve a mensagem, o status do perfil leve (None se o FiveM já estava aberto) e o da interface.
-    async fn start_client(&self) -> Result<(&'static str, Option<String>, String)> {
+    async fn start_client(&self, player: Player) -> Result<(&'static str, Option<String>, String)> {
         // Antes do FiveM, para o game já abrir encaixado; vale também com o FiveM já aberto.
         let interface = crate::ui::open_with_game(&self.cfg).await;
-        if port_open(&self.cfg.client.devtools).await {
-            return Ok(("o FiveM já estava aberto (use game_connect para entrar no servidor)", None, interface));
+        let devtools = self.cfg.devtools(player);
+        if port_open(&devtools).await {
+            let msg = match player {
+                Player::One => "o FiveM já estava aberto (use game_connect para entrar no servidor)",
+                Player::Two => "o FiveM do player 2 já estava aberto (use game_connect com player 2 para entrar no servidor)",
+            };
+            return Ok((msg, None, interface));
         }
-        // Perfil leve só nesta execução: o arquivo do usuário volta quando o FiveM fechar.
-        let light = crate::profile::apply(&self.cfg);
-        if self.cfg.client.light.enabled {
-            crate::profile::restore_when_closed(&self.cfg);
+        let light = crate::launch::open_client(&self.cfg, player).await?;
+        if !wait_port(&devtools, true, 120).await {
+            bail!("o FiveM do player {} não abriu o DevTools em {devtools} em 120 s", player.number());
         }
-        // Pelo Explorer: o FiveM se recusa a abrir como processo filho de outro programa.
-        Command::new("explorer.exe")
-            .arg(format!("fivem://connect/{}", self.cfg.server.endpoint))
-            .status()
-            .await
-            .context("não abri o FiveM")?;
-        if !wait_port(&self.cfg.client.devtools, true, 120).await {
-            bail!("o FiveM não abriu em 120 s");
-        }
-        Ok(("FiveM aberto (use game_connect para entrar no servidor)", Some(light), interface))
+        let msg = match player {
+            Player::One => "FiveM aberto (use game_connect para entrar no servidor)",
+            Player::Two => "FiveM do player 2 aberto (use game_connect com player 2 para entrar no servidor)",
+        };
+        Ok((msg, Some(light), interface))
     }
 
-    async fn stop_client(&self) -> Result<&'static str> {
-        if !port_open(&self.cfg.client.devtools).await {
-            return Ok("o FiveM já estava fechado");
+    async fn stop_client(&self, player: Player) -> Result<&'static str> {
+        let devtools = self.cfg.devtools(player);
+        if !port_open(&devtools).await {
+            return Ok(match player {
+                Player::One => "o FiveM já estava fechado",
+                Player::Two => "o FiveM do player 2 já estava fechado",
+            });
         }
-        kill_under(&self.cfg.client.exe.parent().context("client.exe sem pasta")?.to_string_lossy()).await?;
-        wait_port(&self.cfg.client.devtools, false, 15).await;
-        Ok("FiveM fechado")
+        kill_under(&self.cfg.client.exe.parent().context("client.exe sem pasta")?.to_string_lossy(), Some(player)).await?;
+        wait_port(&devtools, false, 15).await;
+        Ok(match player {
+            Player::One => "FiveM fechado",
+            Player::Two => "FiveM do player 2 fechado",
+        })
     }
 
-    /// target: db | server | client | all.  action: start | stop | restart.
+    /// target: db | server | client | client2 | all. O `all` não abre o player 2, só o fecha.  action: start | stop | restart.
     pub async fn control(&self, target: &str, action: &str) -> Result<Value> {
         let mut done: Vec<String> = Vec::new();
         let mut light_profile: Option<String> = None;
@@ -252,13 +270,22 @@ impl Supervisor {
             bail!("ação desconhecida: {action} (use start, stop ou restart)");
         }
         let has = |name: &str| target == name || target == "all";
-        if !["db", "server", "client", "all"].contains(&target) {
-            bail!("alvo desconhecido: {target} (use db, server, client ou all)");
+        if !["db", "server", "client", "client2", "all"].contains(&target) {
+            bail!("alvo desconhecido: {target} (use db, server, client, client2 ou all)");
         }
         // Para na ordem inversa da dependência e sobe na ordem direta.
         if stop {
+            if target == "client2" {
+                done.push(self.stop_client(Player::Two).await?.into());
+            } else if target == "all" && port_open(&self.cfg.devtools(Player::Two)).await {
+                let mut msg = self.stop_client(Player::Two).await?.to_string();
+                if start {
+                    msg.push_str(" (o restart não o reabre: use game_connect com player 2)");
+                }
+                done.push(msg);
+            }
             if has("client") {
-                done.push(self.stop_client().await?.into());
+                done.push(self.stop_client(Player::One).await?.into());
             }
             if has("server") {
                 done.push(self.stop_server().await?.into());
@@ -274,8 +301,14 @@ impl Supervisor {
             if has("server") {
                 done.push(self.start_server().await?.into());
             }
-            if has("client") {
-                let (msg, light, ui) = self.start_client().await?;
+            // "all" sobe só o player 1.
+            let player = match target {
+                "client" | "all" => Some(Player::One),
+                "client2" => Some(Player::Two),
+                _ => None,
+            };
+            if let Some(player) = player {
+                let (msg, light, ui) = self.start_client(player).await?;
                 interface = Some(ui);
                 done.push(msg.into());
                 light_profile = light;
@@ -289,6 +322,23 @@ impl Supervisor {
             result["interface"] = i.into();
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+
+    #[test]
+    fn encerra_so_os_processos_do_player_pedido() {
+        let all = kill_script("D:/o'neil/server", None);
+        assert!(all.contains(r"StartsWith('D:\o''neil\server', 'OrdinalIgnoreCase') }"), "{all}");
+        assert!(!all.contains("cl2"));
+        let second = "($_.Name -like 'FiveM_cl2_*' -or $_.CommandLine -match ";
+        let one = kill_script("C:/FiveM", Some(Player::One));
+        assert!(one.contains(&format!("'OrdinalIgnoreCase') -and -not {second}")), "{one}");
+        let two = kill_script("C:/FiveM", Some(Player::Two));
+        assert!(two.contains(&format!("'OrdinalIgnoreCase') -and {second}")), "{two}");
     }
 }
 
