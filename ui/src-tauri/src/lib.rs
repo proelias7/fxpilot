@@ -22,10 +22,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_LCONTROL, VK_LMENU, keybd_event,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_TOP, LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    ClipCursor, FindWindowExW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetClipCursor, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP, LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED,
+    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{PWSTR, w};
 
@@ -372,6 +372,37 @@ fn restore(app: &AppHandle, player: Player) {
     }
 }
 
+/// `clip` é um retângulo não vazio e inteiro dentro de `game`?
+fn is_inside(clip: &RECT, game: &RECT) -> bool {
+    clip.left < clip.right
+        && clip.top < clip.bottom
+        && clip.left >= game.left
+        && clip.top >= game.top
+        && clip.right <= game.right
+        && clip.bottom <= game.bottom
+}
+
+/// O FiveM chama ClipCursor no próprio retângulo sempre que a janela é movida ou redimensionada, mesmo
+/// sem estar em primeiro plano, e o mouse do usuário ficava preso dentro do preview. Solta só o que for de
+/// um game encaixado em modo preview; com o Control ativo (sem WS_EX_TRANSPARENT) não mexe.
+fn free_cursor(app: &AppHandle) {
+    for player in Player::ALL {
+        // Copia o hwnd e solta o lock antes das chamadas ao Windows.
+        let Some(hwnd) = app.state::<Dock>().of(player).lock().unwrap().as_ref().map(|o| o.hwnd) else { continue };
+        let game = HWND(hwnd as *mut _);
+        let (mut clip, mut window) = (RECT::default(), RECT::default());
+        unsafe {
+            if GetWindowLongPtrW(game, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0
+                && GetWindowRect(game, &mut window).is_ok()
+                && GetClipCursor(&mut clip).is_ok()
+                && is_inside(&clip, &window)
+            {
+                let _ = ClipCursor(None);
+            }
+        }
+    }
+}
+
 /// Entrega teclado e mouse ao game encaixado. Volta a ser preview (transparente ao mouse) quando o
 /// usuário aperta Ctrl+Alt esquerdos ou troca de janela; a interface é avisada por "control-ended".
 #[tauri::command]
@@ -608,6 +639,16 @@ pub fn run() {
         .manage(Dock::new())
         .manage(Preview::new())
         .manage(Drawing::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                loop {
+                    free_cursor(&handle);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             daemon_info,
             preview_game,
