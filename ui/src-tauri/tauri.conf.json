@@ -20,23 +20,10 @@
         "label": "main"
       },
       {
-        "label": "control",
-        "title": "fxpilot control",
-        "width": 30,
-        "height": 30,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "skipTaskbar": true,
-        "resizable": false,
-        "visible": false,
-        "focus": false
-      },
-      {
-        "label": "control2",
-        "title": "fxpilot control 2",
-        "width": 30,
-        "height": 30,
+        "label": "draw",
+        "title": "fxpilot drawing",
+        "width": 640,
+        "height": 360,
         "decorations": false,
         "transparent": true,
         "shadow": false,

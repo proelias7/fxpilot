@@ -10,15 +10,23 @@ type Props = {
   named: boolean;
   startDisabled: boolean;
   onStart: () => void;
+  /** O game encaixou ou saiu do lugar: Control e Draw só valem com ele encaixado. */
+  onDocked: (player: Player, docked: boolean) => void;
 };
 
 /** Lugar de um game no palco: encaixa a janela do FiveM do jogador nesta área e a faz acompanhar o fxpilot. */
-export default function GameSlot({ player, client, named, startDisabled, onStart }: Props) {
+export default function GameSlot({ player, client, named, startDisabled, onStart, onDocked }: Props) {
   const wantKey = player === 1 ? "wantDock" : "wantDock2";
   const [docked, setDocked] = useState(false);
   // O game fica encaixado por padrão; "Show game window" o solta só naquela abertura.
   const [wantDock, setWantDock] = useState(() => localStorage.getItem(wantKey) !== "0");
   const [previewing, setPreviewing] = useState(false);
+
+  useEffect(() => {
+    onDocked(player, docked);
+    return () => onDocked(player, false);
+  }, [player, docked, onDocked]);
+
   const areaRef = useRef<HTMLDivElement>(null);
 
   // A janela do FiveM é posicionada sobre a área, em 16:9, e acompanha a janela do fxpilot.

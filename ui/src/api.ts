@@ -3,8 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
-// As janelas "control" e "control2" são só o botão que fica por cima do game encaixado.
-export const isControlWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label?.startsWith("control");
+// A janela "draw" é a folha que fica por cima do game encaixado enquanto o usuário desenha.
+export const isDrawWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label === "draw";
 
 type Info = { url: string; token: string };
 let info: Promise<Info> | undefined;
@@ -57,4 +57,13 @@ export const dockGame = (player: Player, rect: Rect) => invoke<void>("dock_game"
 /** Mostra o game no palco durante o carregamento. `rect` relativo à área interna da janela; false = a janela do game ainda não existe. */
 export const previewGame = (player: Player, rect: Rect) => invoke<boolean>("preview_game", { player, rect });
 export const undockGame = (player: Player) => invoke<void>("undock_game", { player });
-export const controlGame = () => invoke<void>("control_game");
+export const controlGame = (player: Player) => invoke<void>("control_game", { player });
+
+export type DrawingEnded = { sent: boolean; copied: boolean };
+export const startDrawing = (player: Player) => invoke<void>("start_drawing", { player });
+/** Imagem congelada do game: largura e altura (u32 LE) e os pixels em RGBA. */
+export const drawingFrame = () => invoke<ArrayBuffer>("drawing_frame");
+export const showDrawing = () => invoke<void>("show_drawing");
+export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", ended);
+/** Entrega ao agente a imagem desenhada (JPEG em base64) e o recado. */
+export const sendDrawing = (player: Player, image: string, note: string) => call<{ ok: boolean; path: string }>(`/drawing?player=${player}`, "POST", { image, note });

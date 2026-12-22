@@ -167,9 +167,47 @@ input {
   height: 15px;
 }
 
+/* Control e Draw de um jogador, no mesmo desenho dos botões acima. */
+.game-actions {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.game-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.game-actions .btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: var(--accent-hi);
+  background: var(--accent-hi);
+}
+
+.side-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .side-label {
   grid-column: 1 / -1;
-  margin-top: 6px;
+  margin-top: 2px;
   color: var(--muted);
   font-size: 11px;
   text-transform: uppercase;
@@ -329,41 +367,138 @@ button:disabled {
   }
 }
 
-/* Janela "control": transparente, só o botão "Control" por cima do game encaixado. */
-html[data-view="control"],
-html[data-view="control"] body,
-html[data-view="control"] #root {
+/* Janela "draw": a imagem congelada do game, exatamente por cima dele, com a barra de desenho. */
+html[data-view="draw"],
+html[data-view="draw"] body,
+html[data-view="draw"] #root {
   background: transparent;
 }
 
-.game-control {
-  display: grid;
-  place-items: center;
-  width: 100%;
+.sheet {
+  position: relative;
   height: 100%;
-  padding: 0;
-  border: 1px solid var(--line-2);
-  border-radius: 999px;
-  background: rgba(13, 15, 20, 0.45);
-  color: rgba(255, 255, 255, 0.9);
-  cursor: pointer;
-  transition: background-color 150ms, border-color 150ms;
+  overflow: hidden;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
-.game-control svg {
+.sheet canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.sheet[data-tool="text"] canvas {
+  cursor: text;
+}
+
+/* Sem moldura própria: o texto aparece onde e como vai ficar no desenho. */
+.sheet-text {
+  position: absolute;
+  min-width: 8ch;
+  max-width: 60%;
+  padding: 0;
+  border: 0;
+  outline: 1px dashed currentColor;
+  outline-offset: 4px;
+  background: rgba(0, 0, 0, 0.45);
+  font-weight: 700;
+  line-height: 1;
+  field-sizing: content;
+}
+
+.sheet-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(760px, calc(100% - 24px));
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--panel);
+  transform: translateX(-50%);
+  transition: opacity 150ms;
+}
+
+.sheet-bar[data-top] {
+  top: 12px;
+  bottom: auto;
+}
+
+.sheet-bar[data-away] {
+  opacity: 0.15;
+  pointer-events: none;
+}
+
+.sheet-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.sheet-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sheet-tools .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+
+.sheet-tools .icon-btn svg {
   width: 16px;
   height: 16px;
 }
 
-.game-control:hover {
-  border-color: var(--brand);
-  background: rgba(13, 15, 20, 0.65);
+.sheet-tools .filter {
+  flex: 1 1 180px;
+  height: 32px;
 }
 
-.game-control[data-active] {
-  border-color: var(--brand);
-  background: rgba(247, 129, 53, 0.75);
+.icon-btn[aria-pressed="true"],
+.icon-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent);
   color: var(--accent-ink);
+}
+
+.swatch {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: none;
+  cursor: pointer;
+}
+
+.swatch::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.swatch[aria-pressed="true"] {
+  border-color: currentColor;
+}
+
+.sheet-error {
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--error-ground);
+  color: var(--error);
 }
 
 .stage-empty {

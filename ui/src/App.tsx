@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Action, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, sendCommand } from "./api";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Action, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, sendCommand } from "./api";
+import GameActions from "./GameActions";
 import GameSlot from "./GameSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
 
@@ -167,6 +168,11 @@ export default function App() {
     }
   };
 
+  // Jogadores com o game encaixado no palco.
+  const [docked, setDocked] = useState<Record<Player, boolean>>({ 1: false, 2: false });
+  const onDocked = useCallback((player: Player, on: boolean) => setDocked((old) => (old[player] === on ? old : { ...old, [player]: on })), []);
+  const onNotice = useCallback((text: string, error: boolean) => setNotice({ text, error }), []);
+
   const player1Up = status?.client.running ?? false;
   const player2Up = status?.client2?.running ?? false;
   // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
@@ -253,12 +259,13 @@ export default function App() {
               Database
             </button>
           </div>
+          <GameActions players={showPlayer2 ? [1, 2] : [1]} docked={docked} onNotice={onNotice} />
         </aside>
 
         <main className="stage">
           <div className="slots">
-            <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !status} onStart={() => run("client", "start")} />
-            {showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} />}
+            <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !status} onStart={() => run("client", "start")} onDocked={onDocked} />
+            {showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onDocked={onDocked} />}
           </div>
         </main>
       </div>

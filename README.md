@@ -179,7 +179,7 @@ Leave `embedded` out (or `false`) to keep using the MariaDB or MySQL already on 
 
 The **Banco de Dados** button in the interface (or `fxpilot.exe --config fxpilot.toml db-editor`) opens HeidiSQL already connected to the server database. It uses `db.editor` if set, otherwise HeidiSQL installed in Program Files, otherwise it downloads the portable HeidiSQL into `heidisql/` next to `fxpilot.toml`. It works with the embedded database and with an installed one.
 
-Next to `fxpilot.toml`, fxpilot writes the token (`.bridge-token`), the logs (`logs/`), the database snapshots (`snapshots/`) and the images saved by `call` (`screenshots/`). Without `--config`, it looks for `fxpilot.toml` in the current folder.
+Next to `fxpilot.toml`, fxpilot writes the token (`.bridge-token`), the logs (`logs/`), the database snapshots (`snapshots/`), the images saved by `call` (`screenshots/`) and the drawings sent from the interface (`drawings/`, the newest 20). Without `--config`, it looks for `fxpilot.toml` in the current folder.
 
 ### 4. Build
 
@@ -329,7 +329,7 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 | Group | Tools |
 |---|---|
-| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect` |
+| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing` |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
 | Interface | `ui_open` |
@@ -338,6 +338,10 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 `ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `game_connect` and `env_control` (client/all) already open it along with the game (`client.open_ui`); call `ui_open` when the user asks only to open fxpilot, or when `interface` came back as `failed`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
 
 `game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs.
+
+## Show the agent what you mean
+
+In the left sidebar of the interface, **Control** hands your keyboard and mouse to the game, and **Draw** freezes the game image so you can draw on top of it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard.
 
 ## Testing multiplayer with a second player
 

@@ -3,6 +3,7 @@
 /logs
 /snapshots
 /screenshots
+drawings/
 fxpilot.toml
 /mariadb
 /heidisql

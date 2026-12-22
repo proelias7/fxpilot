@@ -2,13 +2,14 @@
 //! API HTTP só em localhost, protegida pelo token do fxpilot (header x-fxpilot-token).
 
 use crate::config::Config;
+use crate::drawing::{self, Drawings};
 use crate::game::LogSource;
 use crate::logbuf::clean;
 use crate::players::{Player, Players};
 use crate::proc::NoWindow;
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -19,6 +20,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
+
+/// Um desenho leva a tela inteira em base64: passa dos 2 MB padrão do axum.
+const DRAWING_LIMIT: usize = 16 * 1024 * 1024;
 
 struct App {
     cfg: Arc<Config>,
@@ -39,6 +43,14 @@ struct LogQuery {
 #[derive(Deserialize)]
 struct CommandBody {
     command: String,
+}
+
+#[derive(Deserialize)]
+struct DrawingBody {
+    /// JPEG em base64, sem o prefixo `data:`.
+    image: String,
+    #[serde(default)]
+    note: String,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +134,15 @@ async fn client_command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery
     reply(app.game.get(q.player).client("command", serde_json::json!({ "command": body.command })).await)
 }
 
+/// Desenho feito na interface por cima do jogo; o MCP o entrega pela tool `user_drawing`.
+async fn save_drawing(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<DrawingBody>) -> Response {
+    let jpeg = match drawing::decode(&body.image) {
+        Ok(jpeg) => jpeg,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("{e:#}") }))).into_response(),
+    };
+    reply(Drawings::new(&app.cfg.dir).save(q.player, &body.note, &jpeg).map(|path| json!({ "ok": true, "path": path })))
+}
+
 async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q): Query<LogQuery>) -> Response {
     let limit = q.limit.unwrap_or(200);
     let (source, player) = match source.as_str() {
@@ -161,6 +182,7 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
         .route("/db-editor", post(db_editor))
         .route("/watch-profile", post(watch_profile))
         .route("/client-command", post(client_command))
+        .route("/drawing", post(save_drawing).layer(DefaultBodyLimit::max(DRAWING_LIMIT)))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())
         .with_state(app);

@@ -1,6 +1,7 @@
 //! Backend da janela do fxpilot: entrega à interface o endereço do daemon e encaixa a janela do game.
 
 use serde::{Deserialize, Serialize};
+use std::ffi::c_void;
 use std::net::TcpStream;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -12,6 +13,10 @@ use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmRegisterThumbnail,
     DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_LCONTROL, VK_LMENU, keybd_event,
@@ -19,8 +24,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HWND_TOP, LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED,
-    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{PWSTR, w};
 
@@ -70,14 +75,6 @@ impl TryFrom<u8> for Player {
 
 impl Player {
     const ALL: [Player; 2] = [Player::One, Player::Two];
-
-    /// Janela com o botão "Control" deste jogador.
-    fn control_label(self) -> &'static str {
-        match self {
-            Self::One => "control",
-            Self::Two => "control2",
-        }
-    }
 
     fn state_file(self) -> PathBuf {
         std::env::temp_dir().join(match self {
@@ -278,33 +275,6 @@ fn daemon_info() -> Result<DaemonInfo, String> {
     Ok(DaemonInfo { url: format!("http://{listen}"), token })
 }
 
-/// Lado do botão "Control" (px lógicos) e distância dele à borda do game.
-const CONTROL_SIZE: f64 = 30.0;
-const CONTROL_MARGIN: f64 = 8.0;
-
-/// Põe a janela "control" do jogador (transparente, só com o botão) no canto superior direito do game.
-/// Ela é dona-do-game: fica sempre acima dele, que por sua vez cobre a interface.
-fn place_control(window: &WebviewWindow, player: Player, game: HWND, rect: &Rect) {
-    let Some(ctl) = window.get_webview_window(player.control_label()) else { return };
-    let Ok(h) = ctl.hwnd() else { return };
-    let scale = ctl.scale_factor().unwrap_or(1.0);
-    let size = (CONTROL_SIZE * scale).round() as i32;
-    let margin = (CONTROL_MARGIN * scale).round() as i32;
-    unsafe {
-        let h = HWND(h.0 as *mut _);
-        SetWindowLongPtrW(h, GWLP_HWNDPARENT, game.0 as isize);
-        let _ = SetWindowPos(
-            h,
-            Some(HWND_TOP),
-            rect.x + rect.width - size - margin,
-            rect.y + margin,
-            size,
-            size,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
-}
-
 /// Posiciona a janela do game sobre o retângulo dado (pixels físicos de tela), sem borda e presa a esta janela.
 #[tauri::command]
 fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rect) -> Result<(), String> {
@@ -357,7 +327,7 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rec
             // fxpilot e o preview aparecia preto.
             SetWindowPos(game, Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_FRAMECHANGED)
                 .map_err(|e| e.to_string())?;
-            place_control(&window, player, game, &rect);
+            place_drawing(&window, player, &rect);
             return Ok(());
         }
         // Acompanhando a janela: só move. Redimensionar (ou SWP_FRAMECHANGED) recria a imagem do game
@@ -367,13 +337,13 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rec
         let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS;
         if r.right - r.left == rect.width && r.bottom - r.top == rect.height {
             if r.left == rect.x && r.top == rect.y {
-                place_control(&window, player, game, &rect);
+                place_drawing(&window, player, &rect);
                 return Ok(());
             }
             flags |= SWP_NOSIZE;
         }
         SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, flags).map_err(|e| e.to_string())?;
-        place_control(&window, player, game, &rect);
+        place_drawing(&window, player, &rect);
         Ok(())
     }
 }
@@ -385,8 +355,9 @@ fn restore(app: &AppHandle, player: Player) {
             let _ = SetWindowPos(HWND(l.hwnd as *mut _), Some(HWND_TOP), l.rect[0], l.rect[1], 0, 0, flags);
         }
     }
-    if let Some(ctl) = app.get_webview_window(player.control_label()) {
-        let _ = ctl.hide();
+    // O game vai sair do palco: um desenho em andamento perde o lugar.
+    if app.state::<Drawing>().0.lock().unwrap().as_ref().is_some_and(|d| d.player == player) {
+        close_drawing(app, false, false);
     }
     if let Some(o) = app.state::<Dock>().of(player).lock().unwrap().take() {
         unsafe {
@@ -404,11 +375,8 @@ fn restore(app: &AppHandle, player: Player) {
 /// Entrega teclado e mouse ao game encaixado. Volta a ser preview (transparente ao mouse) quando o
 /// usuário aperta Ctrl+Alt esquerdos ou troca de janela; a interface é avisada por "control-ended".
 #[tauri::command]
-fn control_game(window: WebviewWindow, dock: State<Dock>) -> Result<(), String> {
-    // Chamado pelo botão da janela "control" de um dos jogadores; ao fim o foco volta para a janela principal.
-    let player = Player::ALL.into_iter().find(|p| p.control_label() == window.label()).ok_or("not a control window")?;
-    let main = window.app_handle().get_webview_window("main").ok_or("main window not found")?;
-    let app = main.hwnd().map_err(|e| e.to_string())?.0 as isize;
+fn control_game(window: WebviewWindow, dock: State<Dock>, player: Player) -> Result<(), String> {
+    let app = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
     let game = dock.of(player).lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
     let transparent = WS_EX_TRANSPARENT.0 as isize;
     unsafe {
@@ -434,9 +402,148 @@ fn control_game(window: WebviewWindow, dock: State<Dock>) -> Result<(), String> 
             keybd_event(VK_LMENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
             let _ = SetForegroundWindow(HWND(app as *mut _));
         }
-        let _ = window.app_handle().emit("control-ended", window.label());
+        let _ = window.app_handle().emit("control-ended", player as u8 + 1);
     });
     Ok(())
+}
+
+/// Desenho em andamento por cima do game de um jogador. Um de cada vez.
+struct DrawingState {
+    player: Player,
+    /// Imagem do game ao abrir: largura e altura (u32 LE) seguidas dos pixels em RGBA.
+    frame: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Drawing(Mutex<Option<DrawingState>>);
+
+/// Copia da tela o retângulo dado (pixels físicos). Pega o game como o usuário o vê, com a NUI.
+unsafe fn capture(rect: &RECT) -> Result<Vec<u8>, String> {
+    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+    if width <= 0 || height <= 0 {
+        return Err("the game window has no size yet".into());
+    }
+    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    let copied = unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let previous = SelectObject(memory, bitmap.into());
+        let blt = BitBlt(memory, 0, 0, width, height, Some(screen), rect.left, rect.top, SRCCOPY | CAPTUREBLT);
+        // O GetDIBits exige o bitmap fora do DC.
+        SelectObject(memory, previous);
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negativo: linhas de cima para baixo.
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let lines = GetDIBits(memory, bitmap, 0, height as u32, Some(pixels.as_mut_ptr() as *mut c_void), &mut info, DIB_RGB_COLORS);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        blt.is_ok() && lines == height
+    };
+    if !copied {
+        return Err("could not capture the game image".into());
+    }
+    let mut frame = Vec::with_capacity(8 + pixels.len());
+    frame.extend((width as u32).to_le_bytes());
+    frame.extend((height as u32).to_le_bytes());
+    // O GDI entrega BGRX; o canvas espera RGBA opaco.
+    for p in pixels.as_chunks_mut::<4>().0 {
+        *p = [p[2], p[1], p[0], 255];
+    }
+    frame.extend(pixels);
+    Ok(frame)
+}
+
+/// Mantém a janela de desenho exatamente por cima do game do jogador que está sendo desenhado.
+fn place_drawing(window: &WebviewWindow, player: Player, rect: &Rect) {
+    if window.state::<Drawing>().0.lock().unwrap().as_ref().is_none_or(|d| d.player != player) {
+        return;
+    }
+    let Some(Ok(h)) = window.get_webview_window("draw").map(|w| w.hwnd()) else { return };
+    unsafe {
+        let _ = SetWindowPos(HWND(h.0 as *mut _), Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE);
+    }
+}
+
+/// Começa um desenho: congela a imagem do game e avisa a janela "draw", que aparece (`show_drawing`)
+/// depois de pintar essa imagem.
+#[tauri::command]
+fn start_drawing(window: WebviewWindow, dock: State<Dock>, drawing: State<Drawing>, player: Player) -> Result<(), String> {
+    let game = dock.of(player).lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
+    let mut state = drawing.0.lock().unwrap();
+    if state.is_some() {
+        return Err("a drawing is already open".into());
+    }
+    let mut r = RECT::default();
+    let frame = unsafe {
+        GetWindowRect(HWND(game as *mut _), &mut r).map_err(|e| e.to_string())?;
+        capture(&r)?
+    };
+    *state = Some(DrawingState { player, frame });
+    window.app_handle().emit("draw-started", player as u8 + 1).map_err(|e| e.to_string())
+}
+
+/// A imagem congelada, em bytes crus (o JSON seria lento para uma tela inteira).
+#[tauri::command]
+fn drawing_frame(drawing: State<Drawing>) -> Result<tauri::ipc::Response, String> {
+    let mut state = drawing.0.lock().unwrap();
+    Ok(tauri::ipc::Response::new(std::mem::take(&mut state.as_mut().ok_or("no drawing open")?.frame)))
+}
+
+/// Mostra a janela de desenho sobre o game e dá o foco a ela, para os atalhos e o texto.
+#[tauri::command]
+fn show_drawing(window: WebviewWindow, dock: State<Dock>, drawing: State<Drawing>) -> Result<(), String> {
+    let main = window.app_handle().get_webview_window("main").ok_or("main window not found")?;
+    let player = drawing.0.lock().unwrap().as_ref().ok_or("no drawing open")?.player;
+    let game = dock.of(player).lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
+    let owner = main.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let draw = HWND(window.hwnd().map_err(|e| e.to_string())?.0 as *mut _);
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(HWND(game as *mut _), &mut r).map_err(|e| e.to_string())?;
+        // Dono = a janela principal, e não o game: se o FiveM fechar, o Windows levaria esta janela junto.
+        SetWindowLongPtrW(draw, GWLP_HWNDPARENT, owner);
+        SetWindowPos(draw, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE).map_err(|e| e.to_string())?;
+    }
+    // `show`, e não SWP_SHOWWINDOW: o `hide` do Tauri ignora uma janela que ele não sabe que está visível.
+    window.show().and_then(|_| window.set_focus()).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Clone)]
+struct DrawingEnded {
+    sent: bool,
+    copied: bool,
+}
+
+/// Fecha a janela de desenho e avisa a interface se ele foi enviado e copiado.
+fn close_drawing(app: &AppHandle, sent: bool, copied: bool) {
+    if app.state::<Drawing>().0.lock().unwrap().take().is_none() {
+        return;
+    }
+    // O foco volta antes de esconder: senão o Windows ativaria outra janela qualquer.
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.set_focus();
+    }
+    if let Some(draw) = app.get_webview_window("draw") {
+        let _ = draw.hide();
+    }
+    let _ = app.emit("draw-ended", DrawingEnded { sent, copied });
+}
+
+#[tauri::command]
+fn end_drawing(app: AppHandle, sent: bool, copied: bool) {
+    close_drawing(&app, sent, copied);
 }
 
 /// Devolve a janela do game ao estilo, dono e posição originais.
@@ -450,15 +557,33 @@ pub fn run() {
     tauri::Builder::default()
         .manage(Dock::new())
         .manage(Preview::new())
-        .invoke_handler(tauri::generate_handler![daemon_info, preview_game, dock_game, undock_game, control_game])
+        .manage(Drawing::default())
+        .invoke_handler(tauri::generate_handler![
+            daemon_info,
+            preview_game,
+            dock_game,
+            undock_game,
+            control_game,
+            start_drawing,
+            drawing_frame,
+            show_drawing,
+            end_drawing
+        ])
         .on_window_event(|window, event| {
-            // Fechar o fxpilot não pode levar o game junto. As janelas "control" fecham junto com a principal.
+            // Alt+F4 na janela de desenho só cancela o desenho; destruída, ela não abriria de novo.
+            if window.label() == "draw"
+                && let WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                close_drawing(window.app_handle(), false, false);
+            }
+            // Fechar o fxpilot não pode levar o game junto. A janela "draw" fecha junto com a principal.
             if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {
                 for player in Player::ALL {
                     restore(window.app_handle(), player);
-                    if let Some(ctl) = window.app_handle().get_webview_window(player.control_label()) {
-                        let _ = ctl.destroy();
-                    }
+                }
+                if let Some(draw) = window.app_handle().get_webview_window("draw") {
+                    let _ = draw.destroy();
                 }
             }
         })

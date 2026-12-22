@@ -5,6 +5,7 @@ mod cli;
 mod config;
 mod daemon;
 mod db;
+mod drawing;
 mod game;
 mod launch;
 mod logbuf;

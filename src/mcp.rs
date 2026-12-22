@@ -3,16 +3,18 @@
 use crate::config::Config;
 use crate::daemon::DaemonClient;
 use crate::db::Db;
+use crate::drawing::{Drawing, Drawings};
 use crate::game::{LogSource, Side};
 use crate::players::{Player, Players, RunStep};
 use anyhow::Result;
+use base64::Engine;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::schemars::{self, JsonSchema};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[derive(Deserialize, JsonSchema)]
@@ -158,6 +160,18 @@ fn image(result: Result<String>) -> Result<CallToolResult, String> {
     result.map(|b64| CallToolResult::success(vec![ContentBlock::image(b64, "image/jpeg")])).map_err(|e| format!("{e:#}"))
 }
 
+/// Um bloco de texto com os dados e um de imagem por desenho.
+fn drawing_blocks(drawings: Vec<Drawing>) -> Vec<ContentBlock> {
+    drawings
+        .into_iter()
+        .flat_map(|d| {
+            let info = json!({ "player": d.meta.player, "note": d.meta.note, "at": d.meta.at, "new": d.new, "path": d.path });
+            let image = base64::engine::general_purpose::STANDARD.encode(d.jpeg);
+            [ContentBlock::text(info.to_string()), ContentBlock::image(image, "image/jpeg")]
+        })
+        .collect()
+}
+
 #[tool_router]
 impl Fxdev {
     #[tool(
@@ -178,7 +192,7 @@ impl Fxdev {
         description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Cada passo aceita `player` (1 ou 2) no lugar do da chamada, para intercalar os dois num lote. Devolve o resultado de cada passo, o estado final do player da chamada (`state`; o do outro, se usado, em `state1`/`state2`) e os erros novos dos logs (server, client, nui; client2, nui2 do player 2). Prefira esta tool a várias chamadas soltas."
     )]
     async fn game_run(&self, Parameters(a): Parameters<RunArgs>) -> Result<CallToolResult, String> {
-        reply(Ok(self.game.run(a.player, &a.steps).await))
+        reply(Ok(self.with_pending(self.game.run(a.player, &a.steps).await)))
     }
 
     #[tool(
@@ -186,6 +200,19 @@ impl Fxdev {
     )]
     async fn game_screenshot(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
         image(self.game.get(a.player).screenshot_game().await)
+    }
+
+    #[tool(
+        description = "Desenhos do usuário: a tela do jogo (cenário e NUI) com marcações feitas à mão por ele para mostrar exatamente o que quer; as marcações não fazem parte do jogo. Chame quando ele disser que desenhou, marcou ou circulou algo, falar \"isso aqui\" ou \"olha o que marquei\", ou quando `pending_drawings` aparecer em outra tool. Devolve os ainda não vistos (até os 4 mais novos, do mais antigo ao mais novo) ou, sem nenhum novo, o último com `new: false`."
+    )]
+    async fn user_drawing(&self) -> Result<CallToolResult, String> {
+        let drawings = self.drawings().take().map_err(|e| format!("{e:#}"))?;
+        if drawings.is_empty() {
+            return Err(
+                "nenhum desenho ainda: peça ao usuário para clicar em \"Draw\" na interface do fxpilot, marcar a tela e enviar".into()
+            );
+        }
+        Ok(CallToolResult::success(drawing_blocks(drawings)))
     }
 
     #[tool(
@@ -263,7 +290,7 @@ impl Fxdev {
         description = "Estado do ambiente local: banco, FXServer e client FiveM (`client` = player 1, `client2` = player 2). Para cada um diz se está rodando e se foi o fxpilot que iniciou (owned). Só o servidor iniciado pelo fxpilot tem log completo."
     )]
     async fn env_status(&self) -> Result<CallToolResult, String> {
-        reply(self.daemon.status().await)
+        reply(self.daemon.status().await.map(|status| self.with_pending(status)))
     }
 
     #[tool(
@@ -308,7 +335,7 @@ impl Fxdev {
 #[tool_handler(
     router = self.tool_router,
     name = "fxpilot",
-    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; na tela de personagens do player 2 escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco."
+    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; na tela de personagens do player 2 escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco. Quando o usuário disser que desenhou ou marcou algo na tela, ou uma tool devolver pending_drawings, chame user_drawing."
 )]
 impl ServerHandler for Fxdev {}
 
@@ -321,6 +348,19 @@ impl Fxdev {
             game: Arc::new(Players::new(cfg)?),
             tool_router: Self::tool_router(),
         })
+    }
+
+    fn drawings(&self) -> Drawings {
+        Drawings::new(&self.cfg.dir)
+    }
+
+    /// Acrescenta `pending_drawings` quando há desenhos que o agente ainda não viu.
+    fn with_pending(&self, mut value: Value) -> Value {
+        let pending = self.drawings().pending();
+        if pending > 0 && value.is_object() {
+            value["pending_drawings"] = pending.into();
+        }
+        value
     }
 }
 

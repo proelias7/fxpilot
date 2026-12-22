@@ -12,6 +12,9 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - `game_connect` e `env_control` (client/all) abrem a interface junto do jogo e devolvem `interface` (`opened`, `already_open`, `disabled` ou `failed: motivo`); desligue com `client.open_ui = false`. Falta de interface não impede o jogo de abrir.
 - `fxpilot --config <toml> call <tool> [json | @arquivo | -]`: roda uma tool do MCP pelo shell, para agentes sem cliente MCP. Imagens são salvas em `screenshots/`; sem tool, lista as tools.
 - Comandos `version` (ou `--version`, `-V`) e `check`, que funcionam sem uma config válida. `check` só lê: valida o `fxpilot.toml`, os caminhos e o cfg do servidor, imprime um JSON com `ok` e `problems` e sai com código 0 ou 1, sem mostrar senhas.
+- Interface: botão Draw, que congela a imagem do jogo para desenhar por cima e envia o resultado ao agente (e para a área de transferência).
+- MCP: tool `user_drawing`, que devolve a tela anotada pelo usuário; `env_status` e `game_run` ganham `pending_drawings` quando há desenhos não vistos.
+- Daemon: rota `POST /drawing?player=1|2`; os desenhos ficam em `drawings/`, só os 20 mais novos.
 
 ### Alterado
 
@@ -20,6 +23,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - Interface: o FiveM não aparece mais como "external" (ele sempre abre pelo shell do Windows, mesmo quando é o fxpilot que o abre).
 - Argumentos sobrando depois de um comando (que não seja `call`) agora dão erro.
 - Instalação (README e prompt do site): o agente agora procura um fxpilot já instalado (passo 0) e, se achar, só configura o que falta, sem clonar, recompilar nem encerrar processos.
+- Interface: o botão Control saiu de cima do jogo e foi para a barra lateral esquerda, um por jogador.
 
 ### Corrigido
 
