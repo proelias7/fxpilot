@@ -176,6 +176,17 @@ pub struct Game {
     last_nui: std::sync::Mutex<Option<String>>,
 }
 
+/// Linha do log do client que só sai depois de o FiveM criar a NetLibrary.
+const INIT_CORE_MARKER: &str = "RunInitFunctions: Running INIT_CORE";
+
+/// Tempo no menu a partir do qual conecta mesmo sem o marcador (log ausente ou em outro formato).
+const MENU_READY_FALLBACK: Duration = Duration::from_secs(60);
+
+/// O menu abre antes da NetLibrary: um connectTo cedo demais derruba o FiveM (glue.dll+96E1C).
+fn menu_ready(log: &[String], in_menu_for: Duration) -> bool {
+    in_menu_for >= MENU_READY_FALLBACK || log.iter().any(|l| l.contains(INIT_CORE_MARKER))
+}
+
 fn is_error(line: &str) -> bool {
     let l = line.to_lowercase();
     ["error", "exception", "traceback", "failed"].iter().any(|k| l.contains(k))
@@ -368,12 +379,20 @@ impl Game {
         };
         let deadline = Instant::now() + Duration::from_secs(420);
         let mut asked: Option<Instant> = None;
+        let mut menu_since: Option<Instant> = None;
         loop {
             match self.cdp.place().await {
-                // No menu: pede a conexão, e de novo se em 45 s ele continuar no menu.
-                Place::Menu(ws) if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(45)) => {
-                    Cdp::eval_once(&ws, &format!("window.invokeNative('connectTo', {})", json!(endpoint))).await?;
-                    asked = Some(Instant::now());
+                // FiveM fechado: se reiniciar, espera a inicialização de novo.
+                Place::Closed => menu_since = None,
+                // No menu: com o FiveM inicializado, pede a conexão, e de novo se em 45 s ele continuar no menu.
+                Place::Menu(ws) => {
+                    let since = *menu_since.get_or_insert_with(Instant::now);
+                    if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(45))
+                        && menu_ready(&client_log(Some(0)).map(|(lines, _)| lines).unwrap_or_default(), since.elapsed())
+                    {
+                        Cdp::eval_once(&ws, &format!("window.invokeNative('connectTo', {})", json!(endpoint))).await?;
+                        asked = Some(Instant::now());
+                    }
                 }
                 Place::InServer if self.cdp.has_context("agent_bridge").await.unwrap_or(false) => {
                     if let Ok(state) = self.client("state", Value::Null).await {
@@ -519,6 +538,15 @@ mod tests {
         assert!(is_error("[script:skins] SCRIPT ERROR: @skins/server/index.lua:887"));
         assert!(is_error("stack traceback:"));
         assert!(!is_error("[resources] Started resource hud"));
+    }
+
+    #[test]
+    fn so_conecta_pelo_menu_com_o_fivem_inicializado() {
+        let mut log = vec!["[     57719] [b3258_GTAProce]             MainThrd/ pre-gameload component adhesive".to_string()];
+        assert!(!menu_ready(&log, Duration::from_secs(5)));
+        assert!(menu_ready(&log, MENU_READY_FALLBACK));
+        log.push(format!("[     60000] [b3258_GTAProce]             MainThrd/ {INIT_CORE_MARKER}"));
+        assert!(menu_ready(&log, Duration::from_secs(5)));
     }
 
     #[test]
