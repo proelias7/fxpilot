@@ -197,6 +197,17 @@ cd ui; npm install; npm run tauri build
 
 The core ends up in `target/release/fxpilot.exe` and the interface in `ui/src-tauri/target/release/fxpilot-ui.exe`. The interface finds `fxpilot.toml` by walking up the folders from the executable, or through the `FXPILOT_CONFIG` variable.
 
+### Auto-update
+
+On Windows, `fxpilot.exe` checks the latest GitHub release in the background when it starts as `mcp`, `daemon` or `ui`, at most once every 6 hours. A newer version is downloaded, verified against the SHA-256 hashes in the release's `fxpilot-manifest.json`, and swapped in next to the running executable (`fxpilot.exe`, plus `fxpilot-ui.exe` if it is already there). It applies the next time fxpilot starts; the previous files are kept as `*.old` until then.
+
+It is skipped for cargo builds (executables under a `target` folder) and for installs managed by fxmind (`.fxmind/tools/fxpilot`), which updates fxpilot itself. To disable it, set this in `fxpilot.toml`, or set the `FXPILOT_NO_UPDATE=1` environment variable:
+
+```toml
+[update]
+auto = false
+```
+
 ### 5. Register the MCP in your agent
 
 Replace `<repo>` with this repository's absolute path (`(Get-Location).Path` inside it) and use absolute paths in the command and `--config` argument. When editing an existing config file, merge the `fxpilot` entry instead of overwriting existing servers.

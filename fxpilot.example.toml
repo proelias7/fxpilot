@@ -44,3 +44,8 @@ devtools = "127.0.0.1:13172"
 [daemon]
 # API local do supervisor (status, start/stop, logs). Usada pelo MCP e pela interface.
 listen = "127.0.0.1:30125"
+
+# Atualização automática pelo release mais novo do GitHub (vale na próxima abertura). Também dá para
+# desligar com a variável de ambiente FXPILOT_NO_UPDATE=1.
+# [update]
+# auto = false

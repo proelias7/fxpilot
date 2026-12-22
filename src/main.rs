@@ -12,6 +12,7 @@ mod proc;
 mod profile;
 mod supervisor;
 mod ui;
+mod update;
 
 use anyhow::{Result, bail};
 use std::path::PathBuf;
@@ -46,6 +47,8 @@ async fn main() -> Result<()> {
     }
 
     let cfg = Arc::new(config::Config::load(&config)?);
+    // Em segundo plano: não segura a partida e só escreve no stderr.
+    let update = matches!(command.as_str(), "mcp" | "daemon" | "ui").then(|| update::spawn_check(&cfg)).flatten();
     match command.as_str() {
         // stdout é do protocolo MCP: nada mais pode escrever nele.
         "mcp" => mcp::serve(cfg).await,
@@ -59,8 +62,12 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "ui" => {
-            eprintln!("{}", ui::open(&cfg).await?);
-            Ok(())
+            let opened = ui::open(&cfg).await.map(|msg| eprintln!("{msg}"));
+            // Este processo sairia agora e levaria o download junto; a interface já está aberta.
+            if let Some(update) = update {
+                let _ = update.await;
+            }
+            opened
         }
         other => bail!("comando desconhecido: {other} (use mcp, daemon, install, db-editor, ui, check ou version)"),
     }

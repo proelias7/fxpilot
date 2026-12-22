@@ -309,9 +309,12 @@ fn parse_version(body: &Value) -> Option<String> {
     body["version"].as_str().map(str::to_string)
 }
 
-/// Só a mesma versão do binário atual serve; sem versão (daemon antigo) não serve.
+/// Serve a mesma versão do binário atual ou uma mais nova; sem versão (daemon antigo) não serve.
+/// Mais nova: depois da atualização automática o MCP ainda aberto sobe o daemon já pelo executável novo,
+/// e exigir igualdade o faria reiniciar o daemon a cada chamada.
 fn version_matches(reported: Option<&str>) -> bool {
-    reported == Some(env!("CARGO_PKG_VERSION"))
+    let current = env!("CARGO_PKG_VERSION");
+    reported.is_some_and(|v| v == current || crate::update::is_newer(v, current))
 }
 
 fn listen_port(listen: &str) -> Option<u16> {
@@ -341,6 +344,7 @@ mod tests {
     fn compara_versao() {
         assert!(version_matches(Some(env!("CARGO_PKG_VERSION"))));
         assert!(!version_matches(Some("0.0.1")));
+        assert!(version_matches(Some("999.0.0")));
         assert!(!version_matches(None));
     }
 
