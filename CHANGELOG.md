@@ -7,14 +7,21 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 ### Adicionado
 
 - Atualização automática (Windows): ao abrir como `mcp`, `daemon` ou `ui`, o fxpilot consulta o release mais novo em segundo plano (no máximo a cada 6 h), confere o SHA-256 do `fxpilot-manifest.json` e troca os executáveis, que valem na próxima abertura. Não roda em builds do cargo nem em instalações gerenciadas pelo fxmind; desligue com `[update] auto = false` ou `FXPILOT_NO_UPDATE=1`.
+- `game_connect` e `env_control` (client/all) abrem a interface junto do jogo e devolvem `interface` (`opened`, `already_open`, `disabled` ou `failed: motivo`); desligue com `client.open_ui = false`. Falta de interface não impede o jogo de abrir.
+- `fxpilot --config <toml> call <tool> [json | @arquivo | -]`: roda uma tool do MCP pelo shell, para agentes sem cliente MCP. Imagens são salvas em `screenshots/`; sem tool, lista as tools.
 - Comandos `version` (ou `--version`, `-V`) e `check`, que funcionam sem uma config válida. `check` só lê: valida o `fxpilot.toml`, os caminhos e o cfg do servidor, imprime um JSON com `ok` e `problems` e sai com código 0 ou 1, sem mostrar senhas.
 
 ### Alterado
 
+- As descrições das tools e as instruções do MCP mandam abrir servidor e FiveM só pelo fxpilot (nunca `FiveM.exe`, `fivem://` ou o `.bat`) e conferir `interface`.
+- Interface: o game aparece no palco desde o menu e o carregamento, por uma miniatura ao vivo do Windows, com a janela dele atrás do fxpilot; o encaixe de verdade continua só depois de entrar no servidor, porque antes disso trava o carregamento. "Show game window" devolve a janela para usar o menu do FiveM.
+- Interface: o FiveM não aparece mais como "external" (ele sempre abre pelo shell do Windows, mesmo quando é o fxpilot que o abre).
+- Argumentos sobrando depois de um comando (que não seja `call`) agora dão erro.
 - Instalação (README e prompt do site): o agente agora procura um fxpilot já instalado (passo 0) e, se achar, só configura o que falta, sem clonar, recompilar nem encerrar processos.
 
 ### Corrigido
 
+- Um `fxpilot.toml` diferente usando o mesmo `daemon.listen` derrubava o daemon do outro (e com ele o dono do servidor): o 403 do token agora vira um erro explicando o conflito, sem encerrar nada.
 - `game_connect` pedia a conexão ao menu antes de o FiveM terminar de inicializar, o que o derrubava com `glue.dll+96E1C`; agora espera o `INIT_CORE` no log do client (ou 60 s no menu).
 
 ## [0.1.4] - 2026-12-20

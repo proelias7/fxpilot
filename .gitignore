@@ -2,6 +2,7 @@
 .bridge-token
 /logs
 /snapshots
+/screenshots
 fxpilot.toml
 /mariadb
 /heidisql

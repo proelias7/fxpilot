@@ -361,6 +361,8 @@ impl Game {
         let endpoint = self.bridge.endpoint();
         // Garante a bridge rodando no servidor antes de o client carregar as resources.
         self.bridge.server("eval", &json!({ "code": "true" })).await?;
+        // A interface vem antes do FiveM, para o game já abrir encaixado nela.
+        let interface = crate::ui::open_with_game(&self.cfg).await;
         let mut light_profile: Option<String> = None;
         let how = match self.cdp.place().await {
             Place::InServer => "já estava no servidor",
@@ -396,7 +398,7 @@ impl Game {
                 }
                 Place::InServer if self.cdp.has_context("agent_bridge").await.unwrap_or(false) => {
                     if let Ok(state) = self.client("state", Value::Null).await {
-                        let mut result = json!({ "ok": true, "how": how, "state": state });
+                        let mut result = json!({ "ok": true, "how": how, "state": state, "interface": interface });
                         if let Some(l) = light_profile {
                             result["light_profile"] = l.into();
                         }

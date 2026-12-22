@@ -208,10 +208,12 @@ impl Supervisor {
         Ok("servidor parado")
     }
 
-    /// Devolve a mensagem e o status do perfil leve (None se o FiveM já estava aberto).
-    async fn start_client(&self) -> Result<(&'static str, Option<String>)> {
+    /// Devolve a mensagem, o status do perfil leve (None se o FiveM já estava aberto) e o da interface.
+    async fn start_client(&self) -> Result<(&'static str, Option<String>, String)> {
+        // Antes do FiveM, para o game já abrir encaixado; vale também com o FiveM já aberto.
+        let interface = crate::ui::open_with_game(&self.cfg).await;
         if port_open(&self.cfg.client.devtools).await {
-            return Ok(("o FiveM já estava aberto (use game_connect para entrar no servidor)", None));
+            return Ok(("o FiveM já estava aberto (use game_connect para entrar no servidor)", None, interface));
         }
         // Perfil leve só nesta execução: o arquivo do usuário volta quando o FiveM fechar.
         let light = crate::profile::apply(&self.cfg);
@@ -227,7 +229,7 @@ impl Supervisor {
         if !wait_port(&self.cfg.client.devtools, true, 120).await {
             bail!("o FiveM não abriu em 120 s");
         }
-        Ok(("FiveM aberto (use game_connect para entrar no servidor)", Some(light)))
+        Ok(("FiveM aberto (use game_connect para entrar no servidor)", Some(light), interface))
     }
 
     async fn stop_client(&self) -> Result<&'static str> {
@@ -243,6 +245,7 @@ impl Supervisor {
     pub async fn control(&self, target: &str, action: &str) -> Result<Value> {
         let mut done: Vec<String> = Vec::new();
         let mut light_profile: Option<String> = None;
+        let mut interface: Option<String> = None;
         let stop = matches!(action, "stop" | "restart");
         let start = matches!(action, "start" | "restart");
         if !stop && !start {
@@ -272,7 +275,8 @@ impl Supervisor {
                 done.push(self.start_server().await?.into());
             }
             if has("client") {
-                let (msg, light) = self.start_client().await?;
+                let (msg, light, ui) = self.start_client().await?;
+                interface = Some(ui);
                 done.push(msg.into());
                 light_profile = light;
             }
@@ -280,6 +284,9 @@ impl Supervisor {
         let mut result = json!({ "done": done, "status": self.status().await? });
         if let Some(l) = light_profile {
             result["light_profile"] = l.into();
+        }
+        if let Some(i) = interface {
+            result["interface"] = i.into();
         }
         Ok(result)
     }

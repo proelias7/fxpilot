@@ -110,7 +110,7 @@ struct SnapshotArgs {
 }
 
 #[derive(Clone)]
-struct Fxdev {
+pub struct Fxdev {
     cfg: Arc<Config>,
     daemon: Arc<DaemonClient>,
     db: Arc<Db>,
@@ -157,7 +157,7 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Leva o client FiveM para dentro do servidor local (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar."
+        description = "Leva o client FiveM para dentro do servidor local (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar. Abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). É o jeito de abrir o jogo: nunca rode FiveM.exe nem fivem:// por fora."
     )]
     async fn game_connect(&self) -> Result<CallToolResult, String> {
         reply(self.game.connect().await)
@@ -235,14 +235,14 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Inicia, para ou reinicia banco, FXServer, client FiveM ou tudo (target: db | server | client | all; action: start | stop | restart). Reiniciar o servidor derruba o client: chame game_connect depois. Pode levar minutos."
+        description = "Inicia, para ou reinicia banco, FXServer, client FiveM ou tudo (target: db | server | client | all; action: start | stop | restart). Reiniciar o servidor derruba o client: chame game_connect depois. Iniciar o client (client ou all) abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). Suba servidor e FiveM só por aqui: nunca rode o .bat do servidor, FiveM.exe nem fivem:// por fora. Pode levar minutos."
     )]
     async fn env_control(&self, Parameters(a): Parameters<ControlArgs>) -> Result<CallToolResult, String> {
         reply(self.daemon.control(&a.target, &a.action).await)
     }
 
     #[tool(
-        description = "Abre a interface do fxpilot (janela com estado, logs e o jogo acoplado) e confirma que o processo da janela está rodando. Use quando o usuário pedir para abrir ou rodar o fxpilot: env_control só inicia banco, servidor e client, não abre a interface. Falha se a janela não abrir."
+        description = "Abre a interface do fxpilot (janela com estado, logs e o jogo acoplado) e confirma que o processo da janela está rodando. Use quando o usuário pedir para abrir ou rodar o fxpilot, ou quando `interface` vier como failed ou disabled: game_connect e env_control (client) já a abrem junto do jogo. Falha se a janela não abrir."
     )]
     async fn ui_open(&self) -> Result<CallToolResult, String> {
         reply(crate::ui::open(&self.cfg).await)
@@ -276,19 +276,24 @@ impl Fxdev {
 #[tool_handler(
     router = self.tool_router,
     name = "fxpilot",
-    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client (só iniciam processos, não abrem a interface). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco."
+    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco."
 )]
 impl ServerHandler for Fxdev {}
 
+impl Fxdev {
+    pub fn new(cfg: Arc<Config>) -> Result<Self> {
+        Ok(Self {
+            cfg: cfg.clone(),
+            daemon: Arc::new(DaemonClient::new(cfg.clone())?),
+            db: Arc::new(Db::new(cfg.clone())),
+            game: Arc::new(Game::new(cfg)?),
+            tool_router: Self::tool_router(),
+        })
+    }
+}
+
 pub async fn serve(cfg: Arc<Config>) -> Result<()> {
-    let server = Fxdev {
-        cfg: cfg.clone(),
-        daemon: Arc::new(DaemonClient::new(cfg.clone())?),
-        db: Arc::new(Db::new(cfg.clone())),
-        game: Arc::new(Game::new(cfg)?),
-        tool_router: Fxdev::tool_router(),
-    };
-    let service = server.serve(rmcp::transport::stdio()).await?;
+    let service = Fxdev::new(cfg)?.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
 }

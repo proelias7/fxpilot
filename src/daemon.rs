@@ -91,6 +91,12 @@ async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(Stri
     reply(app.sup.control(&target, &action).await)
 }
 
+/// Passa a vigiar o perfil leve aplicado por um processo que já vai sair (comando `call`).
+async fn watch_profile(State(app): State<Arc<App>>) -> Response {
+    crate::profile::restore_if_closed(&app.cfg).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
 /// Abre o HeidiSQL conectado no banco (botão "Banco de Dados" da interface).
 async fn db_editor(State(app): State<Arc<App>>) -> Response {
     reply(crate::mariadb::open_editor(&app.cfg).await.map(|msg| json!({ "done": [msg] })))
@@ -140,6 +146,7 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
         .route("/logs/{source}", get(logs))
         .route("/command", post(command))
         .route("/db-editor", post(db_editor))
+        .route("/watch-profile", post(watch_profile))
         .route("/client-command", post(client_command))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())
@@ -171,6 +178,8 @@ impl DaemonClient {
             // Daemon residente de uma versão anterior (ex.: sem o perfil leve) seguiria atendendo o MCP novo.
             match self.remote_version().await {
                 RemoteVersion::Unreachable => return Ok(()),
+                // De outra config: derrubá-lo mataria o dono do servidor que está rodando.
+                RemoteVersion::Forbidden => anyhow::bail!(self.forbidden()),
                 RemoteVersion::Reported(v) if version_matches(Some(&v)) => return Ok(()),
                 _ => {}
             }
@@ -187,13 +196,16 @@ impl DaemonClient {
                 Ok(r) => r,
                 Err(_) => return RemoteVersion::Unreachable,
             };
-        if !res.status().is_success() {
-            return RemoteVersion::Unknown;
-        }
-        match res.json::<Value>().await.ok().as_ref().and_then(parse_version) {
-            Some(v) => RemoteVersion::Reported(v),
-            None => RemoteVersion::Unknown,
-        }
+        let status = res.status();
+        classify_version(status, res.json::<Value>().await.ok().as_ref())
+    }
+
+    fn forbidden(&self) -> String {
+        format!(
+            "outro fxpilot, com outro fxpilot.toml (token diferente), já está usando {}. Use a mesma config dele (o --config \
+             na linha de comando do fxpilot.exe daemon em execução) ou outro daemon.listen nesta. Nada foi encerrado.",
+            self.cfg.daemon.listen
+        )
     }
 
     /// Derruba o daemon velho: pede `/shutdown` e, se ele não suporta (versões antigas), mata quem escuta na porta.
@@ -267,6 +279,9 @@ impl DaemonClient {
         let res = req.header("x-fxpilot-token", &self.token).send().await?;
         let status = res.status();
         let body: Value = res.json().await.unwrap_or(Value::Null);
+        if status == reqwest::StatusCode::FORBIDDEN {
+            anyhow::bail!(self.forbidden());
+        }
         if !status.is_success() {
             anyhow::bail!("{}", body["error"].as_str().unwrap_or(status.as_str()));
         }
@@ -281,6 +296,12 @@ impl DaemonClient {
     pub async fn control(&self, target: &str, action: &str) -> Result<Value> {
         self.ensure().await?;
         self.send(self.http.post(format!("http://{}/control/{target}/{action}", self.cfg.daemon.listen))).await
+    }
+
+    /// Entrega ao daemon a restauração do perfil leve; um daemon que sobe agora já faz isso na partida.
+    pub async fn watch_profile(&self) -> Result<()> {
+        self.ensure().await?;
+        self.send(self.http.post(format!("http://{}/watch-profile", self.cfg.daemon.listen))).await.map(drop)
     }
 
     /// Log do servidor pelo daemon (só quando ele já está no ar; não o inicia).
@@ -299,10 +320,24 @@ impl DaemonClient {
 enum RemoteVersion {
     /// Respondeu com a versão.
     Reported(String),
-    /// Está de pé mas não informa versão (daemon antigo) ou recusou a consulta.
+    /// Está de pé mas não informa versão (daemon antigo, sem a rota): é reiniciado.
     Unknown,
+    /// Recusou o token: é o daemon de outro fxpilot.toml. Não mexe.
+    Forbidden,
     /// Não deu para falar com ele; não mexe.
     Unreachable,
+}
+
+/// Resposta de `/version`. A autenticação roda antes das rotas, então token errado dá 403 mesmo num daemon
+/// antigo sem a rota; 404 só chega com o token certo.
+fn classify_version(status: reqwest::StatusCode, body: Option<&Value>) -> RemoteVersion {
+    if status == reqwest::StatusCode::FORBIDDEN {
+        return RemoteVersion::Forbidden;
+    }
+    match body.filter(|_| status.is_success()).and_then(parse_version) {
+        Some(v) => RemoteVersion::Reported(v),
+        None => RemoteVersion::Unknown,
+    }
 }
 
 fn parse_version(body: &Value) -> Option<String> {
@@ -346,6 +381,54 @@ mod tests {
         assert!(!version_matches(Some("0.0.1")));
         assert!(version_matches(Some("999.0.0")));
         assert!(!version_matches(None));
+    }
+
+    #[test]
+    fn status_do_version_vira_variante() {
+        use reqwest::StatusCode as S;
+        let body = json!({ "version": "0.1.4" });
+        assert!(matches!(classify_version(S::OK, Some(&body)), RemoteVersion::Reported(v) if v == "0.1.4"));
+        assert!(matches!(classify_version(S::FORBIDDEN, None), RemoteVersion::Forbidden));
+        assert!(matches!(classify_version(S::NOT_FOUND, None), RemoteVersion::Unknown));
+        assert!(matches!(classify_version(S::OK, Some(&json!({}))), RemoteVersion::Unknown));
+    }
+
+    /// Config mínima numa pasta própria (cada uma ganha o seu token).
+    fn config(name: &str, listen: &str) -> Arc<Config> {
+        let dir = std::env::temp_dir().join(format!("fxpilot-daemon-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.cfg"), "set rcon_password x\n").unwrap();
+        let toml = format!(
+            "[server]\ndir = '{d}'\nexe = 'FXServer.exe'\nargs = []\ncfg = 'server.cfg'\nendpoint = '127.0.0.1:1'\nbridge_dir = 'resources'\n[db]\n[client]\nexe = '{d}/FiveM.exe'\ndevtools = '127.0.0.1:1'\n[daemon]\nlisten = '{listen}'\n",
+            d = dir.display()
+        );
+        std::fs::write(dir.join("fxpilot.toml"), toml).unwrap();
+        Arc::new(Config::load(&dir.join("fxpilot.toml")).unwrap())
+    }
+
+    /// Daemon sem a rota /version (como os antigos) e com a mesma camada de autenticação.
+    #[tokio::test]
+    async fn daemon_de_outra_config_nao_e_derrubado() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listen = listener.local_addr().unwrap().to_string();
+        let cfg = config("dono", &listen);
+        let app = Arc::new(App {
+            cfg: cfg.clone(),
+            token: cfg.token().unwrap(),
+            game: Game::new(cfg.clone()).unwrap(),
+            sup: Supervisor::new(cfg.clone()),
+        });
+        let router =
+            Router::new().route("/status", get(|| async { "{}" })).layer(middleware::from_fn_with_state(app.clone(), auth)).with_state(app);
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let owner = DaemonClient::new(cfg).unwrap();
+        assert!(matches!(owner.remote_version().await, RemoteVersion::Unknown));
+        let other = DaemonClient::new(config("outro", &listen)).unwrap();
+        assert!(matches!(other.remote_version().await, RemoteVersion::Forbidden));
+        let error = other.control("server", "stop").await.unwrap_err().to_string();
+        assert!(error.contains("outro fxpilot") && error.contains(&listen), "{error}");
+        assert!(owner.running().await);
     }
 
     #[test]

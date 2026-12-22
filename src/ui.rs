@@ -78,6 +78,22 @@ pub async fn open(cfg: &Config) -> Result<Value> {
     bail!("a interface do fxpilot não abriu: {} não apareceu entre os processos em 15 s", exe.display())
 }
 
+/// Abre a interface junto com o jogo, se `client.open_ui` deixar. Devolve `disabled`, `already_open`,
+/// `opened` ou `failed: motivo`. Nunca é erro: sem a interface o jogo abre do mesmo jeito.
+pub async fn open_with_game(cfg: &Config) -> String {
+    if !cfg.client.open_ui {
+        return "disabled".into();
+    }
+    match open(cfg).await {
+        Ok(v) if v["already_running"] == true => "already_open".into(),
+        Ok(_) => "opened".into(),
+        Err(e) => {
+            eprintln!("fxpilot: a interface não abriu: {e:#}");
+            format!("failed: {e:#}")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

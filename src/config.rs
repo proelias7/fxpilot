@@ -68,6 +68,13 @@ pub struct Client {
     /// Perfil gráfico leve, só para o FiveM aberto pelo fxpilot.
     #[serde(default)]
     pub light: Light,
+    /// Abre a interface do fxpilot junto quando o fxpilot abre o FiveM (game_connect e env_control).
+    #[serde(default = "open_ui")]
+    pub open_ui: bool,
+}
+
+fn open_ui() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -282,6 +289,15 @@ mod tests {
         let text = std::fs::read_to_string(&cfg.path).unwrap() + "[update]\nauto = false\n";
         std::fs::write(&cfg.path, text).unwrap();
         assert!(!Config::load(&cfg.path).unwrap().update.auto);
+    }
+
+    #[test]
+    fn interface_abre_junto_por_padrao() {
+        let cfg = config_com_cfg("set rcon_password interface-junto\n");
+        assert!(cfg.client.open_ui);
+        let text = std::fs::read_to_string(&cfg.path).unwrap().replace("[client]\n", "[client]\nopen_ui = false\n");
+        std::fs::write(&cfg.path, text).unwrap();
+        assert!(!Config::load(&cfg.path).unwrap().client.open_ui);
     }
 
     #[test]

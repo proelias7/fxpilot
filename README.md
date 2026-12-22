@@ -10,7 +10,7 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 
 | Part | Where | What it does |
 |---|---|---|
-| Core | `src/` (Rust) | One binary with three modes: `mcp`, `daemon` and `install` |
+| Core | `src/` (Rust) | One binary: the `mcp`, `daemon` and `install` modes, plus `call` to run one tool from a shell |
 | Bridge | `bridge/agent_bridge/` (Lua) | Resource that runs the actions in the game; embedded in the binary |
 | Interface | `ui/` (Tauri + React) | Window with process state, logs and the docked game |
 
@@ -158,7 +158,8 @@ Keys:
 | `client.exe` | full path to `FiveM.exe` |
 | `client.devtools` | leave `127.0.0.1:13172` (FiveM NUI DevTools) |
 | `client.light` | optional `[client.light]` (`enabled`, `width`, `height`, `disable_reshade`): FiveM opened by fxpilot runs with low graphics in a small window; your `gta5_settings.xml` is backed up and restored when it closes (if it doesn't exist, one is created from `Documents/Rockstar Games/GTA V/settings.xml` or a minimal file, and deleted afterwards). With `disable_reshade = true` (default) ReShade DLLs in `FiveM.app/plugins` are renamed to `*.fxpilot-off` meanwhile. `game_connect` and `env_control` report the result in `light_profile`. `enabled = false` turns it off |
-| `daemon.listen` | leave `127.0.0.1:30125`, or another free port |
+| `client.open_ui` | optional, under `[client]`, default `true`: `game_connect` and `env_control` (client/all) also open the fxpilot interface, and report it in `interface` (`opened`, `already_open`, `disabled` or `failed: reason`). A missing interface never stops the game from opening |
+| `daemon.listen` | leave `127.0.0.1:30125`, or another free port. Each `fxpilot.toml` has its own token, so two of them cannot share a running daemon: the second one gets an error and nothing is stopped |
 
 ### 3.1 Embedded database (optional)
 
@@ -177,7 +178,7 @@ Leave `embedded` out (or `false`) to keep using the MariaDB or MySQL already on 
 
 The **Banco de Dados** button in the interface (or `fxpilot.exe --config fxpilot.toml db-editor`) opens HeidiSQL already connected to the server database. It uses `db.editor` if set, otherwise HeidiSQL installed in Program Files, otherwise it downloads the portable HeidiSQL into `heidisql/` next to `fxpilot.toml`. It works with the embedded database and with an installed one.
 
-Next to `fxpilot.toml`, fxpilot writes the token (`.bridge-token`), the logs (`logs/`) and the database snapshots (`snapshots/`). Without `--config`, it looks for `fxpilot.toml` in the current folder.
+Next to `fxpilot.toml`, fxpilot writes the token (`.bridge-token`), the logs (`logs/`), the database snapshots (`snapshots/`) and the images saved by `call` (`screenshots/`). Without `--config`, it looks for `fxpilot.toml` in the current folder.
 
 ### 4. Build
 
@@ -300,6 +301,29 @@ The MCP only shows up after the client reloads its MCP servers (e.g., **Addition
 
 If the server is already running on its own, `fxpilot.exe --config fxpilot.toml install` only installs the bridge.
 
+### Without MCP (shell only)
+
+An agent that only has a shell does not need to write its own MCP client: `call` runs one tool and exits.
+
+```powershell
+$fx = "<repo>\target\release\fxpilot.exe"
+$toml = "<repo>\fxpilot.toml"
+
+& $fx --config $toml call                      # lists the tools, their arguments (* = required) and descriptions
+& $fx --config $toml call env_status
+'{"target":"server","action":"start"}' | & $fx --config $toml call env_control -
+& $fx --config $toml call game_connect         # opens FiveM and the interface, and joins the server
+
+Set-Content -Path args.json -Encoding utf8 -Value '{"target":"client","action":"start"}'
+& $fx --config $toml call env_control '@args.json'
+```
+
+The arguments are a JSON object: inline, `@file` (UTF-8), `-` (stdin) or omitted. **Windows PowerShell 5.1 strips the inner double quotes of arguments passed to executables**, so use `@file` or pipe to `-` instead of inline JSON. Keep `'@args.json'` quoted (a bare `@args` is PowerShell splatting). When piping text with accents, use `@file`.
+
+Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to `fxpilot.toml` and only the path is printed. If the tool fails, the message goes to stderr and the exit code is 1. Each call is a new process, so nothing is remembered between calls: pass `resource` to `nui_type`, or group the steps in one `game_run`.
+
+**Open the server and FiveM only through fxpilot** (`env_control`, `game_connect`). Never launch `FiveM.exe`, a `fivem://` link or the server `.bat` yourself: the game would float outside the interface, without logs.
+
 ## MCP tools
 
 | Group | Tools |
@@ -310,7 +334,7 @@ If the server is already running on its own, `fxpilot.exe --config fxpilot.toml 
 | Interface | `ui_open` |
 | Database | `db_query`, `db_snapshot`, `db_restore`, `db_snapshots` |
 
-`ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `env_control` only starts the database, server and client, so agents asked to "open fxpilot" should call `ui_open`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
+`ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `game_connect` and `env_control` (client/all) already open it along with the game (`client.open_ui`); call `ui_open` when the user asks only to open fxpilot, or when `interface` came back as `failed`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
 
 `game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs.
 
