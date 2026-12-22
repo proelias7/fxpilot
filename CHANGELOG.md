@@ -30,6 +30,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Corrigido
 
+- `env_control` com restart do banco podia falhar: o fxpilot subia o novo mysqld antes de o anterior terminar de sair e liberar os arquivos. Parar o banco agora espera o processo sair (até 40 s, sem matá-lo).
 - Interface: depois de "Download" ou "Try again", o aviso de atualização ficava até 60 s atrasado em relação ao daemon.
 - Interface: "Stop and restart", no aviso de atualização, encerrava também um banco ou servidor iniciado fora do fxpilot; agora para só os jogos e o que o fxpilot iniciou.
 - A interface não abria quando a pasta tinha `[` ou `]` no nome (o PowerShell os tratava como curinga), e a falha agora traz o erro do PowerShell na hora em vez de esperar 15 s.

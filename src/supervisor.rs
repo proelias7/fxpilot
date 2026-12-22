@@ -154,7 +154,15 @@ impl Supervisor {
         if !wait_port(&addr, false, 40).await {
             bail!("o banco não fechou a porta {addr} em 40 s");
         }
-        *self.db.lock().await = None;
+        // A porta fecha antes de o mysqld liberar os arquivos do InnoDB: espera o processo sair, sem matar.
+        // O lock é solto antes da espera para o status não travar.
+        let child = self.db.lock().await.take();
+        if let Some(mut child) = child
+            && timeout(Duration::from_secs(40), child.wait()).await.is_err()
+        {
+            self.db.lock().await.get_or_insert(child);
+            bail!("o processo do banco não saiu em 40 s depois de fechar a porta {addr}");
+        }
         Ok("banco parado")
     }
 
