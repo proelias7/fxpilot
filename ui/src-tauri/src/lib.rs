@@ -8,14 +8,18 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmRegisterThumbnail,
+    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_LCONTROL, VK_LMENU, keybd_event,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOP, LWA_ALPHA,
-    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    HWND_TOP, LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::w;
 
@@ -50,6 +54,105 @@ fn state_file() -> PathBuf {
 
 #[derive(Default)]
 struct Dock(Mutex<Option<Original>>);
+
+/// Imagem ao vivo do game no palco enquanto ele ainda carrega (miniatura do DWM).
+struct Live {
+    hwnd: isize,
+    thumb: isize,
+    /// Posição da janela do game antes de ir para trás do fxpilot.
+    rect: [i32; 4],
+}
+
+#[derive(Default)]
+struct Preview(Mutex<Option<Live>>);
+
+/// `game` está acima de `app` na ordem das janelas?
+unsafe fn is_above(game: HWND, app: HWND) -> bool {
+    let mut next = unsafe { GetWindow(app, GW_HWNDPREV) };
+    // Limite: a ordem pode mudar durante a leitura.
+    for _ in 0..500 {
+        match next {
+            Ok(h) if h == game => return true,
+            Ok(h) => next = unsafe { GetWindow(h, GW_HWNDPREV) },
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Mostra o game no palco antes de ele entrar no servidor. Trocar estilo, dono ou tamanho da janela dele
+/// durante o carregamento o trava; aqui ela só é movida, sem esperar resposta, para trás do fxpilot, e a
+/// imagem vem de uma miniatura do DWM. `rect` é relativo à área interna do fxpilot, em pixels físicos.
+/// Devolve false enquanto a janela do game não existe.
+#[tauri::command]
+fn preview_game(window: WebviewWindow, preview: State<Preview>, rect: Rect) -> Result<bool, String> {
+    let app = HWND(window.hwnd().map_err(|e| e.to_string())?.0 as *mut _);
+    let mut live = preview.0.lock().unwrap();
+    unsafe {
+        let game = FindWindowW(w!("grcWindow"), None).ok();
+        // Fechou, ou o FiveM recriou a janela: a miniatura antiga não serve mais.
+        if live.as_ref().is_some_and(|l| game.is_none_or(|g| g.0 as isize != l.hwnd)) {
+            let _ = DwmUnregisterThumbnail(live.take().unwrap().thumb);
+        }
+        let Some(game) = game else { return Ok(false) };
+        let mut r = RECT::default();
+        GetWindowRect(game, &mut r).map_err(|e| e.to_string())?;
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        let fresh = live.is_none();
+        if fresh {
+            let thumb = DwmRegisterThumbnail(app, game).map_err(|e| e.to_string())?;
+            *live = Some(Live { hwnd: game.0 as isize, thumb, rect: [r.left, r.top, r.right, r.bottom] });
+            grow_to_cover(&window, width, height);
+        }
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+            rcDestination: RECT { left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height },
+            fVisible: true.into(),
+            fSourceClientAreaOnly: true.into(),
+            ..Default::default()
+        };
+        DwmUpdateThumbnailProperties(live.as_ref().unwrap().thumb, &props).map_err(|e| e.to_string())?;
+        // Minimizada, a janela fica fora da tela: não persegue essa posição.
+        if window.is_minimized().unwrap_or(false) {
+            return Ok(true);
+        }
+        let mut a = RECT::default();
+        GetWindowRect(app, &mut a).map_err(|e| e.to_string())?;
+        let x = a.left + (a.right - a.left - width) / 2;
+        let y = a.top + (a.bottom - a.top - height) / 2;
+        if (r.left, r.top) != (x, y) || is_above(game, app) {
+            let had_focus = GetForegroundWindow() == game;
+            let _ = SetWindowPos(game, Some(app), x, y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
+            if had_focus {
+                let _ = SetForegroundWindow(app);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Aumenta o fxpilot para esconder a janela do game atrás dele, sem passar do monitor.
+fn grow_to_cover(window: &WebviewWindow, width: i32, height: i32) {
+    if window.is_maximized().unwrap_or(true) {
+        return;
+    }
+    let (Ok(outer), Ok(inner), Ok(Some(monitor))) = (window.outer_size(), window.inner_size(), window.current_monitor()) else { return };
+    let limit = monitor.work_area().size;
+    let missing = |game: i32, outer: u32, limit: u32| (game.max(0) as u32).min(limit).saturating_sub(outer);
+    let (dw, dh) = (missing(width, outer.width, limit.width), missing(height, outer.height, limit.height));
+    if dw > 0 || dh > 0 {
+        let _ = window.set_size(tauri::PhysicalSize::new(inner.width + dw, inner.height + dh));
+    }
+}
+
+/// Tira a miniatura do palco e devolve a posição que o game tinha.
+fn stop_preview(app: &AppHandle) -> Option<Live> {
+    let live = app.state::<Preview>().0.lock().unwrap().take()?;
+    unsafe {
+        let _ = DwmUnregisterThumbnail(live.thumb);
+    }
+    Some(live)
+}
 
 /// fxpilot.toml: FXPILOT_CONFIG ou o primeiro encontrado subindo a partir da pasta do executável.
 fn config_path() -> Result<PathBuf, String> {
@@ -130,6 +233,7 @@ fn place_control(window: &WebviewWindow, game: HWND, rect: &Rect) {
 fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(), String> {
     let app_hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
     let mut saved = dock.0.lock().unwrap();
+    let preview = stop_preview(window.app_handle());
     unsafe {
         // "grcWindow" é a classe da janela do GTA V / FiveM.
         let game = FindWindowW(w!("grcWindow"), None).map_err(|_| "game window not found; is FiveM open?")?;
@@ -142,8 +246,12 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
                 .filter(|o| o.hwnd == game.0 as isize);
             let mut r = RECT::default();
             GetWindowRect(game, &mut r).map_err(|e| e.to_string())?;
+            // O carregamento deixou a janela atrás do fxpilot: a posição original é a de antes disso.
+            let before = preview.filter(|l| l.hwnd == game.0 as isize).map_or([r.left, r.top, r.right, r.bottom], |l| {
+                [l.rect[0], l.rect[1], l.rect[0] + r.right - r.left, l.rect[1] + r.bottom - r.top]
+            });
             let style = left_over.map_or_else(|| GetWindowLongPtrW(game, GWL_STYLE), |o| o.style);
-            let rect = left_over.map_or([r.left, r.top, r.right, r.bottom], |o| o.rect);
+            let rect = left_over.map_or(before, |o| o.rect);
             let ex_style = left_over.map_or_else(|| GetWindowLongPtrW(game, GWL_EXSTYLE), |o| o.ex_style);
             // Transparente ao mouse: o game encaixado é um preview. Sem isso ele esconde o cursor
             // ao passar por cima e recebe os cliques do usuário enquanto o agente joga.
@@ -195,6 +303,12 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, rect: Rect) -> Result<(),
 }
 
 fn restore(app: &AppHandle) {
+    if let Some(l) = stop_preview(app) {
+        let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
+        unsafe {
+            let _ = SetWindowPos(HWND(l.hwnd as *mut _), Some(HWND_TOP), l.rect[0], l.rect[1], 0, 0, flags);
+        }
+    }
     if let Some(ctl) = app.get_webview_window("control") {
         let _ = ctl.hide();
     }
@@ -258,7 +372,8 @@ fn undock_game(app: AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .manage(Dock::default())
-        .invoke_handler(tauri::generate_handler![daemon_info, dock_game, undock_game, control_game])
+        .manage(Preview::default())
+        .invoke_handler(tauri::generate_handler![daemon_info, preview_game, dock_game, undock_game, control_game])
         .on_window_event(|window, event| {
             // Fechar o fxpilot não pode levar o game junto. A janela "control" fecha junto com a principal.
             if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {

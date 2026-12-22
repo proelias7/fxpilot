@@ -48,5 +48,7 @@ export const sendCommand = (command: string, client: boolean) => call<{ output?:
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export const dockGame = (rect: Rect) => invoke<void>("dock_game", { rect });
+/** Mostra o game no palco durante o carregamento. `rect` relativo à área interna da janela; false = a janela do game ainda não existe. */
+export const previewGame = (rect: Rect) => invoke<boolean>("preview_game", { rect });
 export const undockGame = () => invoke<void>("undock_game");
 export const controlGame = () => invoke<void>("control_game");

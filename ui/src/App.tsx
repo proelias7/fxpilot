@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Action, Source, Status, Target, control, dockGame, getLogs, getStatus, inTauri, openDbEditor, sendCommand, undockGame } from "./api";
+import { Action, Source, Status, Target, control, dockGame, getLogs, getStatus, inTauri, openDbEditor, previewGame, sendCommand, undockGame } from "./api";
 import { parseAnsi, stripAnsi } from "./ansi";
 
 const PROCS: { id: keyof Status; label: string }[] = [
@@ -159,18 +159,63 @@ export default function App() {
   };
 
   // Game encaixado: a janela do FiveM é posicionada sobre a área do palco e acompanha a janela.
-  const place = useCallback(async () => {
+  const stageRect = useCallback(() => {
     const el = stageRef.current;
-    if (!el) return;
+    if (!el) return null;
     const r = el.getBoundingClientRect();
     const width = Math.min(r.width, (r.height * 16) / 9);
     const height = (width * 9) / 16;
     const left = r.left + (r.width - width) / 2;
     const top = r.top + (r.height - height) / 2;
-    const origin = await getCurrentWindow().innerPosition();
     const k = window.devicePixelRatio;
-    await dockGame({ x: Math.round(origin.x + left * k), y: Math.round(origin.y + top * k), width: Math.round(width * k), height: Math.round(height * k) });
+    return { x: Math.round(left * k), y: Math.round(top * k), width: Math.round(width * k), height: Math.round(height * k) };
   }, []);
+
+  const place = useCallback(async () => {
+    const rect = stageRect();
+    if (!rect) return;
+    const origin = await getCurrentWindow().innerPosition();
+    await dockGame({ ...rect, x: origin.x + rect.x, y: origin.y + rect.y });
+  }, [stageRect]);
+
+  const clientUp = status?.client.running ?? false;
+  // Carregando: o palco mostra a imagem ao vivo da janela do game, que só é encaixada depois de entrar no servidor.
+  const loading = inTauri && clientUp && wantDock && !docked && !status?.client.loaded;
+  const [previewing, setPreviewing] = useState(false);
+
+  useEffect(() => {
+    if (!loading) return setPreviewing(false);
+    let live = true;
+    const show = async () => {
+      const rect = stageRect();
+      const shown = rect ? await previewGame(rect).catch(() => false) : false;
+      if (live) setPreviewing(shown);
+    };
+    void show();
+    const observer = new ResizeObserver(() => void show());
+    observer.observe(stageRef.current!);
+    const off = getCurrentWindow().onMoved(() => void show());
+    const watch = setInterval(show, 500);
+    return () => {
+      live = false;
+      clearInterval(watch);
+      observer.disconnect();
+      off.then((f) => f());
+    };
+  }, [loading, stageRect]);
+
+  // FiveM fechado: tira o que sobrou da miniatura e volta a encaixar na próxima abertura.
+  useEffect(() => {
+    if (!inTauri || !status || clientUp) return;
+    void undockGame();
+    setWantDock(localStorage.getItem("wantDock") !== "0");
+  }, [clientUp, status === null]);
+
+  // Solta o game só nesta abertura, para usar o menu do FiveM com o mouse.
+  const releasePreview = async () => {
+    setWantDock(false);
+    await undockGame();
+  };
 
   useEffect(() => {
     if (!docked) return;
@@ -193,8 +238,6 @@ export default function App() {
       off.forEach((p) => p.then((f) => f()));
     };
   }, [docked, place]);
-
-  const clientUp = status?.client.running ?? false;
 
   // Encaixa sozinho quando o FiveM está aberto. Se a janela do game ainda não existe, tenta de novo a cada leitura de estado.
   useEffect(() => {
@@ -250,7 +293,8 @@ export default function App() {
           <ul className="procs">
             {PROCS.map(({ id, label }) => {
               const p = status?.[id];
-              const state = !p ? "…" : !p.running ? "stopped" : p.owned ? "running" : "running, external";
+              // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
+              const state = !p ? "…" : !p.running ? "stopped" : p.owned || id === "client" ? "running" : "running, external";
               return (
                 <li key={id} className="proc" data-state={!p ? "unknown" : p.running ? "up" : "down"}>
                   <span className="dot" aria-hidden="true" />
@@ -286,16 +330,21 @@ export default function App() {
               </svg>
               Database
             </button>
+            {previewing && (
+              <button className="btn wide" onClick={releasePreview} title="Moves FiveM back to its own window so you can use its menu">
+                Show game window
+              </button>
+            )}
           </div>
         </aside>
 
-        <main className="stage" ref={stageRef} data-docked={docked ? "" : undefined}>
+        <main className="stage" ref={stageRef} data-docked={docked || previewing ? "" : undefined}>
           {!docked && (
             <div className="stage-empty">
               <h2>{clientUp ? "Game not docked" : "FiveM closed"}</h2>
               <p>
                 {clientUp
-                  ? !status?.client.loaded ? "The game is loading. It docks here once it joins the server." : wantDock ? "Looking for the game window to dock here." : "Dock the game to see it here. The agent plays without using your keyboard and mouse."
+                  ? !status?.client.loaded ? wantDock ? "Waiting for the game window." : "The game is loading in its own window. You can dock it once it joins the server." : wantDock ? "Looking for the game window to dock here." : "Dock the game to see it here. The agent plays without using your keyboard and mouse."
                   : "Start FiveM so the agent can play. It opens and joins the local server."}
               </p>
               {clientUp ? (
