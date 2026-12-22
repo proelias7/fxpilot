@@ -312,7 +312,7 @@ If the server is already running on its own, `fxpilot.exe --config fxpilot.toml 
 
 `ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `env_control` only starts the database, server and client, so agents asked to "open fxpilot" should call `ui_open`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
 
-`game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs.
+`game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs. When the last step is `nui_click`, `nui_key` or `command`, it also waits up to `settle_ms` (default 1000, 0 turns it off) for the interface to react and returns it in `screen`: the new `nui_snapshot`, the interfaces that opened or closed, or a note that nothing changed. The standalone `nui_click` and `nui_key` do the same, so the agent does not need a second call to see the result.
 
 ## Caveats
 
