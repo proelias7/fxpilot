@@ -57,7 +57,13 @@ export default function UpdateBar({ status }: { status: Status | null }) {
   const restart = async () => {
     setRestarting("Restarting fxpilot…");
     try {
-      if (owned) await control("all", "stop");
+      if (owned && status) {
+        // Um de cada vez: os jogos sempre (o FiveM abre pelo shell e nunca vem como owned); servidor e banco só se foi o fxpilot que iniciou.
+        for (const target of ["client2", "client", "server", "db"] as const) {
+          const p = status[target];
+          if (p?.running && (p.owned || target.startsWith("client"))) await control(target, "stop");
+        }
+      }
       await restartApp();
     } catch (e) {
       setConfirming(false);
