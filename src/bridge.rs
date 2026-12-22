@@ -56,7 +56,8 @@ impl Bridge {
         while let Ok(Ok(n)) = timeout(wait, sock.recv(&mut buf)).await {
             let text = String::from_utf8_lossy(&buf[n.min(4)..n]);
             out.push_str(text.strip_prefix("print ").unwrap_or(&text));
-            wait = Duration::from_millis(300);
+            // A resposta sai inteira quando o comando termina; uma saída grande vem em pacotes seguidos.
+            wait = Duration::from_millis(60);
         }
         Ok(out)
     }

@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::daemon::DaemonClient;
 use crate::db::Db;
 use crate::drawing::{Drawing, Drawings};
-use crate::game::{LogSource, Side};
+use crate::game::{LogSource, SETTLE_MS, Side};
 use crate::players::{Player, Players, RunStep};
 use anyhow::Result;
 use base64::Engine;
@@ -43,6 +43,9 @@ struct RunArgs {
     player: Player,
     /// Passos executados em ordem; para no primeiro que falhar. Cada um aceita o próprio `player`.
     steps: Vec<RunStep>,
+    /// Se o último passo for nui_click, nui_key ou command: quanto esperar (ms) a NUI reagir. A tela nova volta em
+    /// `screen` no resultado do passo (snapshot, ou interfaces que abriram/fecharam, ou "nada mudou"). Padrão 1000; 0 desliga.
+    settle_ms: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -67,6 +70,8 @@ struct ClickArgs {
     selector: Option<String>,
     /// Quanto esperar o elemento aparecer. Padrão 2000.
     timeout_ms: Option<u64>,
+    /// Depois da ação, quanto esperar (ms) a NUI reagir; a tela nova volta em `screen` (ou "nada mudou"). Padrão 1000; 0 desliga.
+    settle_ms: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -89,6 +94,8 @@ struct KeyArgs {
     player: Player,
     /// Escape, Enter, Tab, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight ou um caractere.
     key: String,
+    /// Depois da ação, quanto esperar (ms) a NUI reagir; a tela nova volta em `screen` (ou "nada mudou"). Padrão 1000; 0 desliga.
+    settle_ms: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -189,10 +196,10 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Cada passo aceita `player` (1 ou 2) no lugar do da chamada, para intercalar os dois num lote. Devolve o resultado de cada passo, o estado final do player da chamada (`state`; o do outro, se usado, em `state1`/`state2`) e os erros novos dos logs (server, client, nui; client2, nui2 do player 2). Prefira esta tool a várias chamadas soltas."
+        description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Cada passo aceita `player` (1 ou 2) no lugar do da chamada, para intercalar os dois num lote. Devolve o resultado de cada passo, o estado final do player da chamada (`state`; o do outro, se usado, em `state1`/`state2`) e os erros novos dos logs (server, client, nui; client2, nui2 do player 2). Se o último passo for nui_click, nui_key ou command, ele já traz em `screen` a NUI do player daquele passo depois da reação: não chame nui_snapshot em seguida. Prefira esta tool a várias chamadas soltas."
     )]
     async fn game_run(&self, Parameters(a): Parameters<RunArgs>) -> Result<CallToolResult, String> {
-        reply(Ok(self.with_pending(self.game.run(a.player, &a.steps).await)))
+        reply(Ok(self.with_pending(self.game.run(a.player, &a.steps, a.settle_ms.unwrap_or(SETTLE_MS)).await)))
     }
 
     #[tool(
@@ -237,10 +244,15 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Clica num elemento da NUI achado por texto visível ou seletor CSS. O clique é injetado no navegador da NUI: não move o cursor nem exige foco."
+        description = "Clica num elemento da NUI achado por texto visível ou seletor CSS. O clique é injetado no navegador da NUI: não move o cursor nem exige foco. Espera a NUI reagir e devolve em `screen` o snapshot novo (ou \"nada mudou\"): não precisa de nui_snapshot depois."
     )]
     async fn nui_click(&self, Parameters(a): Parameters<ClickArgs>) -> Result<CallToolResult, String> {
-        reply(self.game.get(a.player).nui_click(&a.resource, &a.text, &a.selector, a.timeout_ms.unwrap_or(2000)).await)
+        reply(
+            self.game
+                .get(a.player)
+                .nui_click(&a.resource, &a.text, &a.selector, a.timeout_ms.unwrap_or(2000), a.settle_ms.unwrap_or(SETTLE_MS))
+                .await,
+        )
     }
 
     #[tool(
@@ -251,10 +263,10 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Envia uma tecla à NUI que está com o foco do jogo (ex.: Escape para fechar, Enter para confirmar). Não edita campos de texto; para isso use nui_type."
+        description = "Envia uma tecla à NUI que está com o foco do jogo (ex.: Escape para fechar, Enter para confirmar). Não edita campos de texto; para isso use nui_type. Depois de um nui_click, devolve em `screen` a NUI clicada após a reação."
     )]
     async fn nui_key(&self, Parameters(a): Parameters<KeyArgs>) -> Result<CallToolResult, String> {
-        reply(self.game.get(a.player).nui_key(&a.key).await)
+        reply(self.game.get(a.player).nui_key(&a.key, a.settle_ms.unwrap_or(SETTLE_MS)).await)
     }
 
     #[tool(description = "Avalia JavaScript no contexto da NUI de uma resource e devolve o valor.")]

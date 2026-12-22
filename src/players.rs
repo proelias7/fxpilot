@@ -111,8 +111,8 @@ impl Players {
     }
 
     /// Roda os passos em ordem e para no primeiro que falhar. Devolve o resultado de cada um,
-    /// o estado final dos players usados e os erros novos dos logs.
-    pub async fn run(&self, player: Player, steps: &[RunStep]) -> Value {
+    /// o estado final dos players usados e os erros novos dos logs. `settle_ms` vale só para o último passo.
+    pub async fn run(&self, player: Player, steps: &[RunStep], settle_ms: u64) -> Value {
         let other = player.other();
         let mut involved = vec![player];
         if steps.iter().any(|s| s.player == Some(other)) {
@@ -128,7 +128,8 @@ impl Players {
         for (i, RunStep { player: own, step }) in steps.iter().enumerate() {
             let p = own.unwrap_or(player);
             let started = Instant::now();
-            let (ok, result) = match self.get(p).step(step).await {
+            let settle = if i + 1 == steps.len() { settle_ms } else { 0 };
+            let (ok, result) = match self.get(p).step(step, settle).await {
                 Ok(v) => (v.get("ok").and_then(Value::as_bool).unwrap_or(true), v),
                 Err(e) => (false, json!({ "error": format!("{e:#}") })),
             };
@@ -142,20 +143,27 @@ impl Players {
                 break;
             }
         }
+        // Estados e logs são independentes: lidos ao mesmo tempo.
+        let (state, other_state, logs) = tokio::join!(
+            self.get(player).state(),
+            async {
+                match involved.len() > 1 {
+                    true => Some(self.get(other).state().await),
+                    false => None,
+                }
+            },
+            futures_util::future::join_all(involved.iter().zip(&marks).map(|(p, marks)| self.get(*p).errors_since(marks))),
+        );
         let mut out = json!({
             "ok": stopped_at.is_none(),
             "steps": done,
             "stoppedAt": stopped_at,
-            "state": self.get(player).state().await,
+            "state": state,
         });
-        let mut errors = serde_json::Map::new();
-        for (p, marks) in involved.iter().zip(&marks) {
-            errors.extend(self.get(*p).errors_since(marks).await);
-        }
-        out["newErrors"] = Value::Object(errors);
-        if involved.len() > 1 {
+        out["newErrors"] = Value::Object(logs.into_iter().flatten().collect());
+        if let Some(other_state) = other_state {
             // "state1" ou "state2": o estado do player que não é o da chamada.
-            out[format!("state{}", other.number())] = self.get(other).state().await;
+            out[format!("state{}", other.number())] = other_state;
         }
         out
     }

@@ -22,6 +22,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - Interface: o game aparece no palco desde o menu e o carregamento, por uma miniatura ao vivo do Windows, com a janela dele atrás do fxpilot; o encaixe de verdade continua só depois de entrar no servidor, porque antes disso trava o carregamento. "Show game window" devolve a janela para usar o menu do FiveM.
 - Interface: o FiveM não aparece mais como "external" (ele sempre abre pelo shell do Windows, mesmo quando é o fxpilot que o abre).
 - Argumentos sobrando depois de um comando (que não seja `call`) agora dão erro.
+- `nui_click`, `nui_key` e o último passo do `game_run` (nui_click, nui_key ou command) esperam a NUI reagir (até `settle_ms`, padrão 1000; 0 desliga) e devolvem a tela nova em `screen`: o snapshot, as interfaces que abriram ou fecharam, ou "nada mudou". Poupa uma chamada de `nui_snapshot` por ação.
+- Menos espera fixa: `server_command` espera no máximo 1,5 s por um comando sem saída (antes 3 s) e 60 ms depois da resposta (antes 300 ms); `nui_wait`/`nui_click` conferem o elemento a cada 20 ms (antes 50 ms); o `game_run` lê o estado e os três logs ao mesmo tempo.
 - Instalação (README e prompt do site): o agente agora procura um fxpilot já instalado (passo 0) e, se achar, só configura o que falta, sem clonar, recompilar nem encerrar processos.
 - Interface: o botão Control saiu de cima do jogo e foi para a barra lateral esquerda, um por jogador.
 

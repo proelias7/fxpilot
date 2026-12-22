@@ -158,6 +158,22 @@ const VISIBLE_TEXT: &str = r#"
   const text = visibleText().join(' ');
   return text ? { chars: text.length, preview: text.slice(0, 80) } : null;"#;
 
+// Conta as mutações do DOM da página (o observador fica instalado) e diz há quantos ms foi a última.
+const WATCH: &str = r#"
+  const w = window.__fxpilotWatch || (window.__fxpilotWatch = { n: 0, at: performance.now() });
+  if (!w.obs && document.documentElement) {
+    w.obs = new MutationObserver(() => { w.n++; w.at = performance.now(); });
+    w.obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+  }
+  return { n: w.n, idle: Math.round(performance.now() - w.at) };"#;
+
+/// Quanto esperar a NUI reagir depois de uma ação, por padrão.
+pub const SETTLE_MS: u64 = 1000;
+/// Sem mutações por este tempo, a página terminou de reagir.
+const QUIET: Duration = Duration::from_millis(120);
+/// Intervalo das conferências feitas daqui (no lado da página os timers podem estar estrangulados).
+const POLL: Duration = Duration::from_millis(20);
+
 /// Monta uma função JS autoexecutável com os helpers de visibilidade e os argumentos dados.
 fn js(body: &str, args: &Value) -> String {
     format!("((args) => {{ {SHOWN} {body} }})({args})")
@@ -275,7 +291,8 @@ impl Game {
 
     /// Comando no console do servidor (RCON local), com a saída sem códigos de cor.
     pub async fn server_command(&self, command: &str) -> Result<Value> {
-        let out = self.bridge.rcon(command, Duration::from_secs(3)).await?;
+        // O FXServer responde quando o comando termina; comandos sem saída não respondem e custam só esta espera.
+        let out = self.bridge.rcon(command, Duration::from_millis(1500)).await?;
         Ok(json!({ "output": clean(out.trim()) }))
     }
 
@@ -301,12 +318,109 @@ impl Game {
             if Instant::now() >= deadline {
                 bail!("elemento não encontrado na NUI '{resource}' ({})", text.as_deref().or(selector.as_deref()).unwrap_or(""));
             }
-            sleep(Duration::from_millis(50)).await;
+            sleep(POLL).await;
         }
     }
 
-    pub async fn nui_click(&self, resource: &str, text: &Option<String>, selector: &Option<String>, timeout_ms: u64) -> Result<Value> {
+    /// Contador de mutações do DOM da NUI e ms desde a última. Instala o observador na primeira vez.
+    async fn watch(&self, resource: &str) -> Result<(u64, u64)> {
+        let v = self.cdp.eval(resource, &js(WATCH, &Value::Null)).await?;
+        Ok((v["n"].as_u64().unwrap_or(0), v["idle"].as_u64().unwrap_or(0)))
+    }
+
+    /// Espera a NUI de `resource` reagir a uma ação (o DOM mudar e ficar quieto), até `settle_ms`,
+    /// e devolve o snapshot novo. Sem mudança, diz isso: o agente não precisa pedir outro snapshot.
+    async fn settle(&self, resource: &str, before: u64, settle_ms: u64) -> Value {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(settle_ms);
+        let mut changed;
+        loop {
+            match self.watch(resource).await {
+                Ok((n, idle)) => {
+                    changed = n != before;
+                    if changed && idle >= QUIET.as_millis() as u64 {
+                        break;
+                    }
+                }
+                // A página recarregou ou a NUI saiu: também é reação.
+                Err(_) => {
+                    changed = true;
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            sleep(POLL).await;
+        }
+        let ms = started.elapsed().as_millis() as u64;
+        if !changed {
+            return json!({ "resource": resource, "changed": false, "ms": ms, "note": format!("nada mudou na NUI de '{resource}' em {settle_ms} ms") });
+        }
+        match self.nui_snapshot(resource).await {
+            Ok(snapshot) => json!({ "resource": resource, "changed": true, "ms": ms, "snapshot": snapshot }),
+            Err(e) => json!({ "resource": resource, "changed": true, "ms": ms, "error": format!("{e:#}") }),
+        }
+    }
+
+    /// Resources com texto visível agora, e quantos caracteres.
+    async fn visible(&self) -> Result<Vec<(String, Value)>> {
+        let names = self.cdp.resources().await?;
+        let expr = js(VISIBLE_TEXT, &Value::Null);
+        let results = futures_util::future::join_all(names.iter().map(|n| self.cdp.eval(n, &expr))).await;
+        Ok(names.into_iter().zip(results).filter_map(|(n, r)| r.ok().filter(|v| !v.is_null()).map(|v| (n, v))).collect())
+    }
+
+    /// Depois de um comando: espera alguma interface abrir ou fechar (até `settle_ms`) e devolve o
+    /// snapshot das que abriram. HUDs que só mudam de texto não contam.
+    async fn settle_any(&self, before: &[String], settle_ms: u64) -> Value {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(settle_ms);
+        let (mut opened, mut closed) = (Vec::new(), Vec::new());
+        loop {
+            if let Ok(now) = self.visible().await {
+                let names: Vec<String> = now.into_iter().map(|(n, _)| n).collect();
+                opened = names.iter().filter(|n| !before.contains(n)).cloned().collect();
+                closed = before.iter().filter(|n| !names.contains(n)).cloned().collect();
+                if !opened.is_empty() || !closed.is_empty() {
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        if opened.is_empty() && closed.is_empty() {
+            let ms = started.elapsed().as_millis() as u64;
+            return json!({ "changed": false, "ms": ms, "note": format!("nenhuma interface abriu ou fechou em {settle_ms} ms") });
+        }
+        // A interface acabou de aparecer: dá um instante para ela terminar de montar.
+        sleep(QUIET).await;
+        let mut snapshots = serde_json::Map::new();
+        for name in opened.iter().take(2) {
+            if let Ok(snap) = self.nui_snapshot(name).await {
+                snapshots.insert(name.clone(), snap);
+            }
+        }
+        json!({ "changed": true, "ms": started.elapsed().as_millis() as u64, "opened": opened, "closed": closed, "snapshots": snapshots })
+    }
+
+    async fn visible_names(&self) -> Vec<String> {
+        self.visible().await.map(|v| v.into_iter().map(|(n, _)| n).collect()).unwrap_or_default()
+    }
+
+    /// Clica no elemento. Com `settle_ms` > 0, espera a NUI reagir e devolve a tela nova em `screen`.
+    pub async fn nui_click(
+        &self,
+        resource: &str,
+        text: &Option<String>,
+        selector: &Option<String>,
+        timeout_ms: u64,
+        settle_ms: u64,
+    ) -> Result<Value> {
         let el = self.nui_locate(resource, text, selector, timeout_ms).await?;
+        let before = if settle_ms > 0 { self.watch(resource).await.ok().map(|(n, _)| n) } else { None };
         let (x, y) = (el["x"].clone(), el["y"].clone());
         self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
         self.cdp
@@ -316,7 +430,10 @@ impl Game {
             .call("Input.dispatchMouseEvent", json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }))
             .await?;
         *self.last_nui.lock().unwrap() = Some(resource.to_string());
-        Ok(json!({ "clicked": el }))
+        match before {
+            Some(n) => Ok(json!({ "clicked": el, "screen": self.settle(resource, n, settle_ms).await })),
+            None => Ok(json!({ "clicked": el })),
+        }
     }
 
     /// Acrescenta texto a um campo da NUI: o do seletor, ou o último clicado.
@@ -328,7 +445,21 @@ impl Game {
         self.cdp.eval(&resource, &js(TYPE, &json!({ "selector": selector, "text": text }))).await
     }
 
-    pub async fn nui_key(&self, key: &str) -> Result<Value> {
+    /// Tecla na NUI. Com `settle_ms` > 0 e uma NUI já clicada, espera ela reagir e devolve a tela nova em `screen`.
+    pub async fn nui_key(&self, key: &str, settle_ms: u64) -> Result<Value> {
+        let resource = self.last_nui.lock().unwrap().clone().filter(|_| settle_ms > 0);
+        let before = match &resource {
+            Some(r) => self.watch(r).await.ok().map(|(n, _)| n),
+            None => None,
+        };
+        let mut result = self.key_event(key).await?;
+        if let (Some(r), Some(n)) = (resource, before) {
+            result["screen"] = self.settle(&r, n, settle_ms).await;
+        }
+        Ok(result)
+    }
+
+    async fn key_event(&self, key: &str) -> Result<Value> {
         let (code, vk, text): (&str, u32, Option<String>) = match key {
             "Escape" => ("Escape", 27, None),
             "Enter" => ("Enter", 13, Some("\r".into())),
@@ -363,17 +494,14 @@ impl Game {
 
     /// Resources cuja NUI tem texto visível agora (inclui HUDs).
     pub async fn nui_list(&self) -> Result<Value> {
-        let names = self.cdp.resources().await?;
-        let expr = js(VISIBLE_TEXT, &Value::Null);
-        let results = futures_util::future::join_all(names.iter().map(|n| self.cdp.eval(n, &expr))).await;
-        let visible: Vec<Value> = names
-            .iter()
-            .zip(results)
-            .filter_map(|(n, r)| {
-                r.ok().filter(|v| !v.is_null()).map(|v| json!({ "resource": n, "chars": v["chars"], "preview": v["preview"] }))
-            })
+        let loaded = self.cdp.resources().await?.len();
+        let visible: Vec<Value> = self
+            .visible()
+            .await?
+            .into_iter()
+            .map(|(n, v)| json!({ "resource": n, "chars": v["chars"], "preview": v["preview"] }))
             .collect();
-        Ok(json!({ "visible": visible, "loaded": names.len() }))
+        Ok(json!({ "visible": visible, "loaded": loaded }))
     }
 
     /// JPEG em base64 do cenário do jogo, via screenshot-basic (a NUI não entra na captura).
@@ -478,38 +606,37 @@ impl Game {
     /// Cursores atuais dos logs; o do servidor só com `server`.
     pub async fn marks(&self, server: bool) -> Marks {
         // Conecta antes de ler o cursor: ao conectar, o DevTools reenvia mensagens antigas do console.
-        let _ = self.cdp.resources().await;
-        Marks {
+        // O servidor (HTTP) corre em paralelo com o DevTools e o arquivo do client.
+        let server = async {
             // "since" enorme: a rota devolve só o cursor atual.
-            server: match server {
-                true => {
-                    self.bridge.server("logs", &json!({ "since": 1_000_000_000_000_000u64 })).await.ok().and_then(|r| r["cursor"].as_u64())
-                }
-                false => None,
-            },
-            client: client_log(self.player, None).ok().map(|(_, cursor)| cursor),
-            nui: self.cdp.console.lock().unwrap().seq,
-        }
+            if !server {
+                return None;
+            }
+            self.bridge.server("logs", &json!({ "since": 1_000_000_000_000_000u64 })).await.ok().and_then(|r| r["cursor"].as_u64())
+        };
+        let local = async {
+            let _ = self.cdp.resources().await;
+            (client_log(self.player, None).ok().map(|(_, cursor)| cursor), self.cdp.console.lock().unwrap().seq)
+        };
+        let (server, (client, nui)) = tokio::join!(server, local);
+        Marks { server, client, nui }
     }
 
     /// Linhas com cara de erro que apareceram nos logs depois de `marks`.
     pub async fn errors_since(&self, marks: &Marks) -> serde_json::Map<String, Value> {
-        let mut out = serde_json::Map::new();
-        for (name, source, since) in [
+        let sources = [
             ("server", LogSource::Server, marks.server),
             (self.player.client_name(), LogSource::Client, marks.client),
             (self.player.nui_name(), LogSource::Nui, Some(marks.nui)),
-        ] {
-            let Some(since) = since else { continue };
-            if let Ok((lines, _)) = self.log_lines(source, Some(since)).await {
-                let errors: Vec<String> =
-                    lines.into_iter().filter(|l| is_error(l)).take(20).map(|l| l.chars().take(300).collect()).collect();
-                if !errors.is_empty() {
-                    out.insert(name.into(), json!(errors));
-                }
-            }
-        }
-        out
+        ];
+        let reads = futures_util::future::join_all(sources.iter().map(|&(name, source, since)| async move {
+            let since = since?;
+            let (lines, _) = self.log_lines(source, Some(since)).await.ok()?;
+            let errors: Vec<String> = lines.into_iter().filter(|l| is_error(l)).take(20).map(|l| l.chars().take(300).collect()).collect();
+            (!errors.is_empty()).then(|| (name.to_string(), json!(errors)))
+        }))
+        .await;
+        reads.into_iter().flatten().collect()
     }
 
     /// Estado do player, ou o erro no lugar dele.
@@ -517,10 +644,21 @@ impl Game {
         self.client("state", json!({})).await.unwrap_or_else(|e| json!({ "error": format!("{e:#}") }))
     }
 
-    pub async fn step(&self, step: &Step) -> Result<Value> {
+    /// Executa um passo. `settle_ms` > 0 (só no último passo do game_run) faz cliques, teclas e
+    /// comandos esperarem a NUI reagir e devolverem a tela nova em `screen`.
+    pub async fn step(&self, step: &Step, settle_ms: u64) -> Result<Value> {
         match step {
             Step::Lua { code, side } => self.lua(*side, code).await,
-            Step::Command { command } => self.client("command", json!({ "command": command })).await,
+            Step::Command { command } => {
+                let before = if settle_ms > 0 { Some(self.visible_names().await) } else { None };
+                let mut result = self.client("command", json!({ "command": command })).await?;
+                if let Some(before) = before
+                    && result.is_object()
+                {
+                    result["screen"] = self.settle_any(&before, settle_ms).await;
+                }
+                Ok(result)
+            }
             Step::Controls { controls, ms } => self.client("controls", json!({ "controls": controls, "ms": ms })).await,
             Step::GoTo { x, y, z, dx, dy, speed, timeout_ms } => {
                 self.client("go_to", json!({ "x": x, "y": y, "z": z, "dx": dx, "dy": dy, "speed": speed, "timeoutMs": timeout_ms })).await
@@ -531,13 +669,13 @@ impl Game {
                 Ok(json!({ "ok": true }))
             }
             Step::NuiClick { resource, text, selector, timeout_ms } => {
-                self.nui_click(resource, text, selector, timeout_ms.unwrap_or(2000)).await
+                self.nui_click(resource, text, selector, timeout_ms.unwrap_or(2000), settle_ms).await
             }
             Step::NuiWait { resource, text, selector, timeout_ms } => {
                 self.nui_locate(resource, text, selector, timeout_ms.unwrap_or(5000)).await
             }
             Step::NuiType { text, resource, selector } => self.nui_type(resource, selector, text).await,
-            Step::NuiKey { key } => self.nui_key(key).await,
+            Step::NuiKey { key } => self.nui_key(key, settle_ms).await,
             Step::NuiEval { resource, code } => Ok(json!({ "value": self.cdp.eval(resource, code).await? })),
         }
     }
