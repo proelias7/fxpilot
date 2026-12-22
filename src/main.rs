@@ -13,6 +13,7 @@ mod profile;
 mod supervisor;
 mod ui;
 mod update;
+mod updater;
 
 use anyhow::{Result, bail};
 use std::path::PathBuf;

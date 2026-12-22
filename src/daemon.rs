@@ -6,6 +6,7 @@ use crate::game::{Game, LogSource};
 use crate::logbuf::clean;
 use crate::proc::NoWindow;
 use crate::supervisor::Supervisor;
+use crate::updater::Updater;
 use anyhow::{Context, Result};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{Method, StatusCode};
@@ -24,6 +25,7 @@ struct App {
     token: String,
     game: Game,
     sup: Supervisor,
+    updater: Updater,
 }
 
 #[derive(Deserialize)]
@@ -128,10 +130,26 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
     reply(app.game.logs(source, q.since, q.contains.as_deref(), limit).await)
 }
 
+/// Situação da atualização; a primeira consulta do processo já dispara a verificação em segundo plano.
+async fn update_status(State(app): State<Arc<App>>) -> Response {
+    Json(app.updater.status()).into_response()
+}
+
+async fn update_check(State(app): State<Arc<App>>) -> Response {
+    Json(app.updater.check()).into_response()
+}
+
+async fn update_download(State(app): State<Arc<App>>) -> Response {
+    Json(app.updater.download()).into_response()
+}
+
 pub async fn run(cfg: Arc<Config>) -> Result<()> {
     // Sobra de uma queda: se o FiveM não está aberto, devolve as configurações gráficas do usuário.
     crate::profile::restore_if_closed(&cfg).await;
-    let app = Arc::new(App { cfg: cfg.clone(), token: cfg.token()?, game: Game::new(cfg.clone())?, sup: Supervisor::new(cfg.clone()) });
+    // Criado na partida: guarda o caminho do executável antes de qualquer troca.
+    let updater = Updater::new(&cfg);
+    let app =
+        Arc::new(App { cfg: cfg.clone(), token: cfg.token()?, game: Game::new(cfg.clone())?, sup: Supervisor::new(cfg.clone()), updater });
     let router = Router::new()
         .route("/status", get(status))
         .route("/version", get(version))
@@ -141,6 +159,9 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
         .route("/command", post(command))
         .route("/db-editor", post(db_editor))
         .route("/client-command", post(client_command))
+        .route("/update", get(update_status))
+        .route("/update/check", post(update_check))
+        .route("/update/download", post(update_download))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())
         .with_state(app);

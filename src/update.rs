@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
@@ -24,9 +24,10 @@ const UI_EXE: &str = "fxpilot-ui.exe";
 /// Intervalo mínimo entre duas consultas ao release, em segundos.
 const INTERVAL: u64 = 6 * 60 * 60;
 
+/// Manifesto já validado do release (só sai de `parse_manifest`).
 #[derive(Deserialize)]
-struct Manifest {
-    version: String,
+pub struct Manifest {
+    pub version: String,
     tag: String,
     archive: String,
     #[serde(rename = "archiveSHA")]
@@ -46,19 +47,47 @@ struct State {
 /// Dispara a verificação em segundo plano. Devolve None quando ela não se aplica a esta execução.
 /// Quem encerra logo em seguida pode esperar o handle; os demais só o descartam.
 pub fn spawn_check(cfg: &Config) -> Option<JoinHandle<()>> {
-    if !cfg!(windows) || std::env::var_os("FXPILOT_NO_UPDATE").is_some() || !cfg.update.auto {
-        return None;
-    }
     // Guardado agora: depois da troca o executável em execução passa a se chamar *.old.
-    let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok()?;
-    if skip_path(&exe) {
+    let exe = running_exe();
+    if disabled_reason(cfg, exe.as_deref()).is_some() {
         return None;
     }
+    let exe = exe?;
     Some(tokio::spawn(async move {
         if let Err(e) = check(&exe).await {
             eprintln!("fxpilot: atualização automática falhou: {e:#}");
         }
     }))
+}
+
+/// Caminho real do executável em execução. Capturar na partida, antes de qualquer troca.
+pub fn running_exe() -> Option<PathBuf> {
+    std::env::current_exe().and_then(std::fs::canonicalize).ok()
+}
+
+/// Por que esta execução não se atualiza (texto em inglês: aparece na interface). None = pode atualizar.
+pub fn disabled_reason(cfg: &Config, exe: Option<&Path>) -> Option<&'static str> {
+    if !cfg!(windows) {
+        return Some("updates are only available on Windows");
+    }
+    if std::env::var_os("FXPILOT_NO_UPDATE").is_some() {
+        return Some("disabled by the FXPILOT_NO_UPDATE environment variable");
+    }
+    if !cfg.update.auto {
+        return Some("disabled by [update] auto = false in fxpilot.toml");
+    }
+    let Some(exe) = exe else { return Some("could not locate the running executable") };
+    if !skip_path(exe) {
+        return None;
+    }
+    let path = normalize(exe);
+    Some(if path.contains("/.fxmind/tools/fxpilot/") {
+        "this install is managed by fxmind"
+    } else if path.contains("/target/") {
+        "this is a cargo build"
+    } else {
+        "the executable is not named fxpilot.exe"
+    })
 }
 
 fn normalize(path: &Path) -> String {
@@ -148,7 +177,7 @@ async fn check(exe: &Path) -> Result<()> {
     if is_fresh(state.checks.get(&key).copied(), now()) {
         return Ok(());
     }
-    let result = update(exe_dir, &data).await;
+    let result = update(exe).await;
     // Gravado só no fim: se o processo fechar no meio do download, a próxima partida tenta de novo.
     state.checks.insert(key, now());
     std::fs::write(&state_path, serde_json::to_string(&state)?).with_context(|| format!("não gravei {}", state_path.display()))?;
@@ -164,25 +193,51 @@ async fn run(program: &str, cmd: &mut Command) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-async fn update(exe_dir: &Path, data: &Path) -> Result<()> {
+/// Consulta e valida o manifesto do release mais novo.
+pub async fn fetch_latest() -> Result<Manifest> {
     let url = format!("{RELEASES}/latest/download/{MANIFEST}");
     let text = run("curl.exe", Command::new("curl.exe").args(["-fsSL", "--max-time", "20", &url])).await?;
-    let manifest = parse_manifest(&String::from_utf8_lossy(&text))?;
-    if !is_newer(&manifest.version, env!("CARGO_PKG_VERSION")) {
-        return Ok(());
+    parse_manifest(&String::from_utf8_lossy(&text))
+}
+
+/// O fxpilot.exe em disco já é o do manifesto? (outra execução pode ter trocado os arquivos).
+pub fn on_disk(manifest: &Manifest, exe: &Path) -> bool {
+    exe.parent().is_some_and(|dir| verify(&dir.join(CORE_EXE), &manifest.files[CORE_EXE]).is_ok())
+}
+
+/// Espera a trava de atualização por até `max`; a atualização silenciosa de outro processo pode estar baixando.
+pub async fn wait_lock(exe: &Path, max: Duration) -> Result<File> {
+    let data = data_dir(exe.parent().context("executável sem pasta")?);
+    std::fs::create_dir_all(&data).with_context(|| format!("não criei {}", data.display()))?;
+    let lock = File::create(data.join("update.lock")).context("não criei a trava de atualização")?;
+    let deadline = Instant::now() + max;
+    while lock.try_lock().is_err() {
+        ensure!(Instant::now() < deadline, "outra atualização está em andamento");
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    // Outra execução já pode ter trocado os arquivos enquanto este processo (antigo) seguia aberto.
-    if verify(&exe_dir.join(CORE_EXE), &manifest.files[CORE_EXE]).is_ok() {
-        return Ok(());
-    }
-    let staging = data.join("updates").join(&manifest.version);
+    Ok(lock)
+}
+
+/// Baixa, confere e troca os executáveis pelos do manifesto. Quem chama segura a `update.lock`.
+pub async fn download(manifest: &Manifest, exe: &Path) -> Result<()> {
+    let exe_dir = exe.parent().context("executável sem pasta")?;
+    let staging = data_dir(exe_dir).join("updates").join(&manifest.version);
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).with_context(|| format!("não criei {}", staging.display()))?;
-    let result = install(&manifest, exe_dir, &staging).await;
+    let result = install(manifest, exe_dir, &staging).await;
     let _ = std::fs::remove_dir_all(&staging);
     result?;
     eprintln!("fxpilot v{} instalado; vale na próxima vez que o fxpilot abrir", manifest.version);
     Ok(())
+}
+
+async fn update(exe: &Path) -> Result<()> {
+    let manifest = fetch_latest().await?;
+    // Outra execução já pode ter trocado os arquivos enquanto este processo (antigo) seguia aberto.
+    if !is_newer(&manifest.version, env!("CARGO_PKG_VERSION")) || on_disk(&manifest, exe) {
+        return Ok(());
+    }
+    download(&manifest, exe).await
 }
 
 /// Baixa o zip, confere os hashes e troca os executáveis.
