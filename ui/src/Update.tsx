@@ -9,28 +9,32 @@ export default function UpdateBar({ status }: { status: Status | null }) {
   const [confirming, setConfirming] = useState(false);
   const [restarting, setRestarting] = useState<string | null>(null);
 
+  const busy = info?.state === "checking" || info?.state === "downloading";
+  const loaded = info !== null;
+
+  // Refaz o ciclo quando o estado muda: senão o timer de 60 s agendado antes do Download continua valendo.
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
+    const next = busy ? 2000 : 60_000;
     const tick = async (first: boolean) => {
-      let next = 60_000;
       try {
         const u = await (first ? checkUpdate() : getUpdate());
         if (!live) return;
         setInfo(u);
-        if (u.state === "checking" || u.state === "downloading") next = 2000;
       } catch {
         // Daemon fora do ar ou antigo: o status já avisa. Tenta a consulta nova de novo depois.
         if (first) return void (timer = setTimeout(() => live && tick(true), 5000));
       }
       if (live) timer = setTimeout(() => tick(false), next);
     };
-    tick(true);
+    if (loaded) timer = setTimeout(() => tick(false), next);
+    else tick(true);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, []);
+  }, [busy, loaded]);
 
   if (!info || !info.latest) return null;
   const { state, latest, current } = info;
