@@ -103,6 +103,11 @@ impl Players {
         Ok(Self { one: Game::new(cfg.clone(), bridge.clone(), Player::One)?, two: Game::new(cfg, bridge, Player::Two)? })
     }
 
+    /// Pedido ao próprio simulador; só vale numa config simulada.
+    pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
+        self.one.bridge.sim(route, body).await
+    }
+
     pub fn get(&self, player: Player) -> &Game {
         match player {
             Player::One => &self.one,

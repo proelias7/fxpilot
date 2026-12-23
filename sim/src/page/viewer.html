@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>fxpilot simulator</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #14161a; color: #e8e4dc; font: 14px system-ui, sans-serif }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab }
+  nav { position: fixed; right: 12px; top: 12px; display: flex; gap: 6px }
+  button { font: inherit; color: inherit; background: #22252b; border: 1px solid #3a3e46; border-radius: 6px; padding: 6px 12px; cursor: pointer }
+  button:focus-visible { outline: 2px solid #f78135; outline-offset: 2px }
+  button[aria-pressed=true] { border-color: #f78135; color: #f78135 }
+  p { position: fixed; inset: 0; margin: auto; height: 1.5em; text-align: center }
+</style>
+<canvas></canvas>
+<p hidden>No player in the simulator yet.</p>
+<nav>
+  <button data-player="1" aria-pressed="true">Player 1</button>
+  <button data-player="2" aria-pressed="false">Player 2</button>
+  <button id="follow" aria-pressed="true">Follow</button>
+</nav>
+<script src="plan.js"></script>
+<script>
+  const canvas = document.querySelector('canvas')
+  const follow = document.getElementById('follow')
+  let player = 1
+  let scale = 8
+  let center
+  let world
+  const following = () => follow.getAttribute('aria-pressed') === 'true'
+  const paint = () => {
+    document.querySelector('p').hidden = world !== null
+    if (!world) return void canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height)
+    if (following() || !center) center = { x: world.x, y: world.y }
+    drawWorld(canvas.getContext('2d'), world, scale * devicePixelRatio, center)
+  }
+  const size = () => {
+    canvas.width = innerWidth * devicePixelRatio
+    canvas.height = innerHeight * devicePixelRatio
+    if (world !== undefined) paint()
+  }
+  const poll = async () => {
+    try {
+      world = await (await fetch(`world.json?player=${player}&radius=200`)).json()
+      paint()
+    } catch {}
+    setTimeout(poll, 200)
+  }
+  addEventListener('resize', size)
+  canvas.addEventListener('wheel', (event) => {
+    event.preventDefault()
+    scale = Math.max(1, Math.min(80, scale * Math.exp(-event.deltaY / 500)))
+    paint()
+  }, { passive: false })
+  canvas.addEventListener('pointerdown', (event) => canvas.setPointerCapture(event.pointerId))
+  canvas.addEventListener('pointermove', (event) => {
+    if (!event.buttons || !center) return
+    follow.setAttribute('aria-pressed', 'false')
+    center = { x: center.x - event.movementX / scale, y: center.y + event.movementY / scale }
+    paint()
+  })
+  follow.addEventListener('click', () => {
+    follow.setAttribute('aria-pressed', String(!following()))
+    paint()
+  })
+  for (const button of document.querySelectorAll('[data-player]')) {
+    button.addEventListener('click', () => {
+      player = Number(button.dataset.player)
+      center = undefined
+      for (const each of document.querySelectorAll('[data-player]')) each.setAttribute('aria-pressed', String(each === button))
+    })
+  }
+  size()
+  void poll()
+</script>
+</html>

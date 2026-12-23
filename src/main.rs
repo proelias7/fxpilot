@@ -15,6 +15,7 @@ mod mcp;
 mod players;
 mod proc;
 mod profile;
+mod sim;
 mod supervisor;
 mod ui;
 mod update;

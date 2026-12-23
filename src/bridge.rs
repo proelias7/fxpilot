@@ -1,7 +1,7 @@
 //! Lado servidor da bridge: instala a resource, fala RCON e chama as rotas HTTP dela.
 
 use crate::config::Config;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 /// A resource vai embutida no binário e é copiada para o servidor na instalação.
-const FILES: [(&str, &str); 5] = [
+pub const FILES: [(&str, &str); 5] = [
     ("fxmanifest.lua", include_str!("../bridge/agent_bridge/fxmanifest.lua")),
     ("shared.lua", include_str!("../bridge/agent_bridge/shared.lua")),
     ("server.lua", include_str!("../bridge/agent_bridge/server.lua")),
@@ -31,7 +31,8 @@ impl Bridge {
         Ok(Self {
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             token: cfg.token()?,
-            rcon_password: cfg.convar("rcon_password")?,
+            // O simulador usa o token no lugar da senha: o cfg do servidor pode nem ter RCON.
+            rcon_password: if cfg.simulated { cfg.token()? } else { cfg.convar("rcon_password")? },
             last_install: Mutex::new(None),
             cfg,
         })
@@ -63,12 +64,22 @@ impl Bridge {
     }
 
     fn files_current(&self) -> bool {
+        if self.cfg.simulated {
+            return true;
+        }
         let dir = self.cfg.server.dir.join(&self.cfg.server.bridge_dir).join("agent_bridge");
         FILES.iter().all(|(name, content)| std::fs::read_to_string(dir.join(name)).is_ok_and(|c| c == *content))
     }
 
     /// Copia a resource (se mudou), define o token e dá `ensure`. Chamadas em sequência são ignoradas por 5 s.
     pub async fn install(&self) -> Result<String> {
+        // No simulador a bridge já sobe com ele: se não responde, ele é que não está no ar.
+        if self.cfg.simulated {
+            bail!(
+                "o simulador em {} não respondeu; suba-o com env_control (sim, start) ou game_connect com env \"sim\"",
+                self.cfg.server.endpoint
+            );
+        }
         let mut last = self.last_install.lock().await;
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
             return Ok("instalada há instantes".into());
@@ -105,15 +116,26 @@ impl Bridge {
     }
 
     async fn post(&self, route: &str, body: &Value) -> Result<Value> {
+        self.send(&format!("agent_bridge/{route}"), body).await
+    }
+
+    /// Pedido ao próprio simulador (conectar player, banco, log do client), fora de qualquer resource.
+    pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
+        self.send(&format!("sim/{route}"), body).await.with_context(|| format!("simulador ({route})"))
+    }
+
+    async fn send(&self, path: &str, body: &Value) -> Result<Value> {
         let res = self
             .http
-            .post(format!("http://{}/agent_bridge/{route}", self.cfg.server.endpoint))
+            .post(format!("http://{}/{path}", self.cfg.server.endpoint))
             .header("x-agent-token", &self.token)
             .json(body)
             .send()
             .await?;
         if !res.status().is_success() {
-            bail!("a bridge respondeu {}", res.status());
+            let status = res.status();
+            let error = res.json::<Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string));
+            bail!("{}", error.unwrap_or_else(|| format!("a bridge respondeu {status}")));
         }
         Ok(res.json().await?)
     }

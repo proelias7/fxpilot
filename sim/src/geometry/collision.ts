@@ -1,0 +1,158 @@
+import type { Vec3 } from './rsc.ts'
+
+/** Lado das células da grade, em metros. */
+const CELL = 2
+/** Uma face menos inclinada que isto (componente z da normal) é chão; as outras são parede ou teto. */
+export const WALKABLE = 0.6
+
+export interface Hit {
+  readonly point: Vec3
+  readonly normal: Vec3
+  readonly distance: number
+}
+
+/** A colisão de um arquivo de mapa: triângulos em coordenadas do mundo, numa grade 2D. */
+export class Piece {
+  /** 9 números por triângulo. */
+  readonly triangles: Float32Array
+  readonly min: Vec3 = [Infinity, Infinity, Infinity]
+  readonly max: Vec3 = [-Infinity, -Infinity, -Infinity]
+  readonly #columns: number
+  readonly #rows: number
+  /** Onde começa a lista de cada célula em `#items`, com um fim a mais. */
+  readonly #starts: Uint32Array
+  readonly #items: Uint32Array
+  /** Marca de visita por triângulo, para não testar duas vezes o que está em várias células. */
+  readonly #seen: Uint32Array
+  #visit = 0
+
+  constructor(triangles: Float32Array) {
+    this.triangles = triangles
+    for (let i = 0; i < triangles.length; i++) {
+      const axis = i % 3
+      const v = triangles[i]!
+      if (v < this.min[axis]!) this.min[axis] = v
+      if (v > this.max[axis]!) this.max[axis] = v
+    }
+    const count = triangles.length / 9
+    this.#columns = count === 0 ? 0 : Math.floor((this.max[0] - this.min[0]) / CELL) + 1
+    this.#rows = count === 0 ? 0 : Math.floor((this.max[1] - this.min[1]) / CELL) + 1
+    this.#seen = new Uint32Array(count)
+    // Duas passadas: conta quantos triângulos há em cada célula, depois os distribui.
+    this.#starts = new Uint32Array(this.#columns * this.#rows + 1)
+    this.#eachCell((cell) => this.#starts[cell + 1]!++)
+    for (let i = 1; i < this.#starts.length; i++) this.#starts[i]! += this.#starts[i - 1]!
+    this.#items = new Uint32Array(this.#starts[this.#starts.length - 1]!)
+    const next = this.#starts.slice()
+    this.#eachCell((cell, triangle) => {
+      this.#items[next[cell]!++] = triangle
+    })
+  }
+
+  #eachCell(visit: (cell: number, triangle: number) => void): void {
+    const t = this.triangles
+    for (let i = 0; i < t.length; i += 9) {
+      const x0 = this.#column(Math.min(t[i]!, t[i + 3]!, t[i + 6]!))
+      const x1 = this.#column(Math.max(t[i]!, t[i + 3]!, t[i + 6]!))
+      const y0 = this.#row(Math.min(t[i + 1]!, t[i + 4]!, t[i + 7]!))
+      const y1 = this.#row(Math.max(t[i + 1]!, t[i + 4]!, t[i + 7]!))
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) visit(y * this.#columns + x, i)
+    }
+  }
+
+  #column = (x: number) => Math.max(0, Math.min(this.#columns - 1, Math.floor((x - this.min[0]) / CELL)))
+  #row = (y: number) => Math.max(0, Math.min(this.#rows - 1, Math.floor((y - this.min[1]) / CELL)))
+
+  overlaps(minX: number, minY: number, maxX: number, maxY: number): boolean {
+    return minX <= this.max[0] && maxX >= this.min[0] && minY <= this.max[1] && maxY >= this.min[1]
+  }
+
+  /** Visita uma vez cada triângulo (pelo índice em `triangles`) das células que tocam o retângulo. */
+  within(minX: number, minY: number, maxX: number, maxY: number, visit: (i: number) => void): void {
+    if (!this.overlaps(minX, minY, maxX, maxY)) return
+    const mark = ++this.#visit
+    const [x0, x1, y0, y1] = [this.#column(minX), this.#column(maxX), this.#row(minY), this.#row(maxY)]
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const cell = y * this.#columns + x
+        for (let k = this.#starts[cell]!; k < this.#starts[cell + 1]!; k++) {
+          const i = this.#items[k]!
+          if (this.#seen[i / 9] === mark) continue
+          this.#seen[i / 9] = mark
+          visit(i)
+        }
+      }
+    }
+  }
+}
+
+/** Normal do triângulo `i`, com z para cima ou nula se ele não tem área. */
+export function normalOf(t: Float32Array, i: number): Vec3 {
+  const [ax, ay, az] = [t[i + 3]! - t[i]!, t[i + 4]! - t[i + 1]!, t[i + 5]! - t[i + 2]!]
+  const [bx, by, bz] = [t[i + 6]! - t[i]!, t[i + 7]! - t[i + 1]!, t[i + 8]! - t[i + 2]!]
+  const n: Vec3 = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+  const length = Math.hypot(...n) * (n[2] < 0 ? -1 : 1)
+  return length === 0 ? [0, 0, 0] : [n[0] / length, n[1] / length, n[2] / length]
+}
+
+/** Altura do triângulo `i` em (x, y), se ele passa por ali visto de cima. */
+export function heightAt(t: Float32Array, i: number, x: number, y: number): number | undefined {
+  const [x0, y0, x1, y1, x2, y2] = [t[i]!, t[i + 1]!, t[i + 3]!, t[i + 4]!, t[i + 6]!, t[i + 7]!]
+  // A maioria dos triângulos da célula não passa por ali.
+  if ((x < x0 && x < x1 && x < x2) || (x > x0 && x > x1 && x > x2)) return undefined
+  if ((y < y0 && y < y1 && y < y2) || (y > y0 && y > y1 && y > y2)) return undefined
+  const d = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+  if (Math.abs(d) < 1e-9) return undefined
+  const a = ((y1 - y2) * (x - x2) + (x2 - x1) * (y - y2)) / d
+  const b = ((y2 - y0) * (x - x2) + (x0 - x2) * (y - y2)) / d
+  const c = 1 - a - b
+  // Folga mínima: sem ela o ponto cai na fresta entre dois triângulos vizinhos.
+  if (a < -1e-5 || b < -1e-5 || c < -1e-5) return undefined
+  return a * t[i + 2]! + b * t[i + 5]! + c * t[i + 8]!
+}
+
+/** Distância (em unidades de `d`) até o triângulo `i` pelo raio `o + s * d`, dos dois lados dele. */
+export function rayTriangle(t: Float32Array, i: number, o: Vec3, d: Vec3): number | undefined {
+  const [e1x, e1y, e1z] = [t[i + 3]! - t[i]!, t[i + 4]! - t[i + 1]!, t[i + 5]! - t[i + 2]!]
+  const [e2x, e2y, e2z] = [t[i + 6]! - t[i]!, t[i + 7]! - t[i + 1]!, t[i + 8]! - t[i + 2]!]
+  const [px, py, pz] = [d[1] * e2z - d[2] * e2y, d[2] * e2x - d[0] * e2z, d[0] * e2y - d[1] * e2x]
+  const det = e1x * px + e1y * py + e1z * pz
+  if (Math.abs(det) < 1e-10) return undefined
+  const [sx, sy, sz] = [o[0] - t[i]!, o[1] - t[i + 1]!, o[2] - t[i + 2]!]
+  const u = (sx * px + sy * py + sz * pz) / det
+  if (u < 0 || u > 1) return undefined
+  const [qx, qy, qz] = [sy * e1z - sz * e1y, sz * e1x - sx * e1z, sx * e1y - sy * e1x]
+  const v = (d[0] * qx + d[1] * qy + d[2] * qz) / det
+  if (v < 0 || u + v > 1) return undefined
+  return (e2x * qx + e2y * qy + e2z * qz) / det
+}
+
+/** Ponto do triângulo `i` mais perto de `p` (Ericson, Real-Time Collision Detection, 5.1.5). */
+export function closestPoint(t: Float32Array, i: number, p: Vec3): Vec3 {
+  const a: Vec3 = [t[i]!, t[i + 1]!, t[i + 2]!]
+  const ab: Vec3 = [t[i + 3]! - a[0], t[i + 4]! - a[1], t[i + 5]! - a[2]]
+  const ac: Vec3 = [t[i + 6]! - a[0], t[i + 7]! - a[1], t[i + 8]! - a[2]]
+  const at = (v: number, w: number): Vec3 => [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w]
+  const ap: Vec3 = [p[0] - a[0], p[1] - a[1], p[2] - a[2]]
+  const [d1, d2] = [dot(ab, ap), dot(ac, ap)]
+  if (d1 <= 0 && d2 <= 0) return at(0, 0)
+  const bp: Vec3 = [ap[0] - ab[0], ap[1] - ab[1], ap[2] - ab[2]]
+  const [d3, d4] = [dot(ab, bp), dot(ac, bp)]
+  if (d3 >= 0 && d4 <= d3) return at(1, 0)
+  const vc = d1 * d4 - d3 * d2
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return at(d1 / (d1 - d3), 0)
+  const cp: Vec3 = [ap[0] - ac[0], ap[1] - ac[1], ap[2] - ac[2]]
+  const [d5, d6] = [dot(ab, cp), dot(ac, cp)]
+  if (d6 >= 0 && d5 <= d6) return at(0, 1)
+  const vb = d5 * d2 - d1 * d6
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return at(0, d2 / (d2 - d6))
+  const va = d3 * d6 - d5 * d4
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6))
+    return at(1 - w, w)
+  }
+  const sum = va + vb + vc
+  return sum === 0 ? at(0, 0) : at(vb / sum, vc / sum)
+}
+
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]

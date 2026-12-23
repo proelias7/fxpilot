@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>#app { display: none; margin: 200px auto; width: 400px; padding: 24px; background: #fff; font: 20px sans-serif }</style>
+<div id="app"><h1>Painel</h1><p id="saldo"></p><p id="texto"></p><input placeholder="Valor"><button>Sacar</button></div>
+<script src="nui://game/ui/jquery.js"></script>
+<script>
+  const post = (nome, dados) => fetch(`https://${GetParentResourceName()}/${nome}`, { method: 'POST', body: JSON.stringify(dados ?? {}) })
+  addEventListener('message', ({ data }) => {
+    if (data.action === 'abrir') $('#app').show()
+    if (data.action === 'saldo') { $('#saldo').text(`Saldo: ${data.saldo}`); $('#texto').text(data.texto) }
+  })
+  document.querySelector('button').onclick = () => post('sacar', { valor: Number(document.querySelector('input').value) })
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('#app').hide(); post('fechar') } })
+</script>

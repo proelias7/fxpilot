@@ -27,6 +27,27 @@ jobs:
           node-version: 24
       - run: node --test plugins/fxpilot/scripts/mcp.test.js
 
+  sim:
+    name: simulador (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: node sim/build.mjs
+      - run: sim/engine/node_modules/.bin/tsc -p sim
+        if: runner.os == 'Linux'
+      - run: node --test sim/test/geometry.test.ts
+      - run: cargo build --locked
+      - run: node sim/test/run.mjs
+
   test:
     name: clippy + test (${{ matrix.os }})
     strategy:

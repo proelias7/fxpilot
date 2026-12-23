@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS `contas` (`id` INT AUTO_INCREMENT PRIMARY KEY, `nome` VARCHAR(50) NOT NULL, `saldo` INT NOT NULL DEFAULT 0);
+INSERT INTO `contas` (`nome`, `saldo`) VALUES ('Agente', 500);

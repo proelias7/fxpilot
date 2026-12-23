@@ -1,0 +1,164 @@
+import { createSocket, type Socket } from 'node:dgram'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+
+import viewer from './page/viewer.html?raw'
+import plan from './page/plan.js?raw'
+import type { Simulator } from './simulator.ts'
+
+/** O que o fxpilot pede ao simulador além do que pediria a um servidor de verdade. */
+export interface Control {
+  status(): unknown
+  connect(player: number): Promise<unknown>
+  disconnect(player: number): unknown
+  shutdown(): void
+}
+
+/**
+ * O lado de fora do servidor simulado, igual ao do FXServer: HTTP das resources e RCON por UDP, na
+ * mesma porta. Assim a bridge e o RCON do fxpilot falam com ele sem saber que não é o jogo.
+ */
+export class Wire {
+  readonly #simulator: Simulator
+  readonly #control: Control
+  readonly #token: string
+  readonly #http: Server
+  readonly #udp: Socket
+
+  constructor(simulator: Simulator, control: Control, token: string) {
+    this.#simulator = simulator
+    this.#control = control
+    this.#token = token
+    this.#http = createServer((request, response) => {
+      this.#answer(request, response).catch((error: unknown) => {
+        if (!response.headersSent) response.writeHead(500, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+      })
+    })
+    this.#udp = createSocket('udp4')
+    this.#udp.on('message', (data, from) => {
+      void this.#rcon(data).then((text) => {
+        if (text === undefined) return
+        for (let i = 0; i === 0 || i < text.length; i += 1000) {
+          this.#udp.send(Buffer.concat([Buffer.alloc(4, 0xff), Buffer.from(`print ${text.slice(i, i + 1000)}`)]), from.port, from.address)
+        }
+      })
+    })
+  }
+
+  async listen(host: string, port: number): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      this.#udp.once('error', reject)
+      this.#udp.bind(port, host, resolve)
+    })
+    await new Promise<void>((resolve, reject) => {
+      this.#http.once('error', reject)
+      this.#http.listen(port, host, resolve)
+    })
+  }
+
+  close(): void {
+    this.#udp.close()
+    this.#http.close()
+    this.#http.closeAllConnections()
+  }
+
+  async #rcon(data: Buffer): Promise<string | undefined> {
+    const match = /^rcon (\S+) ([^]+?)\s*$/.exec(data.subarray(4).toString('utf8'))
+    if (match === null || match[1] !== this.#token) return undefined
+    try {
+      return await this.#simulator.command(match[2]!)
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  async #answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    // Uma página da internet que aponte um domínio dela para 127.0.0.1 não lê nada daqui.
+    if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(request.headers.host ?? '')) return void response.writeHead(403).end()
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk as Buffer)
+    const body = Buffer.concat(chunks)
+    if (url.pathname === '/' || url.pathname === '/plan.js') {
+      const [type, text] = url.pathname === '/' ? ['text/html', viewer] : ['application/javascript', plan]
+      return void response.writeHead(200, { 'content-type': `${type}; charset=utf-8` }).end(text)
+    }
+    if (url.pathname === '/world.json') {
+      const client = this.#simulator.clients.get(Number(url.searchParams.get('player') ?? 1))
+      const radius = Math.min(300, Number(url.searchParams.get('radius')) || 90)
+      return json(response, client === undefined ? null : this.#simulator.world(client, radius))
+    }
+    if (url.pathname.startsWith('/sim/')) {
+      if (request.headers['x-agent-token'] !== this.#token) return void response.writeHead(403).end()
+      const args = (body.length === 0 ? {} : JSON.parse(body.toString('utf8'))) as Record<string, unknown>
+      return json(response, await this.#command(url.pathname.slice('/sim/'.length), args))
+    }
+    this.#resource(request, response, body)
+  }
+
+  async #command(name: string, args: Record<string, unknown>): Promise<unknown> {
+    const { database, map, clients } = this.#simulator
+    const player = Number(args.player ?? 1)
+    switch (name) {
+      case 'status':
+        return this.#control.status()
+      case 'connect':
+        return this.#control.connect(player)
+      case 'disconnect':
+        return this.#control.disconnect(player)
+      case 'shutdown':
+        setTimeout(() => this.#control.shutdown(), 50)
+        return { ok: true }
+      case 'map':
+        return map.report
+      case 'logs': {
+        const log = args.source === 'server' ? this.#simulator.serverLog : clients.get(player)?.log
+        return log?.since(Number(args.since ?? 0)) ?? { lines: [], cursor: 0 }
+      }
+      case 'db_query':
+        return database.query(String(args.sql))
+      case 'db_snapshot':
+        return database.snapshot(String(args.name))
+      case 'db_restore':
+        return database.restore(String(args.name))
+      case 'db_snapshots':
+        return database.snapshots()
+      default:
+        throw new Error(`o simulador não conhece ${name}`)
+    }
+  }
+
+  /** Um pedido para o SetHttpHandler de uma resource. */
+  #resource(request: IncomingMessage, response: ServerResponse, body: Buffer): void {
+    // A chamada espera o jogo: o relógio pode correr até a resposta.
+    const done = this.#simulator.expect('wait')
+    response.once('close', done)
+    const headers = Object.entries(request.headers).flatMap(([name, value]) =>
+      (Array.isArray(value) ? value : [value ?? '']).map((each) => [name, each] as const),
+    )
+    const exchange = this.#simulator.engine.server.httpServer!.request(
+      {
+        method: request.method ?? 'GET',
+        path: request.url ?? '/',
+        headers,
+        body: new Uint8Array(body),
+        address: `127.0.0.1:${request.socket.remotePort ?? 0}`,
+      },
+      {
+        head: (status, list) => {
+          for (const [name, value] of list) response.appendHeader(name, value)
+          response.writeHead(status)
+        },
+        write: (data) => void response.write(data),
+        end: () => void response.end(),
+      },
+    )
+    response.once('close', () => {
+      if (!response.writableFinished) exchange.close()
+    })
+  }
+}
+
+function json(response: ServerResponse, value: unknown): void {
+  response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value ?? null))
+}

@@ -12,6 +12,7 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 |---|---|---|
 | Core | `src/` (Rust) | One binary: the `mcp`, `daemon` and `install` modes, plus `call` to run one tool from a shell |
 | Bridge | `bridge/agent_bridge/` (Lua) | Resource that runs the actions in the game; embedded in the binary |
+| Simulator | `sim/` (TypeScript, on Node 22+) | A fake server and fake clients that run your resources without the game; embedded in the binary |
 | Interface | `ui/` (Tauri + React) | Window with process state, logs and the docked game |
 | Claude Code plugin | `plugins/fxpilot/` (JS) | Serves the MCP and brings what you draw over the game into the open conversation |
 
@@ -355,6 +356,35 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 `game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs. When the last step is `nui_click`, `nui_key` or `command`, it also waits up to `settle_ms` (default 1000, 0 turns it off) for the interface to react and returns it in `screen`: the new `nui_snapshot`, the interfaces that opened or closed, or a note that nothing changed. The standalone `nui_click` and `nui_key` do the same, so the agent does not need a second call to see the result.
 
+## Simulator: test without the game
+
+Every game, NUI, server, log and database tool takes `env`: `"game"` (default, the real FiveM) or `"sim"`. The simulator runs the resources of `server.dir` in a fake server with fake clients, with no FiveM, FXServer or MariaDB, and it stays up between calls.
+
+```json
+{"env": "sim", "steps": [
+  {"do": "command", "command": "painel"},
+  {"do": "nui_click", "resource": "painel", "text": "Sacar"}
+]}
+```
+
+1. `game_connect` with `{"env": "sim"}` starts it and joins. `player: 2` joins a second player.
+2. Use the same tools you would use on the game, with `env: "sim"`.
+3. After editing a script, `server_command` with `restart <resource>` reads it from disk again.
+4. `env_control` with `target: sim` starts, stops or restarts it. It is not part of `all`.
+
+What it does:
+
+- Runs client and server Lua and JavaScript, events, exports, state bags, commands and `oxmysql`, on the [FiveRunner](https://github.com/DariusHQ/fiverunner) engine (MIT).
+- Shows the NUIs in a real browser (the installed Edge or Chrome, with no window), so clicks, keys and screenshots work as in the game.
+- Reads the collision of the maps your resources stream (`.ybn`, placed by `.ymap`): walls stop the ped, `go_to` walks around them, and ground height, raycasts and line of sight answer from it.
+- Draws the place from above in 2D. `game_screenshot` returns that plan, and `http://127.0.0.1:30140/` shows it live in your browser.
+- Skips waiting: while a call waits on the game (`Wait`, `go_to`, `wait_until`) and nothing else is going on, its clock runs as fast as the machine allows.
+- Keeps the database in memory, starting from the `.sql` files of the resources, or from a snapshot (`sim.seed`). It never touches the real one, and your server folder is only read.
+
+What it does not do: the base map of GTA V, physics, traffic, animations and 3D images. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and say so in the client log. Check the work in the real game before calling it done.
+
+It needs Node 22 or newer. The optional `[sim]` section of `fxpilot.toml` is described in `fxpilot.example.toml`.
+
 ## Show the agent what you mean
 
 In the left sidebar of the interface, **Control** hands your keyboard and mouse to the game, and **Draw** freezes the game image so you can draw on top of it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard.
@@ -410,6 +440,12 @@ cargo test
 ```powershell
 node tests/e2e.mjs --reconnect
 ```
+
+```powershell
+node sim/build.mjs; cargo build; node sim/test/run.mjs
+```
+
+`sim/build.mjs` downloads the engine at the commit in `sim/engine.json` and bundles the simulator into `sim/dist`, which `cargo build` embeds. Without it fxpilot still builds, and only the simulator is missing. `sim/test/run.mjs` tests the simulator through the MCP and needs no game.
 
 `cargo test` covers the pure parts of the core. `tests/e2e.mjs` exercises the tools through the MCP and needs the environment up, with the character in game. It was written against a specific server (its own panel, commands and login screen): on another server, some tests need adjusting. With `--reconnect` it also drops the client from the server and tests the way back, picking the `FXPILOT_E2E_CHARACTER` character at login.
 

@@ -9,3 +9,6 @@ fxpilot.toml
 /heidisql
 fxpilot-player2.lnk
 /plugins/*/tsconfig.json
+sim/engine/
+sim/dist/
+.sim/

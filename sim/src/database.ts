@@ -1,0 +1,93 @@
+import type { DatabaseClient, DatabaseConnection } from '../engine/src/core/db/client.ts'
+
+const MAX_ROWS = 500
+
+interface Table {
+  readonly name: string
+  readonly create: string
+  readonly rows: readonly Record<string, unknown>[]
+}
+
+const quoted = (name: string) => `\`${name.replaceAll('`', '``')}\``
+
+/** O banco em memória do simulador, para as tools de banco: consulta e snapshots instantâneos. */
+export class Database {
+  #client: DatabaseClient | undefined
+  readonly #snapshots = new Map<string, readonly Table[]>()
+
+  /** O motor abre o banco quando o primeiro script (ou a primeira consulta) o usa. */
+  opened(client: DatabaseClient): void {
+    this.#client = client
+  }
+
+  get ready(): boolean {
+    return this.#client !== undefined
+  }
+
+  #with<T>(run: (connection: DatabaseConnection) => T): T {
+    if (this.#client === undefined) throw new Error('o banco do simulador ainda não abriu: nenhuma resource usa oxmysql')
+    const connection = this.#client.connection()
+    try {
+      return run(connection)
+    } finally {
+      connection.release()
+    }
+  }
+
+  /** Mesmo formato do `db_query` no banco real. */
+  query(sql: string): unknown {
+    return this.#with((connection) => {
+      const result = connection.query(sql)
+      if (!Array.isArray(result)) return { affected: (result as { affectedRows?: number } | null)?.affectedRows ?? 0 }
+      return { rows: result.slice(0, MAX_ROWS), total: result.length, truncated: result.length > MAX_ROWS }
+    })
+  }
+
+  snapshot(name: string): unknown {
+    const tables = this.#with((connection) => {
+      const names = (connection.query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'") as Record<string, string>[]).map(
+        (row) => Object.values(row)[0]!,
+      )
+      return names.map((table): Table => {
+        const created = (connection.query(`SHOW CREATE TABLE ${quoted(table)}`) as Record<string, string>[])[0]!
+        return { name: table, create: created['Create Table']!, rows: connection.query(`SELECT * FROM ${quoted(table)}`) as Record<string, unknown>[] }
+      })
+    })
+    this.#snapshots.set(name, tables)
+    return { ok: true, snapshot: name, tables: tables.length, rows: tables.reduce((sum, { rows }) => sum + rows.length, 0) }
+  }
+
+  restore(name: string): unknown {
+    const tables = this.#snapshots.get(name)
+    if (tables === undefined) throw new Error(`snapshot '${name}' não existe no simulador`)
+    this.#with((connection) => {
+      connection.query('SET FOREIGN_KEY_CHECKS = 0')
+      try {
+        for (const { name: table, create, rows } of tables) {
+          connection.query(`DROP TABLE IF EXISTS ${quoted(table)}`)
+          connection.query(create)
+          for (const row of rows) {
+            const columns = Object.keys(row)
+            connection.query(
+              `INSERT INTO ${quoted(table)} (${columns.map(quoted).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+              Object.values(row),
+            )
+          }
+        }
+      } finally {
+        connection.query('SET FOREIGN_KEY_CHECKS = 1')
+      }
+    })
+    return { ok: true, restored: name }
+  }
+
+  snapshots(): unknown {
+    return { snapshots: [...this.#snapshots.keys()].sort() }
+  }
+
+  /** Roda um dump (mysqldump) por cima do banco e devolve os comandos que não entraram. */
+  load(path: string, sql: string): string[] {
+    if (this.#client === undefined) throw new Error('banco fechado')
+    return this.#client.seed([{ path, sql }])
+  }
+}

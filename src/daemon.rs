@@ -440,7 +440,22 @@ impl DaemonClient {
         true
     }
 
-    async fn spawn_daemon(&self) -> Result<()> {
+    #[cfg(not(windows))]
+    async fn launch(&self) -> Result<()> {
+        tokio::process::Command::new(std::env::current_exe()?)
+            .arg("--config")
+            .arg(&self.cfg.path)
+            .arg("daemon")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .context("não iniciei o daemon do fxpilot")?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    async fn launch(&self) -> Result<()> {
         // Start-Process não repassa os handles herdados: com spawn direto o daemon seguraria o
         // stdin/stdout do MCP e a sessão que o iniciou não conseguiria encerrar.
         let quote = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
@@ -458,6 +473,11 @@ impl DaemonClient {
             .status()
             .await
             .context("não iniciei o daemon do fxpilot")?;
+        Ok(())
+    }
+
+    async fn spawn_daemon(&self) -> Result<()> {
+        self.launch().await?;
         for _ in 0..50 {
             if self.running().await {
                 return Ok(());

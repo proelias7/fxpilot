@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Config {
     pub server: Server,
     pub db: Db,
@@ -13,6 +13,12 @@ pub struct Config {
     /// Atualização automática pelo release do GitHub.
     #[serde(default)]
     pub update: Update,
+    /// Ambiente simulado, sem FiveM nem FXServer (`env: "sim"` nas tools).
+    #[serde(default)]
+    pub sim: Sim,
+    /// Esta config aponta para o simulador; ver `simulated`.
+    #[serde(skip)]
+    pub simulated: bool,
     /// Caminho do fxpilot.toml; a pasta dele guarda token, logs e snapshots.
     #[serde(skip)]
     pub path: PathBuf,
@@ -20,7 +26,7 @@ pub struct Config {
     pub dir: PathBuf,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Server {
     pub dir: PathBuf,
     pub exe: String,
@@ -30,7 +36,7 @@ pub struct Server {
     pub bridge_dir: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Db {
     /// Pasta com os executáveis de um MariaDB/MySQL instalado por fora. Ignorada com `embedded = true`.
     #[serde(default)]
@@ -62,7 +68,7 @@ pub struct MysqlConn {
     pub database: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Client {
     pub exe: PathBuf,
     pub devtools: String,
@@ -81,7 +87,7 @@ fn open_ui() -> bool {
     true
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(default)]
 pub struct Light {
     pub enabled: bool,
@@ -97,12 +103,12 @@ impl Default for Light {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Daemon {
     pub listen: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(default)]
 pub struct Update {
     pub auto: bool,
@@ -114,7 +120,60 @@ impl Default for Update {
     }
 }
 
+#[derive(Deserialize, Clone)]
+#[serde(default)]
+pub struct Sim {
+    /// Endereço do servidor simulado (HTTP das resources, RCON e a planta 2D).
+    pub listen: String,
+    /// DevTools do player 1 simulado; o do player 2 fica na porta seguinte.
+    pub devtools: String,
+    /// Só estas resources, com as dependências delas. Vazio: as do cfg do servidor.
+    pub resources: Vec<String>,
+    /// Deixa os scripts do servidor fazerem pedidos HTTP de verdade (webhooks, APIs).
+    pub http: bool,
+    /// Snapshot do fxpilot (db_snapshot) que enche o banco simulado. Sem ele: só os .sql das resources.
+    pub seed: Option<String>,
+    /// Lê a colisão dos mapas das resources.
+    pub map: bool,
+    /// node (22 ou mais novo) que roda o simulador.
+    pub node: PathBuf,
+    /// Edge ou Chrome que abre as NUIs, sem janela. Sem ele, o que estiver instalado.
+    pub browser: Option<PathBuf>,
+}
+
+impl Default for Sim {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:30140".into(),
+            devtools: "127.0.0.1:13182".into(),
+            resources: Vec::new(),
+            http: false,
+            seed: None,
+            map: true,
+            node: "node".into(),
+            browser: None,
+        }
+    }
+}
+
 impl Config {
+    /// A mesma config com o servidor e os clients trocados pelos do simulador. Ele fala os mesmos
+    /// protocolos (HTTP, RCON e DevTools), então o resto do fxpilot não muda.
+    pub fn simulated(&self) -> Self {
+        let mut cfg = self.clone();
+        cfg.simulated = true;
+        cfg.server.endpoint = self.sim.listen.clone();
+        cfg.client.devtools = self.sim.devtools.clone();
+        cfg.client.devtools2 = self.sim.devtools.rsplit_once(':').map(|(host, _)| format!("{host}:{}", self.sim_port(Player::Two)));
+        cfg
+    }
+
+    /// Porta de DevTools do player no simulador.
+    pub fn sim_port(&self, player: Player) -> u16 {
+        let first: u16 = self.sim.devtools.rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or(13182);
+        first + u16::from(player.number()) - 1
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let path = std::path::absolute(path)?;
         let text = std::fs::read_to_string(&path).with_context(|| format!("não li {}", path.display()))?;
