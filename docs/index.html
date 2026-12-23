@@ -198,6 +198,7 @@
   .news article:first-child { grid-column: 1 / -1; }
   .news h3 { margin: 22px 0 6px; font-size: clamp(21px, 2.2vw, 27px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15; }
   .news p { margin: 0; max-width: 38em; color: var(--muted); }
+  .exp { display: inline-block; vertical-align: middle; margin-left: 6px; padding: 3px 11px; border-radius: 999px; border: 1px solid rgba(108,196,245,.5); color: var(--amber); font-size: 14px; font-weight: 700; letter-spacing: 0; }
   .news-more { margin: 56px 0 0; }
   @media (max-width: 760px) { .news { grid-template-columns: minmax(0, 1fr); gap: 40px; } footer nav { flex-wrap: wrap; } }
 
@@ -624,11 +625,6 @@ Ask me before installing anything. Never guess paths, passwords or database name
       <h2>New in 0.1.8.</h2>
       <div class="news">
         <article>
-          <figure class="shot"><img src="assets/new-player2.webp" width="1400" height="900" alt="The fxpilot window with two FiveM games docked side by side, one per player." loading="lazy" /></figure>
-          <h3>Test multiplayer on one PC.</h3>
-          <p>Open a second FiveM as player 2. Both games sit side by side, and your agent can drive either one in the same test.</p>
-        </article>
-        <article>
           <figure class="shot"><img src="assets/new-draw.webp" width="1400" height="900" alt="The game frozen under a drawing, with the drawing toolbar at the bottom." loading="lazy" /></figure>
           <h3>Draw on the game, show your agent.</h3>
           <p>Freeze the screen, circle what is wrong and press Send. Your agent sees exactly what you mean.</p>
@@ -647,6 +643,11 @@ Ask me before installing anything. Never guess paths, passwords or database name
           <figure class="shot"><img src="assets/new-update.webp" width="1400" height="900" alt="The fxpilot window with the update notice." loading="lazy" /></figure>
           <h3>Updates in one click.</h3>
           <p>A notice tells you when a new version is out. Download it and restart from there.</p>
+        </article>
+        <article>
+          <figure class="shot"><img src="assets/new-player2.webp" width="1400" height="900" alt="The fxpilot window with two FiveM games docked side by side, one per player." loading="lazy" /></figure>
+          <h3>Two players on one PC. <span class="exp">Experimental</span></h3>
+          <p>Open a second FiveM as player 2. Both games sit side by side, and your agent can drive either one in the same test. The second one often hangs while loading. If it does, close it and open it again.</p>
         </article>
       </div>
       <p class="news-more"><a class="btn" href="patch-notes.html">Read all patch notes <span aria-hidden="true">→</span></a></p>

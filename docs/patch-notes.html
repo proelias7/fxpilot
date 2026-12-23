@@ -37,7 +37,7 @@
   time { color: var(--muted); font-size: 15px; }
   h2 { margin: 0 0 24px; font-size: clamp(24px, 3vw, 34px); font-weight: 700; letter-spacing: -.035em; line-height: 1.15; }
   h3 { margin: 28px 0 10px; font-size: 16px; font-weight: 800; }
-  h3.new { color: var(--accent); } h3.improved { color: var(--amber); } h3.fixed { color: var(--mint); }
+  h3.new { color: var(--accent); } h3.improved { color: var(--amber); } h3.fixed { color: var(--mint); } h3.known { color: #ff7b8a; }
   ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; max-width: 42em; color: var(--muted); }
   li b { color: var(--text); }
   code { font-family: var(--mono); font-size: .86em; color: #cfd6d3; overflow-wrap: anywhere; }
@@ -76,14 +76,14 @@
     <article class="rel" id="v0.1.8">
       <header><a class="ver" href="#v0.1.8">0.1.8</a><time datetime="2026-12-22">December 22, 2026</time></header>
       <div>
-        <h2>Two players, drawing and a game that stays put</h2>
-        <a class="shot" href="index.html#new"><img src="assets/new-player2.webp" width="1400" height="900" alt="The fxpilot window with two FiveM games docked side by side, one per player." /></a>
+        <h2>Drawing, one-click updates and a second player</h2>
+        <a class="shot" href="index.html#new"><img src="assets/new-draw.webp" width="1400" height="900" alt="The game frozen under a drawing, with the drawing toolbar at the bottom." /></a>
         <h3 class="new">New</h3>
         <ul>
-          <li><b>Player 2.</b> Open a second FiveM on the same PC and test multiplayer. Every game tool takes <code>player</code>, and one <code>game_run</code> can drive both.</li>
           <li><b>Draw.</b> Freeze the game, draw on top of it and send it to your agent, which reads it with <code>user_drawing</code>.</li>
           <li><b>Update notice.</b> The window tells you when a new version is out, downloads it and restarts.</li>
           <li><b>Resizable layout.</b> Drag the divider between the game and the console. The position is saved.</li>
+          <li><b>Player 2, experimental.</b> Open a second FiveM on the same PC and test multiplayer. Every game tool takes <code>player</code>, and one <code>game_run</code> can drive both.</li>
           <li><b>Tools from the shell.</b> <code>fxpilot call &lt;tool&gt;</code> runs any tool for agents without MCP support.</li>
         </ul>
         <h3 class="improved">Improved</h3>
@@ -101,6 +101,10 @@
           <li>Two configs on the same port no longer shut down each other's daemon.</li>
           <li>Restarting the embedded database could fail because the old one was still closing.</li>
           <li>Restart all never showed up.</li>
+        </ul>
+        <h3 class="known">Known issue</h3>
+        <ul>
+          <li>The second FiveM often hangs while loading, right after it connects. If it takes more than 2 minutes, close player 2 and open it again. We have not found the cause yet.</li>
         </ul>
         <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.8">Download 0.1.8</a>
       </div>
