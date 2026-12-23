@@ -51,6 +51,8 @@ export class Body {
   #camera = 0
   #fall = 0
   #last = 0
+  /** Duração do último frame. */
+  #seconds = 1 / 60
 
   constructor(client: ResourceManager, map: GameMap) {
     this.#client = client
@@ -92,6 +94,7 @@ export class Body {
   #tick(now: number, tick: () => void): void {
     const seconds = Math.min((now - this.#last) / 1000, 0.1)
     this.#last = now
+    this.#seconds = seconds
     const ped = this.#world.playerPed
     this.#previous = this.#controls
     this.#controls = this.#next
@@ -242,7 +245,7 @@ export class Body {
         name: native.name,
         hash: native.hash,
         result,
-        params: params.split(', ').map(parseParam),
+        params: params === '' ? [] : params.split(', ').map(parseParam),
         luaName: native.luaName,
         aliases: native.aliases,
         impl: (_ctx: NativeContext, ...args: unknown[]) => run(...args),
@@ -304,6 +307,10 @@ export class Body {
       const below = found && this.#map.ground(found.x, found.y, found.z)
       return found === undefined || below === undefined ? PED_HEIGHT : Math.fround(found.z - below)
     })
+    // Scripts multiplicam por ela: com zero, a animação e o temporizador deles não andam.
+    set('GetFrameTime', 'float', '', () => Math.fround(this.#seconds))
+    set('GetPlayerMaxArmour', 'int', 'Player player', () => 100)
+    set('GetPlayerMaxStamina', 'float', 'Player player', () => 100)
     set('IsPedFalling', 'BOOL', 'Ped ped', (handle: number) => entity(handle) === world.playerPed && this.falling)
     set('IsEntityInAir', 'BOOL', 'Entity entity', (handle: number) => entity(handle) === world.playerPed && this.falling)
 

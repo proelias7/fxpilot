@@ -2,7 +2,7 @@
 //   node sim/build.mjs && cargo build && node sim/test/run.mjs [caminho do fxpilot]
 // SIM_BROWSER aponta o navegador, se não for o Edge ou o Chrome instalado.
 import { spawn } from 'node:child_process'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,7 +32,32 @@ listen = "127.0.0.1:30925"
 [sim]
 listen = "127.0.0.1:30940"
 devtools = "127.0.0.1:13982"
+seed = "base"
 ${process.env.SIM_BROWSER ? `browser = ${q(process.env.SIM_BROWSER)}` : ''}
+`,
+)
+
+// O começo e o fim que o mysqldump do MariaDB põe em volta de cada tabela.
+mkdirSync(join(dir, 'snapshots'))
+writeFileSync(
+  join(dir, 'snapshots/base.sql'),
+  `/*M!999999\\- enable the sandbox mode */
+/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
+/*!40101 SET NAMES utf8mb4 */;
+/*!40014 SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */;
+/*M!100616 SET @OLD_NOTE_VERBOSITY=@@NOTE_VERBOSITY, NOTE_VERBOSITY=0 */;
+DROP TABLE IF EXISTS \`itens\`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!40101 SET character_set_client = utf8mb4 */;
+CREATE TABLE \`itens\` (\`id\` int(11) NOT NULL, \`nome\` varchar(50) DEFAULT NULL, PRIMARY KEY (\`id\`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+/*!40101 SET character_set_client = @saved_cs_client */;
+LOCK TABLES \`itens\` WRITE;
+set autocommit=0;
+INSERT INTO \`itens\` VALUES (1,'água\\nSET NAMES'),(2,'pão');
+UNLOCK TABLES;
+commit;
+/*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS */;
+/*M!100616 SET NOTE_VERBOSITY=@OLD_NOTE_VERBOSITY */;
 `,
 )
 
@@ -105,6 +130,17 @@ await test('snapshot e restore do banco', async () => {
   await call('db_restore', { name: 'antes' })
   equal(await saldo(), 380)
 })
+await test('o dump do MariaDB entra sem erro', async () => {
+  equal((await call('env_status')).sim.start.seedErrors, [])
+  equal((await call('db_query', { sql: 'SELECT nome FROM itens ORDER BY id' })).rows, [{ nome: 'água\nSET NAMES' }, { nome: 'pão' }])
+})
+await test('information_schema com mais de 500 colunas', async () => {
+  const columns = Array.from({ length: 600 }, (_, i) => `c${i} INT`).join(', ')
+  await call('db_query', { sql: `CREATE TABLE larga (${columns})` })
+  const sql = "SELECT COLUMN_NAME, ORDINAL_POSITION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'larga' AND ORDINAL_POSITION > 599"
+  equal((await call('db_query', { sql })).rows, [{ COLUMN_NAME: 'c599', ORDINAL_POSITION: 600 }])
+})
+await test('GetFrameTime anda', async () => equal(await lua('Wait(0) local t = GetFrameTime() return t > 0 and t <= 0.1'), true))
 await test('Escape chega à NUI com foco', async () => {
   await run({ do: 'nui_key', key: 'Escape' }, { do: 'sleep', ms: 100 })
   equal(await lua('return IsNuiFocused()'), false)

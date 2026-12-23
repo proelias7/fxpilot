@@ -18,6 +18,9 @@ pub const FILES: [(&str, &str); 5] = [
     ("ui.html", include_str!("../bridge/agent_bridge/ui.html")),
 ];
 
+/// Prazo de um pedido comum à bridge.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct Bridge {
     cfg: Arc<Config>,
     http: reqwest::Client,
@@ -29,7 +32,7 @@ pub struct Bridge {
 impl Bridge {
     pub fn new(cfg: Arc<Config>) -> Result<Self> {
         Ok(Self {
-            http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
+            http: reqwest::Client::builder().timeout(TIMEOUT).build()?,
             token: cfg.token()?,
             // O simulador usa o token no lugar da senha: o cfg do servidor pode nem ter RCON.
             rcon_password: if cfg.simulated { cfg.token()? } else { cfg.convar("rcon_password")? },
@@ -116,18 +119,21 @@ impl Bridge {
     }
 
     async fn post(&self, route: &str, body: &Value) -> Result<Value> {
-        self.send(&format!("agent_bridge/{route}"), body).await
+        self.send(&format!("agent_bridge/{route}"), body, TIMEOUT).await
     }
 
     /// Pedido ao próprio simulador (conectar player, banco, log do client), fora de qualquer resource.
     pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
-        self.send(&format!("sim/{route}"), body).await.with_context(|| format!("simulador ({route})"))
+        // Entrar carrega todas as resources no client: num servidor grande passa do prazo comum.
+        let timeout = if route == "connect" { Duration::from_secs(90) } else { TIMEOUT };
+        self.send(&format!("sim/{route}"), body, timeout).await.with_context(|| format!("simulador ({route})"))
     }
 
-    async fn send(&self, path: &str, body: &Value) -> Result<Value> {
+    async fn send(&self, path: &str, body: &Value, timeout: Duration) -> Result<Value> {
         let res = self
             .http
             .post(format!("http://{}/{path}", self.cfg.server.endpoint))
+            .timeout(timeout)
             .header("x-agent-token", &self.token)
             .json(body)
             .send()

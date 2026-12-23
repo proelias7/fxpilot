@@ -16,7 +16,7 @@ import {
 import { normalizePath } from '../engine/src/core/engine/glob.ts'
 import { LuaFatalError } from '../engine/src/core/lua/index.ts'
 import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
-import { Database } from './database.ts'
+import { Database, readable } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap } from './geometry/map.ts'
 import { Log } from './log.ts'
@@ -152,7 +152,7 @@ export class Simulator {
             open(connection).then((client) => {
               database.opened(client)
               if (options.seed !== undefined) {
-                seedErrors.push(...client.seed([{ path: 'seed', sql: readFileSync(options.seed, 'utf8') }]))
+                seedErrors.push(...client.seed([{ path: 'seed', sql: readable(readFileSync(options.seed, 'utf8')) }]))
               }
               return client
             }),
@@ -217,8 +217,9 @@ export class Simulator {
     ready(client)
     const done = this.expect('wait')
     try {
-      // O prazo fica abaixo dos 30 s do fxpilot: quem espera recebe o motivo, não um timeout.
-      const deadline = performance.now() + 25_000
+      // O prazo fica abaixo dos 90 s do fxpilot: quem espera recebe o motivo, não um timeout. Um servidor de
+      // 150 resources leva uns 15 s para carregar no client.
+      const deadline = performance.now() + 60_000
       const patience = this.engine.clock.now + MAX_JOIN
       while (player.state === 'connecting' && performance.now() < deadline && this.engine.clock.now < patience && this.crash === undefined) await sleep(5)
       // Mais uns frames: as resources do client sobem no tick seguinte ao da entrada.
@@ -326,7 +327,7 @@ export class Simulator {
       while (performance.now() - now < BURST && this.crash === undefined && this.#hurry()) {
         this.#survive(() => this.engine.advance(FRAME))
       }
-      this.skipped += this.engine.clock.now - before - lag
+      this.skipped += Math.max(0, this.engine.clock.now - before - lag)
     } else {
       this.#survive(() => this.engine.advance(Math.min(lag, MAX_LAG)))
     }

@@ -10,6 +10,16 @@ interface Table {
 
 const quoted = (name: string) => `\`${name.replaceAll('`', '``')}\``
 
+/**
+ * O cabeçalho do mysqldump guarda e devolve variáveis da conexão que o motor não tem, uma vez por tabela.
+ * Não mudam os dados, e cada erro custa: some com elas sem mexer na contagem de linhas. (Dentro dos
+ * dados o mysqldump escreve quebra de linha como \\n, então um começo de linha é sempre um comando.)
+ */
+const SESSION = /^(\/\*M?!\d+ )?SET (@OLD_|@saved_cs_client|character_set_|CHARACTER_SET_|COLLATION_|collation_|NAMES|TIME_ZONE|NOTE_VERBOSITY|SQL_NOTES)(?!.*FOREIGN_KEY_CHECKS|.*UNIQUE_CHECKS|.*SQL_MODE).*;\r?$/gm
+
+/** O texto de um dump como o motor o aceita. */
+export const readable = (sql: string) => sql.replace(SESSION, '')
+
 /** O banco em memória do simulador, para as tools de banco: consulta e snapshots instantâneos. */
 export class Database {
   #client: DatabaseClient | undefined
@@ -88,6 +98,6 @@ export class Database {
   /** Roda um dump (mysqldump) por cima do banco e devolve os comandos que não entraram. */
   load(path: string, sql: string): string[] {
     if (this.#client === undefined) throw new Error('banco fechado')
-    return this.#client.seed([{ path, sql }])
+    return this.#client.seed([{ path, sql: readable(sql) }])
   }
 }

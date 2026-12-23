@@ -20,6 +20,38 @@ const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: engine, encoding:
 if (head !== commit) throw new Error(`sim/engine está em ${head}, e engine.json pede ${commit}: apague sim/engine e rode de novo`)
 if (!existsSync(here('engine/node_modules/vite'))) run('npm', ['ci', '--no-audit', '--no-fund'])
 
+/**
+ * Correções no motor que ainda não estão no commit fixado, aplicadas só no pacote. Um trecho que não existe
+ * mais derruba o build: é o aviso para conferir se o motor já corrigiu.
+ */
+const FIXES = {
+  // Uma linha do information_schema virava um SELECT do UNION ALL, e o SQLite aceita 500: bastava um banco de verdade.
+  'core/db/compile.ts': [
+    [
+      `: values
+            .map(
+              (row) =>
+                \`SELECT \${row.map((value, i) => \`\${typeof value === 'number' ? String(value) : value === null ? 'NULL' : this.bind(value)} AS \${sqliteName(columns[i]![0])}\`).join(', ')}\`,
+            )
+            .join(' UNION ALL ')`,
+      `: \`SELECT \${columns.map(([column], i) => \`value ->> \${i} AS \${sqliteName(column)}\`).join(', ')} FROM json_each(\${this.bind(JSON.stringify(values, (_key, value) => (typeof value === 'bigint' ? Number(value) : value)))})\``,
+    ],
+  ],
+}
+const fixes = {
+  name: 'fxpilot-fixes',
+  enforce: 'pre',
+  transform(code, id) {
+    const file = Object.keys(FIXES).find((name) => id.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
+    if (file === undefined) return null
+    for (const [from, to] of FIXES[file]) {
+      if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor`)
+      code = code.replace(from, () => to)
+    }
+    return { code, map: null }
+  },
+}
+
 const require = createRequire(here('engine/package.json'))
 const { build } = await import(pathToFileURL(require.resolve('vite')).href)
 const out = here('dist')
@@ -28,6 +60,7 @@ await build({
   configFile: false,
   root: here('.'),
   logLevel: 'warn',
+  plugins: [fixes],
   ssr: { noExternal: true },
   build: {
     ssr: here('src/main.ts'),
