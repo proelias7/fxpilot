@@ -374,7 +374,7 @@ fn restore(app: &AppHandle, player: Player) {
     }
     // O game vai sair do palco: um desenho em andamento perde o lugar.
     if app.state::<Drawing>().0.lock().unwrap().as_ref().is_some_and(|d| d.player == player) {
-        close_drawing(app, false, false);
+        close_drawing(app, DrawingEnded::default());
     }
     if let Some(o) = app.state::<Dock>().of(player).lock().unwrap().take() {
         unsafe {
@@ -568,14 +568,17 @@ fn show_drawing(window: WebviewWindow, dock: State<Dock>, drawing: State<Drawing
     window.show().and_then(|_| window.set_focus()).map_err(|e| e.to_string())
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
 struct DrawingEnded {
     sent: bool,
     copied: bool,
+    /// Conversa do Claude que recebeu o desenho na hora.
+    sent_to: Option<String>,
 }
 
 /// Fecha a janela de desenho e avisa a interface se ele foi enviado e copiado.
-fn close_drawing(app: &AppHandle, sent: bool, copied: bool) {
+fn close_drawing(app: &AppHandle, ended: DrawingEnded) {
     if app.state::<Drawing>().0.lock().unwrap().take().is_none() {
         return;
     }
@@ -586,12 +589,12 @@ fn close_drawing(app: &AppHandle, sent: bool, copied: bool) {
     if let Some(draw) = app.get_webview_window("draw") {
         let _ = draw.hide();
     }
-    let _ = app.emit("draw-ended", DrawingEnded { sent, copied });
+    let _ = app.emit("draw-ended", ended);
 }
 
 #[tauri::command]
-fn end_drawing(app: AppHandle, sent: bool, copied: bool) {
-    close_drawing(&app, sent, copied);
+fn end_drawing(app: AppHandle, sent: bool, copied: bool, sent_to: Option<String>) {
+    close_drawing(&app, DrawingEnded { sent, copied, sent_to });
 }
 
 /// Devolve a janela do game ao estilo, dono e posição originais.
@@ -684,7 +687,7 @@ pub fn run() {
                 && let WindowEvent::CloseRequested { api, .. } = event
             {
                 api.prevent_close();
-                close_drawing(window.app_handle(), false, false);
+                close_drawing(window.app_handle(), DrawingEnded::default());
             }
             // Fechar o fxpilot não pode levar o game junto. A janela "draw" fecha junto com a principal.
             if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {

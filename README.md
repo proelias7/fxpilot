@@ -345,6 +345,18 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 In the left sidebar of the interface, **Control** hands your keyboard and mouse to the game, and **Draw** freezes the game image so you can draw on top of it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard.
 
+### Straight to the open conversation
+
+Draw, type in the balloon and press Enter. With fxmind's Claude Code plugin installed, the message goes to the most recently used open Claude Code conversation of the project, which receives it as a prompt. Otherwise (no plugin or no open conversation) the drawing stays pending and the agent reads it with `user_drawing`.
+
+The plugin finds the daemon through `~/.fxpilot/daemons/<port>.json` (`%USERPROFILE%` on Windows), written when the daemon starts. It holds the local API token, so do not share it.
+
+A remote agent (for example one that reaches your PC through Portspace and runs `fxpilot mcp` or `fxpilot call`) has no plugin to receive prompts, so the drawing comes back in tool results instead:
+
+- Unseen drawings are appended to the result of any successful tool call, after its own content.
+- While you are testing, the agent can wait for your next one with `user_drawing` and `{"wait_s": 50}`; the interface reports it as sent.
+- It may use another `fxpilot.toml`: if a daemon of the same `server.dir` is already on the same `daemon.listen` (found through the file above, under the same user), it shares that daemon's token and drawings, and never restarts or stops it over a version difference.
+
 ## Testing multiplayer with a second player
 
 FiveM can run a second client on the same PC (`FiveM.exe -cl2`), and fxpilot drives both.

@@ -14,8 +14,10 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - `fxpilot --config <toml> call <tool> [json | @arquivo | -]`: roda uma tool do MCP pelo shell, para agentes sem cliente MCP. Imagens são salvas em `screenshots/`; sem tool, lista as tools.
 - Comandos `version` (ou `--version`, `-V`) e `check`, que funcionam sem uma config válida. `check` só lê: valida o `fxpilot.toml`, os caminhos e o cfg do servidor, imprime um JSON com `ok` e `problems` e sai com código 0 ou 1, sem mostrar senhas.
 - Interface: botão Draw, que congela a imagem do jogo para desenhar por cima e envia o resultado ao agente (e para a área de transferência).
-- MCP: tool `user_drawing`, que devolve a tela anotada pelo usuário; `env_status` e `game_run` ganham `pending_drawings` quando há desenhos não vistos.
+- MCP: tool `user_drawing`, que devolve a tela anotada pelo usuário. Desenhos ainda não vistos vão sozinhos no resultado de qualquer tool que dê certo, e `user_drawing` com `wait_s` (até 50) espera o próximo, o que atende agentes remotos, sem o plugin.
+- Um `fxpilot mcp`/`call` com outro `fxpilot.toml` do mesmo `server.dir` e `daemon.listen` usa o daemon que já está no ar (token e desenhos dele), sem reiniciá-lo por diferença de versão.
 - Daemon: rota `POST /drawing?player=1|2`; os desenhos ficam em `drawings/`, só os 20 mais novos.
+- Desenho com recado direto para a conversa aberta do Claude Code (plugin do fxmind): o daemon o entrega à usada por último (rotas `POST /agent/poll` e `/agent/result`, `sent_to` na resposta de `/drawing`; a mensagem levada já conta como vista, e volta a pendente com `delivered: false`) e se anuncia em `~/.fxpilot/daemons/<porta>.json`.
 
 ### Alterado
 

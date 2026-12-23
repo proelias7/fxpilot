@@ -29,7 +29,11 @@ export default function GameActions({ players, docked, onNotice }: Props) {
       listen<DrawingEnded>("draw-ended", ({ payload }) => {
         setDrawing(null);
         if (!payload.sent) return;
-        onNotice(`Drawing sent. Tell the agent to look at it${payload.copied ? ", or paste it in the chat: it is on your clipboard" : ""}.`, false);
+        if (payload.sentTo) return onNotice(`Sent to Claude: ${payload.sentTo}`, false);
+        onNotice(
+          `Drawing saved, but no open Claude conversation picked it up. Tell the agent to look at it${payload.copied ? ", or paste it in the chat: it is on your clipboard" : ""}.`,
+          false,
+        );
       }),
     ];
     return () => off.forEach((p) => void p.then((f) => f()));

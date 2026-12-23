@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Player, drawingFrame, endDrawing, sendDrawing, showDrawing } from "./api";
+import Balloon from "./Balloon";
 import { Point, Shape, Tool, fontSize, paint } from "./shapes";
 
 const TOOLS: { id: Tool; label: string; key: string; icon: string }[] = [
@@ -31,6 +32,8 @@ const toBase64 = (blob: Blob) =>
     reader.readAsDataURL(blob);
   });
 
+const NOT_SENT = { sent: false, copied: false, sentTo: null };
+
 type Session = { player: Player; image: HTMLCanvasElement };
 
 /**
@@ -50,7 +53,7 @@ export default function Draw() {
         image.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(buffer, 8), width, height), 0, 0);
         setSession({ player, image });
       } catch {
-        void endDrawing({ sent: false, copied: false });
+        void endDrawing(NOT_SENT);
       }
     });
     // O backend também encerra sozinho, quando o game sai do palco.
@@ -71,6 +74,7 @@ function Sheet({ player, image }: Session) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const ctx = canvasRef.current!.getContext("2d")!;
@@ -80,7 +84,7 @@ function Sheet({ player, image }: Session) {
 
   // Só aparece com a imagem já pintada: sem isso o game piscaria.
   useEffect(() => {
-    showDrawing().catch(() => endDrawing({ sent: false, copied: false }));
+    showDrawing().catch(() => endDrawing(NOT_SENT));
   }, [image]);
 
   const at = (e: React.PointerEvent): Point => {
@@ -121,7 +125,7 @@ function Sheet({ player, image }: Session) {
     setStroke(null);
   };
 
-  const cancel = () => void endDrawing({ sent: false, copied: false });
+  const cancel = () => void endDrawing(NOT_SENT);
 
   const send = async () => {
     if (sending) return;
@@ -142,8 +146,8 @@ function Sheet({ player, image }: Session) {
       () => false,
     );
     try {
-      await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim());
-      await endDrawing({ sent: true, copied });
+      const { sent_to } = await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim());
+      await endDrawing({ sent: true, copied, sentTo: sent_to ?? null });
     } catch (e) {
       setError(`Not sent: ${(e as Error).message ?? e}.${copied ? " The image is on your clipboard, so you can paste it in the chat." : ""}`);
       setSending(false);
@@ -152,7 +156,7 @@ function Sheet({ player, image }: Session) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const inField = e.target instanceof HTMLInputElement;
+      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       if (e.key === "Escape") return cancel();
       if (inField) return;
       if (e.ctrlKey && e.key.toLowerCase() === "z") setShapes((old) => old.slice(0, -1));
@@ -177,7 +181,11 @@ function Sheet({ player, image }: Session) {
           value={typing.text}
           onChange={(e) => setTyping({ ...typing, text: e.target.value })}
           onKeyDown={(e) => {
-            if (e.key === "Enter") commitText();
+            if (e.key === "Enter") {
+              // O foco passa ao balão ainda neste evento: sem isto o Enter cairia nele como quebra de linha.
+              e.preventDefault();
+              commitText();
+            }
             // Esc aqui desiste só do texto, não do desenho.
             if (e.key === "Escape") {
               e.nativeEvent.stopImmediatePropagation();
@@ -193,8 +201,24 @@ function Sheet({ player, image }: Session) {
         />
       )}
 
+      {/* Aparece junto do que acabou de ser desenhado, já com o cursor: digitar e Enter envia. */}
+      {(shapes.length > 0 || note) && !typing && (
+        <Balloon
+          shapes={shapes}
+          image={image}
+          bar={barRef}
+          barAtTop={atTop}
+          away={stroke !== null}
+          sending={sending}
+          note={note}
+          onNote={setNote}
+          onSend={() => void send()}
+          onUndo={() => setShapes((old) => old.slice(0, -1))}
+        />
+      )}
+
       {/* Some durante o traço, para dar para desenhar também embaixo dela. */}
-      <div className="sheet-bar" data-top={atTop ? "" : undefined} data-away={stroke ? "" : undefined}>
+      <div className="sheet-bar" ref={barRef} data-top={atTop ? "" : undefined} data-away={stroke ? "" : undefined}>
         {error && (
           <p className="sheet-error" role="alert">
             {error}
@@ -227,20 +251,14 @@ function Sheet({ player, image }: Session) {
               </svg>
             </button>
           </div>
-          <input
-            className="filter"
-            placeholder="What should the agent do here? (optional)"
-            aria-label="Note for the agent"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void send()}
-          />
-          <button className="btn" onClick={cancel} title="Esc">
-            Cancel
-          </button>
-          <button className="btn primary" onClick={send} disabled={sending} title="Enter">
-            {sending ? "Sending…" : "Send"}
-          </button>
+          <div className="sheet-group sheet-end">
+            <button className="btn" onClick={cancel} title="Esc">
+              Cancel
+            </button>
+            <button className="btn primary" onClick={send} disabled={sending} title="Enter">
+              {sending ? "Sending…" : "Send"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

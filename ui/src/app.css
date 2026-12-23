@@ -448,7 +448,8 @@ html[data-view="draw"] #root {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  width: min(760px, calc(100% - 24px));
+  width: max-content;
+  max-width: calc(100% - 24px);
   padding: 8px;
   border: 1px solid var(--line-2);
   border-radius: var(--radius);
@@ -490,9 +491,96 @@ html[data-view="draw"] #root {
   height: 16px;
 }
 
-.sheet-tools .filter {
-  flex: 1 1 180px;
-  height: 32px;
+.sheet-end {
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Balão de recado, ao lado do último desenho (posição em Balloon.tsx). */
+.balloon {
+  position: absolute;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  width: min(300px, calc(100% - 24px));
+  padding: 8px;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  transition: opacity 150ms;
+}
+
+.balloon[data-away] {
+  opacity: 0.15;
+  pointer-events: none;
+}
+
+/* Bico apontando para o desenho; --tip é a distância dele até o começo do lado. */
+.balloon::before {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: solid var(--accent);
+  border-width: 0 0 1px 1px;
+  background: var(--panel);
+}
+
+.balloon[data-side="right"]::before {
+  left: -6px;
+  top: calc(var(--tip) - 5px);
+  transform: rotate(45deg);
+}
+
+.balloon[data-side="left"]::before {
+  right: -6px;
+  top: calc(var(--tip) - 5px);
+  transform: rotate(225deg);
+}
+
+.balloon[data-side="below"]::before {
+  top: -6px;
+  left: calc(var(--tip) - 5px);
+  transform: rotate(135deg);
+}
+
+.balloon[data-side="above"]::before {
+  bottom: -6px;
+  left: calc(var(--tip) - 5px);
+  transform: rotate(-45deg);
+}
+
+.balloon[data-side="over"]::before {
+  display: none;
+}
+
+.balloon textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 120px;
+  padding: 4px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 1.4;
+  resize: none;
+  field-sizing: content;
+}
+
+.balloon .icon-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.balloon .icon-btn svg {
+  width: 15px;
+  height: 15px;
 }
 
 .icon-btn[aria-pressed="true"],

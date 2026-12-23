@@ -59,14 +59,15 @@ export const previewGame = (player: Player, rect: Rect) => invoke<boolean>("prev
 export const undockGame = (player: Player) => invoke<void>("undock_game", { player });
 export const controlGame = (player: Player) => invoke<void>("control_game", { player });
 
-export type DrawingEnded = { sent: boolean; copied: boolean };
+/** `sentTo`: conversa do Claude que recebeu o desenho na hora; null = nenhuma aberta. */
+export type DrawingEnded = { sent: boolean; copied: boolean; sentTo: string | null };
 export const startDrawing = (player: Player) => invoke<void>("start_drawing", { player });
 /** Imagem congelada do game: largura e altura (u32 LE) e os pixels em RGBA. */
 export const drawingFrame = () => invoke<ArrayBuffer>("drawing_frame");
 export const showDrawing = () => invoke<void>("show_drawing");
 export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", ended);
 /** Entrega ao agente a imagem desenhada (JPEG em base64) e o recado. */
-export const sendDrawing = (player: Player, image: string, note: string) => call<{ ok: boolean; path: string }>(`/drawing?player=${player}`, "POST", { image, note });
+export const sendDrawing = (player: Player, image: string, note: string) => call<{ ok: boolean; path: string; sent_to?: string | null }>(`/drawing?player=${player}`, "POST", { image, note });
 
 export type UpdateState = "disabled" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "error";
 export type UpdateInfo = { current: string; latest: string | null; state: UpdateState; error: string | null; reason: string | null };

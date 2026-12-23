@@ -9,13 +9,17 @@ use crate::players::{Player, Players, RunStep};
 use anyhow::Result;
 use base64::Engine;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock};
 use rmcp::schemars::{self, JsonSchema};
-use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize, JsonSchema)]
 struct PlayerArgs {
@@ -150,12 +154,21 @@ struct SnapshotArgs {
     name: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct DrawingArgs {
+    /// Sem desenho novo, quanto esperar (segundos, 0 a 50) até o usuário enviar um. Padrão 0: não espera.
+    #[serde(default)]
+    wait_s: i64,
+}
+
 #[derive(Clone)]
 pub struct Fxdev {
     cfg: Arc<Config>,
     daemon: Arc<DaemonClient>,
     db: Arc<Db>,
     game: Arc<Players>,
+    /// Uma leitura de desenhos por vez: chamadas simultâneas não entregam o mesmo duas vezes.
+    taking: Arc<Mutex<()>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -166,6 +179,9 @@ fn reply(result: Result<Value>) -> Result<CallToolResult, String> {
 fn image(result: Result<String>) -> Result<CallToolResult, String> {
     result.map(|b64| CallToolResult::success(vec![ContentBlock::image(b64, "image/jpeg")])).map_err(|e| format!("{e:#}"))
 }
+
+/// Precede os desenhos que vão junto do resultado de outra tool.
+const FROM_USER: &str = "Mensagem do usuário, enviada pela janela do fxpilot (desenho abaixo): trate-a já.";
 
 /// Um bloco de texto com os dados e um de imagem por desenho.
 fn drawing_blocks(drawings: Vec<Drawing>) -> Vec<ContentBlock> {
@@ -199,7 +215,7 @@ impl Fxdev {
         description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Cada passo aceita `player` (1 ou 2) no lugar do da chamada, para intercalar os dois num lote. Devolve o resultado de cada passo, o estado final do player da chamada (`state`; o do outro, se usado, em `state1`/`state2`) e os erros novos dos logs (server, client, nui; client2, nui2 do player 2). Se o último passo for nui_click, nui_key ou command, ele já traz em `screen` a NUI do player daquele passo depois da reação: não chame nui_snapshot em seguida. Prefira esta tool a várias chamadas soltas."
     )]
     async fn game_run(&self, Parameters(a): Parameters<RunArgs>) -> Result<CallToolResult, String> {
-        reply(Ok(self.with_pending(self.game.run(a.player, &a.steps, a.settle_ms.unwrap_or(SETTLE_MS)).await)))
+        reply(Ok(self.game.run(a.player, &a.steps, a.settle_ms.unwrap_or(SETTLE_MS)).await))
     }
 
     #[tool(
@@ -210,16 +226,33 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Desenhos do usuário: a tela do jogo (cenário e NUI) com marcações feitas à mão por ele para mostrar exatamente o que quer; as marcações não fazem parte do jogo. Chame quando ele disser que desenhou, marcou ou circulou algo, falar \"isso aqui\" ou \"olha o que marquei\", ou quando `pending_drawings` aparecer em outra tool. Devolve os ainda não vistos (até os 4 mais novos, do mais antigo ao mais novo) ou, sem nenhum novo, o último com `new: false`."
+        description = "Desenhos do usuário: a tela do jogo (cenário e NUI) com marcações feitas à mão por ele para mostrar exatamente o que quer; as marcações não fazem parte do jogo. Um desenho novo já chega sozinho no resultado de qualquer tool. Chame esta quando ele disser que desenhou, marcou ou circulou algo, falar \"isso aqui\" ou \"olha o que marquei\". Devolve os ainda não vistos (até os 4 mais novos, do mais antigo ao mais novo) ou, sem nenhum novo, o último com `new: false`. Com `wait_s` (até 50), sem nenhum novo, espera o usuário enviar um: use quando você terminou o que foi pedido e ele está testando no jogo ou vai desenhar."
     )]
-    async fn user_drawing(&self) -> Result<CallToolResult, String> {
-        let drawings = self.drawings().take().map_err(|e| format!("{e:#}"))?;
-        if drawings.is_empty() {
+    async fn user_drawing(
+        &self,
+        Parameters(a): Parameters<DrawingArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, String> {
+        let wait = Duration::from_secs(a.wait_s.clamp(0, 50) as u64);
+        let drawings = if wait.is_zero() {
+            let store = self.daemon.drawings().await;
+            let _taking = self.taking.lock().unwrap();
+            store.take()
+        } else {
+            self.wait_drawings(wait, &context).await
+        };
+        let drawings = drawings.map_err(|e| format!("{e:#}"))?;
+        if !drawings.is_empty() {
+            return Ok(CallToolResult::success(drawing_blocks(drawings)));
+        }
+        if wait.is_zero() {
             return Err(
                 "nenhum desenho ainda: peça ao usuário para clicar em \"Draw\" na interface do fxpilot, marcar a tela e enviar".into()
             );
         }
-        Ok(CallToolResult::success(drawing_blocks(drawings)))
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            "nada chegou ainda: se o usuário continua testando, chame user_drawing com wait_s de novo",
+        )]))
     }
 
     #[tool(
@@ -302,7 +335,7 @@ impl Fxdev {
         description = "Estado do ambiente local: banco, FXServer e client FiveM (`client` = player 1, `client2` = player 2). Para cada um diz se está rodando e se foi o fxpilot que iniciou (owned). Só o servidor iniciado pelo fxpilot tem log completo."
     )]
     async fn env_status(&self) -> Result<CallToolResult, String> {
-        reply(self.daemon.status().await.map(|status| self.with_pending(status)))
+        reply(self.daemon.status().await)
     }
 
     #[tool(
@@ -347,32 +380,99 @@ impl Fxdev {
 #[tool_handler(
     router = self.tool_router,
     name = "fxpilot",
-    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; na tela de personagens do player 2 escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco. Quando o usuário disser que desenhou ou marcou algo na tela, ou uma tool devolver pending_drawings, chame user_drawing."
+    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; na tela de personagens do player 2 escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco. O usuário desenha por cima do jogo na interface e envia com um recado: o desenho chega sozinho no resultado de qualquer tool, e é uma mensagem dele para tratar na hora. Quando ele disser que desenhou ou marcou algo na tela e nada tiver chegado, chame user_drawing. Quando você terminar o que foi pedido e o usuário estiver testando no jogo ou for desenhar, chame user_drawing com wait_s 50 e, se nada chegar, chame de novo, por até uns 10 minutos, a menos que esta conversa já receba os desenhos sozinha como prompts (Claude Code com o plugin do fxmind)."
 )]
-impl ServerHandler for Fxdev {}
+impl ServerHandler for Fxdev {
+    /// Toda tool que dá certo leva junto os desenhos ainda não vistos: um agente remoto não tem quem os entregue.
+    async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        let own = request.name == "user_drawing";
+        let ct = context.ct.clone();
+        let mut response = self.tool_router.call(ToolCallContext::new(self, request, context)).await?;
+        if let CallToolResponse::Complete(result) = &mut response
+            && !own
+            && result.is_error != Some(true)
+        {
+            let store = self.daemon.drawings().await;
+            // Chamada cancelada: o resultado será descartado, o desenho fica para a próxima.
+            if !ct.is_cancelled() {
+                match self.take_new(&store) {
+                    Ok(drawings) if !drawings.is_empty() => {
+                        result.content.push(ContentBlock::text(FROM_USER));
+                        result.content.extend(drawing_blocks(drawings));
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("fxpilot: não li os desenhos: {e:#}"),
+                }
+            }
+        }
+        Ok(response)
+    }
+}
 
 impl Fxdev {
     pub fn new(cfg: Arc<Config>) -> Result<Self> {
+        Self::with_home(cfg, crate::agents::home_dir())
+    }
+
+    /// `home` é onde o daemon se anuncia.
+    fn with_home(cfg: Arc<Config>, home: Option<PathBuf>) -> Result<Self> {
         Ok(Self {
             cfg: cfg.clone(),
-            daemon: Arc::new(DaemonClient::new(cfg.clone())?),
+            daemon: Arc::new(DaemonClient::with_home(cfg.clone(), home)?),
             db: Arc::new(Db::new(cfg.clone())),
             game: Arc::new(Players::new(cfg)?),
+            taking: Arc::default(),
             tool_router: Self::tool_router(),
         })
     }
 
-    fn drawings(&self) -> Drawings {
-        Drawings::new(&self.cfg.dir)
+    /// Só os não vistos (vazio se não há nenhum).
+    fn take_new(&self, store: &Drawings) -> Result<Vec<Drawing>> {
+        let _taking = self.taking.lock().unwrap();
+        if store.pending() == 0 {
+            return Ok(Vec::new());
+        }
+        store.take()
     }
 
-    /// Acrescenta `pending_drawings` quando há desenhos que o agente ainda não viu.
-    fn with_pending(&self, mut value: Value) -> Value {
-        let pending = self.drawings().pending();
-        if pending > 0 && value.is_object() {
-            value["pending_drawings"] = pending.into();
+    /// Espera um desenho novo, do daemon (registrado como conversa, para a interface saber que foi entregue)
+    /// ou direto do disco. Vazio no fim do tempo ou se a chamada for cancelada, sem consumir nada.
+    async fn wait_drawings(&self, wait: Duration, context: &RequestContext<RoleServer>) -> Result<Vec<Drawing>> {
+        let session = format!("mcp-{}", std::process::id());
+        let active_at = chrono::Utc::now().timestamp_millis();
+        let deadline = Instant::now() + wait;
+        while !context.ct.is_cancelled() {
+            let store = self.daemon.drawings().await;
+            // O poll nunca é interrompido no meio: a mensagem que ele tirou do daemon se perderia.
+            let mut polled = self.daemon.poll(&session, active_at).await;
+            if polled == Some(None) && store.pending() > 0 {
+                // Acabou de ser gravado: o daemon ainda pode estar para endereçá-lo a nós.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                polled = self.daemon.poll(&session, active_at).await;
+            }
+            let sent = polled.flatten();
+            if context.ct.is_cancelled() {
+                if let Some(id) = sent {
+                    self.daemon.not_delivered(&id).await?;
+                }
+                break;
+            }
+            if let Some(id) = sent
+                && let Some(drawing) = store.get(&id)?
+            {
+                return Ok(vec![drawing]);
+            }
+            let new = self.take_new(&store)?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if !new.is_empty() || left.is_zero() {
+                return Ok(new);
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(left.min(Duration::from_secs(1))) => {}
+                _ = context.ct.cancelled() => {}
+            }
         }
-        value
+        Ok(Vec::new())
     }
 }
 
@@ -380,4 +480,107 @@ pub async fn serve(cfg: Arc<Config>) -> Result<()> {
     let service = Fxdev::new(cfg)?.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::testing;
+    use crate::players::Player;
+    use rmcp::model::{ClientRequest, Request};
+    use rmcp::service::{PeerRequestOptions, RoleClient, RunningService};
+
+    async fn client(cfg: Arc<Config>, home: PathBuf) -> RunningService<RoleClient, ()> {
+        let server = Fxdev::with_home(cfg, Some(home)).unwrap();
+        let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move { server.serve(server_io).await.unwrap().waiting().await });
+        rmcp::serve_client((), client_io).await.unwrap()
+    }
+
+    fn call(tool: &'static str, args: Value) -> CallToolRequestParams {
+        CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone())
+    }
+
+    fn texts(result: &CallToolResult) -> Vec<String> {
+        result.content.iter().filter_map(|c| if let ContentBlock::Text(t) = c { Some(t.text.clone()) } else { None }).collect()
+    }
+
+    fn images(result: &CallToolResult) -> usize {
+        result.content.iter().filter(|c| matches!(c, ContentBlock::Image(_))).count()
+    }
+
+    #[tokio::test]
+    async fn desenho_vai_uma_vez_junto_do_resultado_de_outra_tool() {
+        let root = testing::temp("junto");
+        let (a, listen) = testing::daemon(&root).await;
+        let b = testing::config(&root.join("b"), &listen, &root.join("server"));
+        let client = client(b, root.join("home")).await;
+        // Ninguém esperando: fica pendente no daemon do outro toml.
+        assert_eq!(testing::draw(&a, "aqui").await, Value::Null);
+
+        let first = client.call_tool(call("db_snapshots", json!({}))).await.unwrap();
+        let text = texts(&first);
+        assert!(text[0].contains("snapshots"), "{text:?}");
+        assert_eq!(text[1], FROM_USER);
+        assert!(text[2].contains("\"note\":\"aqui\""), "{text:?}");
+        assert_eq!(images(&first), 1);
+
+        let second = client.call_tool(call("db_snapshots", json!({}))).await.unwrap();
+        assert_eq!(second.content.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn espera_o_desenho_pelo_daemon() {
+        let root = testing::temp("espera-daemon");
+        let (a, listen) = testing::daemon(&root).await;
+        let b = testing::config(&root.join("b"), &listen, &root.join("server"));
+        let client = client(b, root.join("home")).await;
+        let send = a.clone();
+        let send = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            testing::draw(&send, "veio").await
+        });
+        let got = client.call_tool(call("user_drawing", json!({ "wait_s": 20 }))).await.unwrap();
+        assert!(texts(&got)[0].contains("veio") && texts(&got)[0].contains("\"new\":true"), "{:?}", texts(&got));
+        assert_eq!((got.content.len(), images(&got)), (2, 1));
+        assert_eq!(send.await.unwrap(), "agent waiting");
+        assert_eq!(Drawings::new(&a.dir).pending(), 0);
+    }
+
+    #[tokio::test]
+    async fn espera_o_desenho_pelo_disco_ou_desiste_no_tempo() {
+        let root = testing::temp("espera-disco");
+        let cfg = testing::config(&root.join("a"), "127.0.0.1:1", &root.join("server"));
+        let client = client(cfg.clone(), root.join("home")).await;
+        let start = Instant::now();
+        let none = client.call_tool(call("user_drawing", json!({ "wait_s": 1 }))).await.unwrap();
+        assert_ne!(none.is_error, Some(true));
+        assert!(start.elapsed() >= Duration::from_secs(1) && texts(&none)[0].contains("nada chegou"));
+        assert_eq!(client.call_tool(call("user_drawing", json!({}))).await.unwrap().is_error, Some(true));
+
+        let dir = cfg.dir.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            Drawings::new(&dir).save(Player::One, "disco", &[0xff, 0xd8]).unwrap();
+        });
+        let got = client.call_tool(call("user_drawing", json!({ "wait_s": 20 }))).await.unwrap();
+        assert!(texts(&got)[0].contains("disco"));
+        assert_eq!(images(&got), 1);
+    }
+
+    #[tokio::test]
+    async fn espera_cancelada_nao_consome() {
+        let root = testing::temp("cancelada");
+        let cfg = testing::config(&root.join("a"), "127.0.0.1:1", &root.join("server"));
+        let client = client(cfg.clone(), root.join("home")).await;
+        let request = ClientRequest::CallToolRequest(Request::new(call("user_drawing", json!({ "wait_s": 30 }))));
+        let handle = client.send_cancellable_request(request, PeerRequestOptions::default()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        handle.cancel(None).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let drawings = Drawings::new(&cfg.dir);
+        drawings.save(Player::One, "depois", &[0xff, 0xd8]).unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(drawings.pending(), 1);
+    }
 }
