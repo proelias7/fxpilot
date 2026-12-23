@@ -1,0 +1,12 @@
+{
+  "name": "fxpilot",
+  "version": "0.1.0",
+  "description": "Run and drive a local FiveM (database, server, client, NUI) from Claude Code, and send it what you draw over the game.",
+  "author": { "name": "proelias7", "url": "https://github.com/proelias7" },
+  "icon": "./.claude-plugin/icon.png",
+  "homepage": "https://proelias7.github.io/fxpilot/",
+  "repository": "https://github.com/proelias7/fxpilot",
+  "license": "MIT",
+  "keywords": ["fivem", "mcp", "nui", "gamedev"],
+  "types": "./types/index.d.ts"
+}

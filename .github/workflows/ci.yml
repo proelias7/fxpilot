@@ -18,6 +18,15 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  plugin:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test plugins/fxpilot/scripts/mcp.test.js
+
   test:
     name: clippy + test (${{ matrix.os }})
     strategy:

@@ -1,4 +1,4 @@
-//! Conversas abertas do Claude Code (mod do fxmind) que recebem o desenho com o recado, e o arquivo de descoberta
+//! Conversas abertas do Claude Code (plugin do fxpilot) que recebem o desenho com o recado, e o arquivo de descoberta
 //! pelo qual elas acham o daemon. Tudo em memória: cada conversa se registra ao pedir mensagens.
 
 use anyhow::{Context, Result};
