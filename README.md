@@ -13,6 +13,7 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 | Core | `src/` (Rust) | One binary: the `mcp`, `daemon` and `install` modes, plus `call` to run one tool from a shell |
 | Bridge | `bridge/agent_bridge/` (Lua) | Resource that runs the actions in the game; embedded in the binary |
 | Interface | `ui/` (Tauri + React) | Window with process state, logs and the docked game |
+| Claude Code plugin | `plugins/fxpilot/` (JS) | Serves the MCP and brings what you draw over the game into the open conversation |
 
 ## How it works
 
@@ -22,9 +23,22 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 - **Daemon:** resident process that owns the database and any FXServer it starts. It exposes a local API (`daemon.listen`) used by the MCP and the interface. The MCP starts it on its own when needed.
 - **Server logs:** complete when fxpilot starts the server (process output, also written to `logs/server.log`). With a server started elsewhere, only what the bridge captured since it came up.
 
-## With fxmind (recommended)
+## Claude Code plugin (recommended)
 
-fxpilot is part of the FiveM pack of [fxmind](https://github.com/proelias7/fxmind). In a project with fxmind and the `fivem` pack, there is nothing to install by hand:
+```
+/plugin install fxpilot --marketplace proelias7/fxpilot
+```
+
+In the desktop app: **+** next to the prompt box, **Plugins**, **Add marketplace** with `proelias7/fxpilot`, then add **fxpilot**. It needs Node.js 18+ on the `PATH` for the tools, and nothing else: fxmind is not required.
+
+- **The fxpilot tools.** Open Claude Code in your server project and ask it to run the game. If there is no `fxpilot.toml` yet, the plugin offers `fxpilot_setup`: it writes `.fxpilot/fxpilot.toml` from what it finds, asks you for the rest, and downloads the latest release into `~/.fxpilot/bin/` (checked against its SHA-256). An existing `fxpilot.toml` (project folder, `.fxpilot/`, `.fxmind/fxpilot/`, or up to three folders above) and an existing executable are used as they are. `FXPILOT_CONFIG` and `FXPILOT_EXE` point at specific ones.
+- **Your drawings** arrive as your message in the open conversation ([details](#straight-to-the-open-conversation)).
+
+If fxmind's `fivem` pack or your own `fxpilot` MCP entry already serves the tools in a project, the plugin does not serve them a second time (`FXPILOT_PLUGIN_MCP=1` forces it).
+
+## With fxmind (optional)
+
+[fxmind](https://github.com/proelias7/fxmind) gives your agent a memory of the project, and has an optional FiveM pack that also sets fxpilot up. In a project with fxmind and the `fivem` pack:
 
 ```powershell
 fxmind fivem install
@@ -32,7 +46,7 @@ fxmind fivem install
 
 It downloads the pinned fxpilot release into `~/.fxmind/tools/fxpilot/`, writes `.fxmind/fxpilot/fxpilot.toml` from what it finds in the project (server folder, FXServer, cfg, FiveM client, MariaDB) and adds `server_mode "development"` to the dev cfg. The fxpilot tools (`game_run`, `nui_click`, `env_control`, ...) are then served by the fxmind MCP itself, with no second MCP to register. Values it cannot find stay as `<...>` in that file and `fxmind_fivem_status` lists them.
 
-The steps below are for using fxpilot without fxmind.
+The steps below set fxpilot up by hand, for other agents or without the plugin.
 
 ## Installation (instructions for the agent)
 
@@ -347,7 +361,7 @@ In the left sidebar of the interface, **Control** hands your keyboard and mouse 
 
 ### Straight to the open conversation
 
-Draw, type in the balloon and press Enter. With fxmind's Claude Code plugin installed, the message goes to the most recently used open Claude Code conversation of the project, which receives it as a prompt. Otherwise (no plugin or no open conversation) the drawing stays pending and the agent reads it with `user_drawing`.
+Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude Code](#claude-code-plugin-recommended) installed, the message goes to the most recently used open Claude Code conversation of the project, which receives it as a prompt. Otherwise (no plugin or no open conversation) the drawing stays pending and the agent reads it with `user_drawing`.
 
 The plugin finds the daemon through `~/.fxpilot/daemons/<port>.json` (`%USERPROFILE%` on Windows), written when the daemon starts. It holds the local API token, so do not share it.
 

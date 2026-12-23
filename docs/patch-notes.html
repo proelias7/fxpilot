@@ -21,6 +21,7 @@
   html { scroll-behavior: smooth; scroll-padding-top: 100px; }
   body { margin: 0; background: var(--ink); color: var(--text); font-family: var(--font); font-size: 17px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
   a { color: inherit; text-decoration: none; }
+  li a { text-decoration: underline; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
   .wrap { width: 100%; max-width: 1120px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
   .nav { position: fixed; z-index: 9; top: 14px; left: 0; right: 0; padding: 0 16px; pointer-events: none; }
@@ -80,7 +81,7 @@
         <h3 class="new">New</h3>
         <ul>
           <li><b>Note balloon.</b> Draw on the game, type in the balloon next to the drawing and press Enter.</li>
-          <li><b>Straight to Claude Code.</b> With the fxmind plugin, the drawing and note arrive as a message in the conversation you used last.</li>
+          <li><b>Straight to Claude Code.</b> With the <a href="https://github.com/proelias7/fxpilot#claude-code-plugin-recommended">fxpilot plugin</a>, the drawing and note arrive as a message in the conversation you used last.</li>
           <li><b>Remote agents too.</b> Agents that reach your PC through a connector get new drawings with the result of their next tool call, or wait for one with <code>user_drawing</code> and <code>wait_s</code>.</li>
         </ul>
         <h3 class="fixed">Fixed</h3>
