@@ -103,6 +103,23 @@ impl Drawings {
         Ok(out)
     }
 
+    /// O json do desenho `id` (nome do arquivo sem extensão), se ele existe.
+    pub fn meta(&self, id: &str) -> Option<Meta> {
+        // Só os caracteres do nome gerado em `save`: o id vem de fora e não pode sair de `drawings/`.
+        if !id.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'p') {
+            return None;
+        }
+        serde_json::from_slice(&std::fs::read(self.dir.join(format!("{id}.json"))).ok()?).ok()
+    }
+
+    /// Marca o desenho como visto. Devolve se ele existe.
+    pub fn mark_seen(&self, id: &str) -> Result<bool> {
+        let Some(mut meta) = self.meta(id) else { return Ok(false) };
+        meta.seen = true;
+        write_meta(&self.dir.join(format!("{id}.json")), &meta)?;
+        Ok(true)
+    }
+
     /// Caminhos das imagens, da mais antiga para a mais nova (o nome começa pelo horário).
     fn images(&self) -> Vec<PathBuf> {
         let mut images: Vec<PathBuf> = std::fs::read_dir(&self.dir)
@@ -196,6 +213,24 @@ mod tests {
         assert!(paths[..3].iter().all(|p| !p.exists() && !p.with_extension("json").exists()));
         assert!(paths[3..].iter().all(|p| p.exists()));
         assert_eq!(std::fs::read_dir(&store.dir).unwrap().count(), 2 * KEEP);
+    }
+
+    #[test]
+    fn marca_visto_pelo_id_e_recusa_caminho() {
+        let store = drawings("visto");
+        let path = store.save(Player::One, "aqui", &JPEG).unwrap();
+        let id = path.file_stem().unwrap().to_str().unwrap();
+        // Um json fora de drawings/ que um id com caminho alcançaria.
+        let outside = store.dir.parent().unwrap().join("fora.json");
+        std::fs::copy(path.with_extension("json"), &outside).unwrap();
+        let absolute = outside.with_extension("");
+        for bad in ["", "../fora", "..\\fora", absolute.to_str().unwrap(), "20200101-000000-000-p1"] {
+            assert!(!store.mark_seen(bad).unwrap(), "{bad}");
+        }
+        assert_eq!(store.pending(), 1);
+        assert!(std::fs::read_to_string(&outside).unwrap().contains("\"seen\":false"));
+        assert!(store.mark_seen(id).unwrap());
+        assert_eq!(store.pending(), 0);
     }
 
     #[test]

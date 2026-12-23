@@ -16,6 +16,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - Interface: botão Draw, que congela a imagem do jogo para desenhar por cima e envia o resultado ao agente (e para a área de transferência).
 - MCP: tool `user_drawing`, que devolve a tela anotada pelo usuário; `env_status` e `game_run` ganham `pending_drawings` quando há desenhos não vistos.
 - Daemon: rota `POST /drawing?player=1|2`; os desenhos ficam em `drawings/`, só os 20 mais novos.
+- Desenho com recado direto para a conversa aberta do Claude Code (plugin do fxmind): o daemon o entrega à usada por último (rotas `POST /agent/poll` e `/agent/result`, `sent_to` na resposta de `/drawing`) e se anuncia em `~/.fxpilot/daemons/<porta>.json`.
 
 ### Alterado
 

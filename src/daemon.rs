@@ -1,6 +1,7 @@
 //! Processo residente: dono dos processos do ambiente e fonte de logs para o MCP e para a interface.
 //! API HTTP só em localhost, protegida pelo token do fxpilot (header x-fxpilot-token).
 
+use crate::agents::{self, Agents, Message};
 use crate::config::Config;
 use crate::drawing::{self, Drawings};
 use crate::game::LogSource;
@@ -18,7 +19,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
 
@@ -31,6 +33,9 @@ struct App {
     game: Players,
     sup: Supervisor,
     updater: Updater,
+    agents: Agents,
+    /// Arquivo de descoberta gravado na partida, apagado no `/shutdown`.
+    discovery: OnceLock<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +58,19 @@ struct DrawingBody {
     image: String,
     #[serde(default)]
     note: String,
+}
+
+#[derive(Deserialize)]
+struct PollBody {
+    session: String,
+    title: String,
+    active_at: i64,
+}
+
+#[derive(Deserialize)]
+struct ResultBody {
+    id: String,
+    delivered: bool,
 }
 
 #[derive(Deserialize)]
@@ -82,7 +100,10 @@ async fn version() -> Response {
 }
 
 /// Encerra o daemon (usado pelo MCP quando a versão dele mudou). Responde antes de sair.
-async fn shutdown() -> Response {
+async fn shutdown(State(app): State<Arc<App>>) -> Response {
+    if let Some(path) = app.discovery.get() {
+        let _ = std::fs::remove_file(path);
+    }
     tokio::spawn(async {
         tokio::time::sleep(Duration::from_millis(300)).await;
         std::process::exit(0);
@@ -142,7 +163,32 @@ async fn save_drawing(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>,
         Ok(jpeg) => jpeg,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("{e:#}") }))).into_response(),
     };
-    reply(Drawings::new(&app.cfg.dir).save(q.player, &body.note, &jpeg).map(|path| json!({ "ok": true, "path": path })))
+    let drawings = Drawings::new(&app.cfg.dir);
+    let path = match drawings.save(q.player, &body.note, &jpeg) {
+        Ok(path) => path,
+        Err(e) => return reply(Err(e)),
+    };
+    let id = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let sent_to = match drawings.meta(&id) {
+        Some(meta) => {
+            let message = Message { id, player: meta.player, note: meta.note, path: agents::slashed(&path), at: meta.at };
+            app.agents.send(message).await
+        }
+        None => None,
+    };
+    reply(Ok(json!({ "ok": true, "path": path, "sent_to": sent_to })))
+}
+
+/// Chamado a cada ~1 s por cada conversa aberta: registra a conversa e entrega o que for dela.
+async fn agent_poll(State(app): State<Arc<App>>, Json(body): Json<PollBody>) -> Response {
+    Json(json!({ "message": app.agents.poll(body.session, body.title, body.active_at) })).into_response()
+}
+
+/// A conversa avisa se o prompt entrou; entregue, o desenho deixa de ser pendente.
+async fn agent_result(State(app): State<Arc<App>>, Json(body): Json<ResultBody>) -> Response {
+    let drawings = Drawings::new(&app.cfg.dir);
+    let found = if body.delivered { drawings.mark_seen(&body.id) } else { Ok(drawings.meta(&body.id).is_some()) };
+    reply(found.map(|ok| json!({ "ok": ok })))
 }
 
 async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q): Query<LogQuery>) -> Response {
@@ -194,6 +240,8 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
         game: Players::new(cfg.clone())?,
         sup: Supervisor::new(cfg.clone()),
         updater,
+        agents: Agents::default(),
+        discovery: OnceLock::new(),
     });
     let router = Router::new()
         .route("/status", get(status))
@@ -209,13 +257,27 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
         .route("/update", get(update_status))
         .route("/update/check", post(update_check))
         .route("/update/download", post(update_download))
+        .route("/agent/poll", post(agent_poll))
+        .route("/agent/result", post(agent_result))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())
-        .with_state(app);
+        .with_state(app.clone());
     let listener = tokio::net::TcpListener::bind(&cfg.daemon.listen).await.with_context(|| format!("não abri {}", cfg.daemon.listen))?;
     eprintln!("fxpilot daemon em http://{}", cfg.daemon.listen);
+    publish(&app, &listener);
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+/// Grava o arquivo de descoberta; sem ele o daemon funciona, só as conversas não o acham.
+fn publish(app: &App, listener: &tokio::net::TcpListener) {
+    let written = agents::home_dir()
+        .context("sem USERPROFILE nem HOME")
+        .and_then(|home| agents::write_discovery(&home, listener.local_addr()?, &app.token, &app.cfg.dir, &app.cfg.server.dir));
+    match written {
+        Ok(path) => drop(app.discovery.set(path)),
+        Err(e) => eprintln!("fxpilot: não gravei o arquivo de descoberta: {e:#}"),
+    }
 }
 
 /// Cliente da API do daemon, usado pelo processo MCP. Sobe o daemon em segundo plano se ele não estiver no ar.
@@ -479,6 +541,8 @@ mod tests {
             game: Players::new(cfg.clone()).unwrap(),
             sup: Supervisor::new(cfg.clone()),
             updater: Updater::new(&cfg),
+            agents: Agents::default(),
+            discovery: OnceLock::new(),
         });
         let router =
             Router::new().route("/status", get(|| async { "{}" })).layer(middleware::from_fn_with_state(app.clone(), auth)).with_state(app);
