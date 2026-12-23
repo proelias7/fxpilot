@@ -37,6 +37,45 @@ const FIXES = {
       `: \`SELECT \${columns.map(([column], i) => \`value ->> \${i} AS \${sqliteName(column)}\`).join(', ')} FROM json_each(\${this.bind(JSON.stringify(values, (_key, value) => (typeof value === 'bigint' ? Number(value) : value)))})\``,
     ],
   ],
+  // Cada player copiava os arquivos de NUI de todas as resources, e o servidor os lia inteiros na partida: num
+  // servidor de 144 resources, 0,5 GB dele e 1 GB do player. Agora os bytes vêm quando alguém os pede, e são os mesmos.
+  'core/engine/files.ts': [
+    [
+      `  list(path: string): readonly FileEntry[] | undefined {
+    const entries`,
+      `  defer(path: string, read: () => string | Uint8Array): void {
+    this.makeDirectory(parentOf(path))
+    this.#directory(parentOf(path))!.set(nameOf(path), false)
+    this.#files.delete(path)
+    const bytes = () => { const data = read(); return typeof data === 'string' ? encoder.encode(data) : data }
+    this.#unread.set(path, { source: { list: () => [], read: bytes }, path })
+  }
+
+  list(path: string): readonly FileEntry[] | undefined {
+    const entries`,
+    ],
+  ],
+  'core/engine/resource.ts': [
+    [
+      `    for (const [path, data] of Object.entries(files)) {
+      addFile(own, normalizePath(\`\${this.#root}/\${path}\`), data)
+    }`,
+      `    for (const path of Object.keys(files)) own.defer(normalizePath(\`\${this.#root}/\${path}\`), () => files[path])`,
+    ],
+    [
+      `addFile(files, path, given.read(path)!)`,
+      `if (files instanceof MemoryFileSystem) files.defer(path, () => given.read(path)!)
+          else addFile(files, path, given.read(path)!)`,
+    ],
+    [
+      `      const data = files.read(\`\${this.#root}/\${path}\`)
+      if (data !== undefined) packed[path] = data`,
+      // Os scripts ficam como estavam na partida, como no pacote do FXServer.
+      `      const at = \`\${this.#root}/\${path}\`
+      if (path.endsWith('.lua')) packed[path] = files.read(at)!
+      else Object.defineProperty(packed, path, { enumerable: true, get: () => files.read(at) ?? new Uint8Array() })`,
+    ],
+  ],
 }
 const fixes = {
   name: 'fxpilot-fixes',
