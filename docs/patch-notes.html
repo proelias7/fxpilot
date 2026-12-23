@@ -62,6 +62,7 @@
 <header class="nav">
   <nav class="wrap" aria-label="Main">
     <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="30" height="30" />fxpilot</a>
+    <a class="opt" href="index.html#install">Install</a>
     <a class="opt" href="index.html#tools">Tools</a>
     <a class="opt" href="index.html#flow">How it works</a>
     <a class="opt" href="index.html#ui">Interface</a>
@@ -74,6 +75,19 @@
 <main>
   <div class="wrap">
     <h1>Patch notes</h1>
+    <article class="rel" id="v0.1.10">
+      <header><a class="ver" href="#v0.1.10">0.1.10</a><time datetime="2026-12-23">December 23, 2026</time></header>
+      <div>
+        <h2>A Claude Code plugin of its own</h2>
+        <h3 class="new">New</h3>
+        <ul>
+          <li><b>fxpilot plugin.</b> <a href="index.html#install">Install it</a> in Claude Code to get the FiveM tools and receive your drawings in the chat. fxmind is no longer needed for that.</li>
+          <li><b>Setup from the chat.</b> In a server project with no fxpilot yet, the plugin writes the config, downloads fxpilot and asks you for what it can't find.</li>
+          <li><b>Fits with fxmind.</b> If fxmind's FiveM pack already serves the tools, they don't show up twice.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.10">Download 0.1.10</a>
+      </div>
+    </article>
     <article class="rel" id="v0.1.9">
       <header><a class="ver" href="#v0.1.9">0.1.9</a><time datetime="2026-12-22">December 22, 2026</time></header>
       <div>
@@ -81,7 +95,7 @@
         <h3 class="new">New</h3>
         <ul>
           <li><b>Note balloon.</b> Draw on the game, type in the balloon next to the drawing and press Enter.</li>
-          <li><b>Straight to Claude Code.</b> With the <a href="https://github.com/proelias7/fxpilot#claude-code-plugin-recommended">fxpilot plugin</a>, the drawing and note arrive as a message in the conversation you used last.</li>
+          <li><b>Straight to Claude Code.</b> With the <a href="index.html#install">fxpilot plugin</a>, the drawing and note arrive as a message in the conversation you used last.</li>
           <li><b>Remote agents too.</b> Agents that reach your PC through a connector get new drawings with the result of their next tool call, or wait for one with <code>user_drawing</code> and <code>wait_s</code>.</li>
         </ul>
         <h3 class="fixed">Fixed</h3>
