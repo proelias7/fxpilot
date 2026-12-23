@@ -181,7 +181,7 @@ fn image(result: Result<String>) -> Result<CallToolResult, String> {
 }
 
 /// Precede os desenhos que vão junto do resultado de outra tool.
-const FROM_USER: &str = "Mensagem do usuário, enviada agora pela janela do fxpilot (desenho abaixo): trate-a já.";
+const FROM_USER: &str = "Mensagem do usuário, enviada pela janela do fxpilot (desenho abaixo): trate-a já.";
 
 /// Um bloco de texto com os dados e um de imagem por desenho.
 fn drawing_blocks(drawings: Vec<Drawing>) -> Vec<ContentBlock> {
