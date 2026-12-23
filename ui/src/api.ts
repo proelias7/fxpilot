@@ -2,6 +2,10 @@
 // no navegador (vite dev), de VITE_FXPILOT_URL e VITE_FXPILOT_TOKEN em .env.local.
 import { invoke } from "@tauri-apps/api/core";
 
+import type { drawWorld } from "../../sim/src/page/plan.js";
+
+export type World = Parameters<typeof drawWorld>[1];
+
 export const inTauri = "__TAURI_INTERNALS__" in window;
 // A janela "draw" é a folha que fica por cima do game encaixado enquanto o usuário desenha.
 export const isDrawWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label === "draw";
@@ -33,7 +37,7 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
 export type ProcState = { running: boolean; owned: boolean };
 export type ClientState = ProcState & { loaded?: boolean };
 /** `client2` (segunda instância do FiveM) falta em daemon antigo. */
-export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState };
+export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState };
 export type Proc = keyof Status;
 export type Player = 1 | 2;
 export type Target = Proc | "all";
@@ -42,9 +46,12 @@ export type Source = "server" | "client" | "nui" | "client2" | "nui2";
 export type LogPage = { lines: string[]; cursor: number };
 
 export const getStatus = () => call<Status>("/status");
-export const control = (target: Target, action: Action) => call<{ done: string[]; status: Status }>(`/control/${target}/${action}`, "POST");
+export const control = (target: Target, action: Action) => call<{ done: string[]; status: Partial<Status> }>(`/control/${target}/${action}`, "POST");
 export const getLogs = (source: Source, since?: number) =>
   call<LogPage>(`/logs/${source}?raw=1&limit=${since === undefined ? 400 : 2000}${since === undefined ? "" : `&since=${since}`}`);
+
+/** O mundo simulado em volta do jogador, no formato de drawWorld; null = ele ainda não entrou. */
+export const getSimWorld = (player: Player) => call<World | null>(`/sim/world?player=${player}`);
 
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
 

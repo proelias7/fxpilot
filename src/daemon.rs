@@ -162,6 +162,11 @@ async fn db_editor(State(app): State<Arc<App>>) -> Response {
     reply(crate::mariadb::open_editor(&app.cfg).await.map(|msg| json!({ "done": [msg] })))
 }
 
+/// A planta 2D ao vivo do simulador, que a interface desenha.
+async fn sim_world(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
+    reply(app.sup.sim.world(q.player).await)
+}
+
 async fn command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
     reply(app.game.one.server_command(&body.command).await)
 }
@@ -255,6 +260,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/shutdown", post(shutdown))
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
+        .route("/sim/world", get(sim_world))
         .route("/command", post(command))
         .route("/db-editor", post(db_editor))
         .route("/watch-profile", post(watch_profile))

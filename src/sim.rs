@@ -99,12 +99,16 @@ impl Simulator {
         match timeout(Duration::from_secs(5), bridge.sim("status", &json!({}))).await {
             Ok(Ok(mut status)) => {
                 status["running"] = true.into();
-                status["map_2d"] = format!("http://{}/", self.cfg.sim.listen).into();
                 status
             }
             Ok(Err(e)) => json!({ "running": true, "error": format!("{e:#}") }),
             Err(_) => json!({ "running": true, "error": "ocupado: não respondeu em 5 s" }),
         }
+    }
+
+    /// O que está em volta do player, para a planta 2D da interface; null se ele não entrou.
+    pub async fn world(&self, player: Player) -> Result<Value> {
+        self.bridge()?.sim("world", &json!({ "player": player.number(), "radius": 200 })).await
     }
 
     fn settings(&self) -> Result<Value> {

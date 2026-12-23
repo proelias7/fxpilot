@@ -81,6 +81,11 @@ export class GameMap {
     return this.#pieces.length === 0
   }
 
+  /** Quantos arquivos de mapa não deram para ler, por motivo. */
+  get unreadable(): Record<string, number> {
+    return Object.fromEntries(Object.entries(this.report.unreadable).map(([reason, files]) => [reason, files.length]))
+  }
+
   get pieces(): readonly Piece[] {
     return this.#pieces
   }

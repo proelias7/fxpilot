@@ -377,7 +377,8 @@ What it does:
 - Runs client and server Lua and JavaScript, events, exports, state bags, commands and `oxmysql`, on the [FiveRunner](https://github.com/DariusHQ/fiverunner) engine (MIT).
 - Shows the NUIs in a real browser (the installed Edge or Chrome, with no window), so clicks, keys and screenshots work as in the game.
 - Reads the collision of the maps your resources stream (`.ybn`, placed by `.ymap`): walls stop the ped, `go_to` walks around them, and ground height, raycasts and line of sight answer from it.
-- Draws the place from above in 2D. `game_screenshot` returns that plan, and `http://127.0.0.1:30140/` shows it live in your browser.
+- Draws the place from above in 2D. `game_screenshot` returns that plan, and the fxpilot window shows it live while the simulator is running.
+- Checks coordinates. `coords_check` says whether a ped fits at a position, whether it is inside a wall, under the ground or in the air, and the nearest free spot. Where no resource brings a map it answers `unknown`, never free: the GTA base map is not read.
 - Skips waiting: while a call waits on the game (`Wait`, `go_to`, `wait_until`) and nothing else is going on, its clock runs as fast as the machine allows.
 - Keeps the database in memory, starting from the `.sql` files of the resources, or from a snapshot (`sim.seed`). It never touches the real one, and your server folder is only read.
 

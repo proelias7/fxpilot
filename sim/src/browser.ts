@@ -274,7 +274,7 @@ export class Screen {
       })
     if (url.host === 'cfx-nui-game') {
       if (url.pathname === '/ui/root.html') return void (await fulfill(200, HTML, page))
-      if (url.pathname === '/ui/root.js') return void (await fulfill(200, SCRIPT, `${plan}\n${root}`))
+      if (url.pathname === '/ui/root.js') return void (await fulfill(200, SCRIPT, `${plan.replace('export ', '')}\n${root}`))
       if (url.pathname === '/ui/world.json') {
         return void (await fulfill(200, [{ name: 'Content-Type', value: 'application/json' }], JSON.stringify(this.#simulator.world(this.#client, RADIUS))))
       }

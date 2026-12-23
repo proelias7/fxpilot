@@ -17,7 +17,10 @@ export class Rsc {
     if (bytes.length < 16 || head.getUint32(0, true) !== RSC7) {
       const magic = Buffer.from(bytes.subarray(0, 4)).toString('latin1')
       // O escrow do Cfx troca o arquivo inteiro por um cifrado, com este começo.
-      throw new UnreadableResource(magic === 'FXAP' ? 'criptografado pelo escrow (FXAP)' : 'não é um recurso RSC7')
+      if (magic === 'FXAP') throw new UnreadableResource('criptografado pelo escrow (FXAP)')
+      // Sem o `git lfs pull`, o repositório só tem um texto de 130 bytes no lugar do mapa; nem o jogo o carrega.
+      if (magic === 'vers') throw new UnreadableResource('ponteiro do Git LFS: rode `git lfs pull`')
+      throw new UnreadableResource('não é um recurso RSC7')
     }
     this.version = head.getUint32(4, true)
     let data: Buffer

@@ -174,8 +174,15 @@ await test('player 2 entra com o próprio log e a própria NUI', async () => {
 await test('capturas em JPEG', async () => {
   for (const tool of ['game_screenshot', 'nui_screenshot']) equal((await call(tool)).mimeType, 'image/jpeg')
 })
-await test('planta 2D no navegador só para quem está neste PC', async () => {
-  equal((await fetch('http://127.0.0.1:30940/world.json')).status, 200)
+await test('coords_check sem mapa ali responde desconhecido', async () => {
+  const { points } = await call('coords_check', { points: [{ x: 0, y: 0, z: 70 }] })
+  equal([points[0].status, points[0].nearest], ['unknown', null])
+})
+await test('a planta 2D sai pelo daemon, só com o token', async () => {
+  const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
+  const world = await (await fetch('http://127.0.0.1:30925/sim/world?player=1', { headers: { 'x-fxpilot-token': token } })).json()
+  equal(typeof world.x, 'number')
+  equal((await fetch('http://127.0.0.1:30925/sim/world')).status, 403)
   equal((await fetch('http://127.0.0.1:30940/sim/status', { method: 'POST' })).status, 403)
 })
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))

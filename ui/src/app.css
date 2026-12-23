@@ -393,6 +393,36 @@ button:disabled {
   overflow: auto;
 }
 
+.slot-tools {
+  display: flex;
+  gap: 6px;
+}
+
+.slot-tools .link[aria-pressed="true"] {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+/* Planta 2D do simulador: ocupa o lugar todo, sem os 16:9 do game. */
+.sim-area {
+  position: relative;
+  overflow: hidden;
+}
+
+.sim-area canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.sim-area canvas[hidden] {
+  display: block;
+  visibility: hidden;
+}
+
 @container (max-aspect-ratio: 1 / 1) {
   .slots {
     flex-direction: column;

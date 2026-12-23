@@ -123,7 +123,7 @@ impl Default for Update {
 #[derive(Deserialize, Clone)]
 #[serde(default)]
 pub struct Sim {
-    /// Endereço do servidor simulado (HTTP das resources, RCON e a planta 2D).
+    /// Endereço do servidor simulado (HTTP das resources e RCON).
     pub listen: String,
     /// DevTools do player 1 simulado; o do player 2 fica na porta seguinte.
     pub devtools: String,

@@ -1,8 +1,6 @@
 import { createSocket, type Socket } from 'node:dgram'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
-import viewer from './page/viewer.html?raw'
-import plan from './page/plan.js?raw'
 import type { Simulator } from './simulator.ts'
 
 /** O que o fxpilot pede ao simulador além do que pediria a um servidor de verdade. */
@@ -79,15 +77,6 @@ export class Wire {
     const chunks: Buffer[] = []
     for await (const chunk of request) chunks.push(chunk as Buffer)
     const body = Buffer.concat(chunks)
-    if (url.pathname === '/' || url.pathname === '/plan.js') {
-      const [type, text] = url.pathname === '/' ? ['text/html', viewer] : ['application/javascript', plan]
-      return void response.writeHead(200, { 'content-type': `${type}; charset=utf-8` }).end(text)
-    }
-    if (url.pathname === '/world.json') {
-      const client = this.#simulator.clients.get(Number(url.searchParams.get('player') ?? 1))
-      const radius = Math.min(300, Number(url.searchParams.get('radius')) || 90)
-      return json(response, client === undefined ? null : this.#simulator.world(client, radius))
-    }
     if (url.pathname.startsWith('/sim/')) {
       if (request.headers['x-agent-token'] !== this.#token) return void response.writeHead(403).end()
       const args = (body.length === 0 ? {} : JSON.parse(body.toString('utf8'))) as Record<string, unknown>
@@ -111,11 +100,15 @@ export class Wire {
         return { ok: true }
       case 'map':
         return map.report
+      case 'world': {
+        const client = clients.get(player)
+        return client === undefined ? null : this.#simulator.world(client, Math.min(300, Number(args.radius) || 90))
+      }
       case 'coords': {
         const radius = Math.min(50, Number(args.radius) || 15)
         const points = args.points as { x: number; y: number; z: number }[]
         return {
-          unreadable_files: Object.values(map.report.unreadable).reduce((sum, files) => sum + files.length, 0),
+          unreadable_files: map.unreadable,
           points: points.map(({ x, y, z }) => {
             const spot = map.spot(x, y, z)
             return { x, y, z, ...spot, ...(spot.status === 'free' ? {} : { nearest: map.nearest(x, y, z, radius) ?? null }) }

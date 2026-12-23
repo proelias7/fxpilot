@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Action, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, sendCommand } from "./api";
 import GameActions from "./GameActions";
 import GameSlot from "./GameSlot";
+import SimSlot from "./SimSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
 import UpdateBar from "./Update";
 
@@ -10,6 +11,7 @@ const PROCS: { id: Proc; label: string }[] = [
   { id: "server", label: "Server" },
   { id: "client", label: "FiveM" },
   { id: "client2", label: "FiveM, player 2" },
+  { id: "sim", label: "Simulator" },
 ];
 
 const SOURCES: { id: Source; label: string; empty: string }[] = [
@@ -173,7 +175,7 @@ export default function App() {
     setNotice(null);
     try {
       const r = await control(target, action);
-      setStatus(r.status);
+      setStatus((old) => ({ ...old, ...r.status }) as Status);
       setNotice({ text: r.done.join(" · "), error: false });
     } catch (e) {
       setNotice({ text: String((e as Error).message ?? e), error: true });
@@ -199,11 +201,12 @@ export default function App() {
 
   const player1Up = status?.client.running ?? false;
   const player2Up = status?.client2?.running ?? false;
+  const simUp = status?.sim?.running ?? false;
   // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
   const showPlayer2 = player2Up || starting2;
   const sources = player2Up || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
   const allUp = !!status && MAIN.every((id) => status[id].running);
-  const anyUp = !!status && PROCS.some(({ id }) => status[id]?.running);
+  const anyUp = !!status && PROCS.some(({ id }) => id !== "sim" && status[id]?.running);
   const isClientLog = source === "client" || source === "client2";
 
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
@@ -249,8 +252,8 @@ export default function App() {
           <ul className="procs">
             {PROCS.map(({ id, label }) => {
               const p = status?.[id];
-              // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
-              const state = !p ? "…" : !p.running ? "stopped" : p.owned || id === "client" || id === "client2" ? "running" : "running, external";
+              // O FiveM é sempre aberto pelo shell do Windows e o simulador, pelo fxpilot: "external" ali não diria nada.
+              const state = !p ? "…" : !p.running ? "stopped" : p.owned || !["db", "server"].includes(id) ? "running" : "running, external";
               // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
               const waitsPlayer1 = id === "client2" && !player1Up;
               return (
@@ -294,7 +297,9 @@ export default function App() {
 
         <main className="stage">
           <div className="slots">
-            <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !status} onStart={() => run("client", "start")} onDocked={onDocked} />
+            {simUp && <SimSlot />}
+            {/* Com o simulador no ar e o jogo fechado, a planta fica com o palco inteiro. */}
+            {(player1Up || !simUp) && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !status} onStart={() => run("client", "start")} onDocked={onDocked} />}
             {showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onDocked={onDocked} />}
           </div>
         </main>

@@ -1,4 +1,5 @@
-// Desenha o mundo simulado visto de cima: serve de cenário atrás da NUI, de captura do jogo e de visualizador.
+// Desenha o mundo simulado visto de cima: serve de cenário atrás da NUI, de captura do jogo e de planta na
+// janela do fxpilot (ui/src/SimSlot.tsx).
 
 const COLORS = { ped: '#e8e4dc', player: '#f78135', vehicle: '#6db3f2', object: '#9a8f80', blip: '#ffd166' }
 
@@ -6,8 +7,9 @@ const COLORS = { ped: '#e8e4dc', player: '#f78135', vehicle: '#6db3f2', object: 
  * @param {CanvasRenderingContext2D} g
  * @param {{ x: number, y: number, z: number, heading: number, client: number, entities: any[], blips: any[], walls: number[], floors: number[], map: boolean }} world
  * @param {number} scale pixels por metro
+ * @param {{ x: number, y: number }} center ponto do mundo no meio do desenho
  */
-function drawWorld(g, world, scale, center = world) {
+export function drawWorld(g, world, scale, center = world) {
   const { width, height } = g.canvas
   const feet = world.z - 1
   const X = (x) => width / 2 + (x - center.x) * scale
@@ -106,7 +108,7 @@ function drawWorld(g, world, scale, center = world) {
   g.font = '12px ui-monospace, Consolas, monospace'
   g.fillStyle = 'rgba(12,13,16,.7)'
   const line = `x ${world.x.toFixed(2)}  y ${world.y.toFixed(2)}  z ${world.z.toFixed(2)}  h ${world.heading.toFixed(0)}`
-  const note = world.map ? 'simulado' : 'simulado, sem mapa aqui'
+  const note = world.map ? 'simulated' : 'simulated, no map here'
   g.fillRect(8, 8, g.measureText(`${line}  ${note}`).width + 16, 24)
   g.fillStyle = '#fff'
   g.fillText(line, 16, 24)

@@ -1,0 +1,100 @@
+import { useEffect, useRef, useState } from "react";
+import { drawWorld } from "../../sim/src/page/plan.js";
+import { Player, World, getSimWorld } from "./api";
+
+/** Lugar do simulador no palco: a planta 2D ao vivo do que está em volta do jogador simulado. */
+export default function SimSlot() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [player, setPlayer] = useState<Player>(1);
+  const [follow, setFollow] = useState(true);
+  // undefined = ainda não respondeu; null = o jogador não entrou.
+  const [world, setWorld] = useState<World | null | undefined>(undefined);
+  // Pixels por metro e o ponto do mundo no meio da planta (solta do jogador ao arrastar).
+  const [scale, setScale] = useState(8);
+  const [center, setCenter] = useState<{ x: number; y: number } | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+
+  useEffect(() => {
+    let live = true;
+    let timer = 0;
+    setWorld(undefined);
+    const tick = async () => {
+      // O aviso de daemon fora do ar já vem do status.
+      const next = await getSimWorld(player).catch(() => undefined);
+      if (!live) return;
+      if (next !== undefined) setWorld(next);
+      timer = window.setTimeout(tick, next ? 200 : 1000);
+    };
+    void tick();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [player]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const observer = new ResizeObserver(() => setSize({ width: canvas.clientWidth, height: canvas.clientHeight }));
+    observer.observe(canvas);
+    // O React registra onWheel como passivo, e a página rolaria junto.
+    const zoom = (event: WheelEvent) => {
+      event.preventDefault();
+      setScale((old) => Math.max(1, Math.min(80, old * Math.exp(-event.deltaY / 500))));
+    };
+    canvas.addEventListener("wheel", zoom, { passive: false });
+    return () => {
+      observer.disconnect();
+      canvas.removeEventListener("wheel", zoom);
+    };
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const k = window.devicePixelRatio;
+    canvas.width = size.width * k;
+    canvas.height = size.height * k;
+    if (world) drawWorld(canvas.getContext("2d")!, world, scale * k, (!follow && center) || world);
+  }, [world, scale, center, follow, size]);
+
+  const drag = (event: React.PointerEvent) => {
+    if (!event.buttons || !world) return;
+    const from = (!follow && center) || world;
+    setFollow(false);
+    setCenter({ x: from.x - event.movementX / scale, y: from.y + event.movementY / scale });
+  };
+
+  return (
+    <section className="slot" aria-label="Simulator" data-docked={world ? "" : undefined}>
+      <header className="slot-bar">
+        <span className="slot-name">Simulator</span>
+        <span className="slot-tools">
+          {([1, 2] as const).map((n) => (
+            <button key={n} className="link" aria-pressed={player === n} onClick={() => setPlayer(n)}>
+              Player {n}
+            </button>
+          ))}
+          <button className="link" aria-pressed={follow} onClick={() => setFollow(!follow)} disabled={!world} title="Keep the player in the middle of the plan">
+            Follow
+          </button>
+        </span>
+      </header>
+      <div className="slot-area sim-area">
+        <canvas
+          ref={canvasRef}
+          hidden={!world}
+          role="img"
+          aria-label="2D plan of the simulated world around the player"
+          title="Drag to move, scroll to zoom"
+          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={drag}
+        />
+        {world === null && (
+          <div className="stage-empty">
+            <h2>Player {player} is not in the simulator</h2>
+            <p>The agent joins with it when a test needs it. The place then shows up here, seen from above.</p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

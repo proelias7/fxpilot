@@ -523,7 +523,7 @@ impl Game {
             let joined = self.bridge.sim("connect", &json!({ "player": self.player.number() })).await?;
             let state = self.client("state", Value::Null).await?;
             let how = if joined["already"] == true { "já estava no servidor simulado" } else { "entrou no servidor simulado" };
-            return Ok(json!({ "ok": true, "how": how, "state": state, "map_2d": format!("http://{}/", self.bridge.endpoint()) }));
+            return Ok(json!({ "ok": true, "how": how, "state": state }));
         }
         let endpoint = self.bridge.endpoint();
         // Garante a bridge rodando no servidor antes de o client carregar as resources.
