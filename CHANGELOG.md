@@ -6,7 +6,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
-- Player 2 para testar multiplayer: um segundo FiveM no mesmo PC (`FiveM.exe -cl2`). Todas as tools de client aceitam `player` (1 ou 2), cada passo do `game_run` também, e `env_control`/`env_status` ganham `client2`. O player 2 só abre com o player 1 já aberto; o DevTools dele fica em `[::1]` (ou `client.devtools2`). A API do daemon ganha `client2` no `/status`, `/logs/client2`, `/logs/nui2` e `/client-command?player=2`.
+- Player 2 para testar multiplayer (experimental): um segundo FiveM no mesmo PC (`FiveM.exe -cl2`). Todas as tools de client aceitam `player` (1 ou 2), cada passo do `game_run` também, e `env_control`/`env_status` ganham `client2`. O player 2 só abre com o player 1 já aberto; o DevTools dele fica em `[::1]` (ou `client.devtools2`). A API do daemon ganha `client2` no `/status`, `/logs/client2`, `/logs/nui2` e `/client-command?player=2`.
 - Interface: linha "FiveM, player 2" (habilitada com o player 1 aberto), os dois jogos lado a lado no palco (empilhados quando estreito), cada um com o seu botão Control, e as abas de log "Client 2" e "NUI 2".
 - Interface: divisória arrastável entre o preview do game e o console, para ajustar a altura dos dois; a posição fica salva e o duplo clique volta ao padrão.
 - Atualização automática (Windows): ao abrir como `mcp`, `daemon` ou `ui`, o fxpilot consulta o release mais novo em segundo plano (no máximo a cada 6 h), confere o SHA-256 do `fxpilot-manifest.json` e troca os executáveis, que valem na próxima abertura. Não roda em builds do cargo nem em instalações gerenciadas pelo fxmind; desligue com `[update] auto = false` ou `FXPILOT_NO_UPDATE=1`.
@@ -27,6 +27,10 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - Menos espera fixa: `server_command` espera no máximo 1,5 s por um comando sem saída (antes 3 s) e 60 ms depois da resposta (antes 300 ms); `nui_wait`/`nui_click` conferem o elemento a cada 20 ms (antes 50 ms); o `game_run` lê o estado e os três logs ao mesmo tempo.
 - Instalação (README e prompt do site): o agente agora procura um fxpilot já instalado (passo 0) e, se achar, só configura o que falta, sem clonar, recompilar nem encerrar processos.
 - Interface: o botão Control saiu de cima do jogo e foi para a barra lateral esquerda, um por jogador.
+
+### Problemas conhecidos
+
+- O segundo FiveM (player 2) às vezes trava ao carregar, logo depois de conectar no servidor. Se `game_connect` com player 2 demorar mais de 2 minutos, feche-o com `env_control` (target `client2`, action `stop`) e abra de novo. A causa ainda não foi encontrada.
 
 ### Corrigido
 

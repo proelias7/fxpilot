@@ -349,6 +349,8 @@ In the left sidebar of the interface, **Control** hands your keyboard and mouse 
 
 FiveM can run a second client on the same PC (`FiveM.exe -cl2`), and fxpilot drives both.
 
+> **Experimental.** The second FiveM sometimes hangs while loading, right after it connects to the server. If `game_connect` with `{"player": 2}` takes more than 2 minutes, close it with `env_control` (`target: client2`, `action: stop`) and open it again.
+
 1. `game_connect` opens player 1.
 2. `game_connect` with `{"player": 2}` opens player 2. Player 1 must already be open: both use DevTools port 13172, the first client gets `127.0.0.1` and the second falls back to IPv6 `[::1]` (`client.devtools2`).
 3. On player 2's character screen, pick **another** character with `nui_snapshot` and `nui_click` with `"player": 2`. Both clients share the same license, and loading the same character on both gets one kicked.
