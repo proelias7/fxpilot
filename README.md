@@ -413,9 +413,25 @@ node tests/e2e.mjs --reconnect
 
 `cargo test` covers the pure parts of the core. `tests/e2e.mjs` exercises the tools through the MCP and needs the environment up, with the character in game. It was written against a specific server (its own panel, commands and login screen): on another server, some tests need adjusting. With `--reconnect` it also drops the client from the server and tests the way back, picking the `FXPILOT_E2E_CHARACTER` character at login.
 
+## Before pushing
+
+GitHub Actions runs only when a version is going to production, so build and test locally before every push:
+
+```powershell
+cargo fmt --all --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo build --release --locked
+node --test plugins/fxpilot/scripts/mcp.test.js
+```
+
+When changing `ui/`, also run `npm ci` and `npm run tauri build` inside it.
+
 ## Releases
 
-Update the version in `Cargo.toml`, `ui/src-tauri/Cargo.toml`, `ui/src-tauri/tauri.conf.json` and `ui/package.json`, add it to `CHANGELOG.md` and create the tag:
+Merging to `master` a change in `src/`, `ui/`, `bridge/` or the Cargo files publishes a new version automatically.
+
+To pick the version yourself, update it in `Cargo.toml`, `ui/src-tauri/Cargo.toml`, `ui/src-tauri/tauri.conf.json` and `ui/package.json`, add it to `CHANGELOG.md` and create the tag:
 
 ```powershell
 git tag v0.1.1; git push origin v0.1.1
@@ -423,7 +439,7 @@ git tag v0.1.1; git push origin v0.1.1
 
 Or, without pushing a tag: Actions → Release → Run workflow, with `tag` = `v0.1.1` (the workflow creates the tag on the chosen commit).
 
-The `Release` workflow builds on Windows and publishes the zip with `fxpilot.exe` and `fxpilot-ui.exe`.
+The `Release` workflow runs the CI checks first and, only if they pass, builds on Windows and publishes the zip with `fxpilot.exe` and `fxpilot-ui.exe`.
 
 ## License
 
