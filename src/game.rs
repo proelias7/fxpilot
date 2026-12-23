@@ -5,12 +5,14 @@ use crate::bridge::Bridge;
 use crate::cdp::{Cdp, Place};
 use crate::config::Config;
 use crate::logbuf::clean;
+use crate::players::Player;
+use crate::supervisor::port_open;
 use anyhow::{Context, Result, anyhow, bail};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
@@ -83,7 +85,7 @@ pub enum Step {
 }
 
 impl Step {
-    fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Step::Lua { .. } => "lua",
             Step::Command { .. } => "command",
@@ -156,21 +158,39 @@ const VISIBLE_TEXT: &str = r#"
   const text = visibleText().join(' ');
   return text ? { chars: text.length, preview: text.slice(0, 80) } : null;"#;
 
+// Conta as mutações do DOM da página (o observador fica instalado) e diz há quantos ms foi a última.
+const WATCH: &str = r#"
+  const w = window.__fxpilotWatch || (window.__fxpilotWatch = { n: 0, at: performance.now() });
+  if (!w.obs && document.documentElement) {
+    w.obs = new MutationObserver(() => { w.n++; w.at = performance.now(); });
+    w.obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+  }
+  return { n: w.n, idle: Math.round(performance.now() - w.at) };"#;
+
+/// Quanto esperar a NUI reagir depois de uma ação, por padrão.
+pub const SETTLE_MS: u64 = 1000;
+/// Sem mutações por este tempo, a página terminou de reagir.
+const QUIET: Duration = Duration::from_millis(120);
+/// Intervalo das conferências feitas daqui (no lado da página os timers podem estar estrangulados).
+const POLL: Duration = Duration::from_millis(20);
+
 /// Monta uma função JS autoexecutável com os helpers de visibilidade e os argumentos dados.
 fn js(body: &str, args: &Value) -> String {
     format!("((args) => {{ {SHOWN} {body} }})({args})")
 }
 
 /// Posições de leitura dos três logs, para devolver só o que apareceu depois.
-struct Marks {
+pub struct Marks {
     server: Option<u64>,
     client: Option<u64>,
     nui: u64,
 }
 
+/// Um dos clients FiveM: o do player 1 ou o do player 2.
 pub struct Game {
     cfg: Arc<Config>,
-    pub bridge: Bridge,
+    player: Player,
+    pub bridge: Arc<Bridge>,
     pub cdp: Cdp,
     /// Resource do último nui_click: é onde nui_type escreve quando não recebe resource.
     last_nui: std::sync::Mutex<Option<String>>,
@@ -192,16 +212,45 @@ fn is_error(line: &str) -> bool {
     ["error", "exception", "traceback", "failed"].iter().any(|k| l.contains(k))
 }
 
-/// Lê o log mais recente do client FiveM a partir do byte `since` (ou os últimos 128 KB).
-fn client_log(since: Option<u64>) -> Result<(Vec<String>, u64)> {
-    let dir = PathBuf::from(std::env::var("LOCALAPPDATA")?).join("FiveM/FiveM.app/logs");
-    let path = std::fs::read_dir(&dir)?
+/// Quanto do começo de um log do client basta para saber de qual instância ele é.
+const LOG_HEAD: u64 = 8 * 1024;
+
+/// De qual player é o log, pelo começo dele: o segundo FiveM mostra `-cl2` nos argumentos e `cl2_`
+/// nos nomes de processo. None se ainda não há nada escrito.
+fn log_player(head: &str) -> Option<Player> {
+    if head.is_empty() {
+        return None;
+    }
+    Some(if head.contains("-cl2") || head.contains("cl2_") { Player::Two } else { Player::One })
+}
+
+/// Log mais recente do player em `dir`. Os dois clients escrevem na mesma pasta.
+fn newest_log(dir: &Path, player: Player) -> Result<PathBuf> {
+    let mut logs: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("CitizenFX_log_")))
-        .max()
-        .with_context(|| format!("nenhum log do client em {}", dir.display()))?;
-    let mut file = std::fs::File::open(&path)?;
+        .collect();
+    // O nome leva a data e a hora: do mais novo para o mais velho.
+    logs.sort_unstable_by(|a, b| b.cmp(a));
+    logs.into_iter()
+        .find(|path| {
+            let mut head = Vec::new();
+            std::fs::File::open(path).and_then(|f| f.take(LOG_HEAD).read_to_end(&mut head)).is_ok()
+                && log_player(&String::from_utf8_lossy(&head)) == Some(player)
+        })
+        .with_context(|| match player {
+            Player::One => format!("nenhum log do client em {}", dir.display()),
+            Player::Two => {
+                format!("nenhum log do player 2 (FiveM -cl2) em {}; abra-o com game_connect com player 2", dir.display())
+            }
+        })
+}
+
+/// Lê o log mais recente do client FiveM do player a partir do byte `since` (ou os últimos 128 KB).
+fn client_log(player: Player, since: Option<u64>) -> Result<(Vec<String>, u64)> {
+    let dir = PathBuf::from(std::env::var("LOCALAPPDATA")?).join("FiveM/FiveM.app/logs");
+    let mut file = std::fs::File::open(newest_log(&dir, player)?)?;
     let len = file.metadata()?.len();
     let start = match since {
         Some(s) if s <= len => s,
@@ -216,8 +265,8 @@ fn client_log(since: Option<u64>) -> Result<(Vec<String>, u64)> {
 }
 
 impl Game {
-    pub fn new(cfg: Arc<Config>) -> Result<Self> {
-        Ok(Self { cdp: Cdp::new(&cfg.client.devtools), bridge: Bridge::new(cfg.clone())?, cfg, last_nui: Default::default() })
+    pub fn new(cfg: Arc<Config>, bridge: Arc<Bridge>, player: Player) -> Result<Self> {
+        Ok(Self { cdp: Cdp::new(&cfg.devtools(player)), bridge, cfg, player, last_nui: Default::default() })
     }
 
     /// Executa uma ação da bridge no client, pelo NUI callback (não passa pelo servidor).
@@ -242,7 +291,8 @@ impl Game {
 
     /// Comando no console do servidor (RCON local), com a saída sem códigos de cor.
     pub async fn server_command(&self, command: &str) -> Result<Value> {
-        let out = self.bridge.rcon(command, Duration::from_secs(3)).await?;
+        // O FXServer responde quando o comando termina; comandos sem saída não respondem e custam só esta espera.
+        let out = self.bridge.rcon(command, Duration::from_millis(1500)).await?;
         Ok(json!({ "output": clean(out.trim()) }))
     }
 
@@ -268,12 +318,109 @@ impl Game {
             if Instant::now() >= deadline {
                 bail!("elemento não encontrado na NUI '{resource}' ({})", text.as_deref().or(selector.as_deref()).unwrap_or(""));
             }
-            sleep(Duration::from_millis(50)).await;
+            sleep(POLL).await;
         }
     }
 
-    pub async fn nui_click(&self, resource: &str, text: &Option<String>, selector: &Option<String>, timeout_ms: u64) -> Result<Value> {
+    /// Contador de mutações do DOM da NUI e ms desde a última. Instala o observador na primeira vez.
+    async fn watch(&self, resource: &str) -> Result<(u64, u64)> {
+        let v = self.cdp.eval(resource, &js(WATCH, &Value::Null)).await?;
+        Ok((v["n"].as_u64().unwrap_or(0), v["idle"].as_u64().unwrap_or(0)))
+    }
+
+    /// Espera a NUI de `resource` reagir a uma ação (o DOM mudar e ficar quieto), até `settle_ms`,
+    /// e devolve o snapshot novo. Sem mudança, diz isso: o agente não precisa pedir outro snapshot.
+    async fn settle(&self, resource: &str, before: u64, settle_ms: u64) -> Value {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(settle_ms);
+        let mut changed;
+        loop {
+            match self.watch(resource).await {
+                Ok((n, idle)) => {
+                    changed = n != before;
+                    if changed && idle >= QUIET.as_millis() as u64 {
+                        break;
+                    }
+                }
+                // A página recarregou ou a NUI saiu: também é reação.
+                Err(_) => {
+                    changed = true;
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            sleep(POLL).await;
+        }
+        let ms = started.elapsed().as_millis() as u64;
+        if !changed {
+            return json!({ "resource": resource, "changed": false, "ms": ms, "note": format!("nada mudou na NUI de '{resource}' em {settle_ms} ms") });
+        }
+        match self.nui_snapshot(resource).await {
+            Ok(snapshot) => json!({ "resource": resource, "changed": true, "ms": ms, "snapshot": snapshot }),
+            Err(e) => json!({ "resource": resource, "changed": true, "ms": ms, "error": format!("{e:#}") }),
+        }
+    }
+
+    /// Resources com texto visível agora, e quantos caracteres.
+    async fn visible(&self) -> Result<Vec<(String, Value)>> {
+        let names = self.cdp.resources().await?;
+        let expr = js(VISIBLE_TEXT, &Value::Null);
+        let results = futures_util::future::join_all(names.iter().map(|n| self.cdp.eval(n, &expr))).await;
+        Ok(names.into_iter().zip(results).filter_map(|(n, r)| r.ok().filter(|v| !v.is_null()).map(|v| (n, v))).collect())
+    }
+
+    /// Depois de um comando: espera alguma interface abrir ou fechar (até `settle_ms`) e devolve o
+    /// snapshot das que abriram. HUDs que só mudam de texto não contam.
+    async fn settle_any(&self, before: &[String], settle_ms: u64) -> Value {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(settle_ms);
+        let (mut opened, mut closed) = (Vec::new(), Vec::new());
+        loop {
+            if let Ok(now) = self.visible().await {
+                let names: Vec<String> = now.into_iter().map(|(n, _)| n).collect();
+                opened = names.iter().filter(|n| !before.contains(n)).cloned().collect();
+                closed = before.iter().filter(|n| !names.contains(n)).cloned().collect();
+                if !opened.is_empty() || !closed.is_empty() {
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        if opened.is_empty() && closed.is_empty() {
+            let ms = started.elapsed().as_millis() as u64;
+            return json!({ "changed": false, "ms": ms, "note": format!("nenhuma interface abriu ou fechou em {settle_ms} ms") });
+        }
+        // A interface acabou de aparecer: dá um instante para ela terminar de montar.
+        sleep(QUIET).await;
+        let mut snapshots = serde_json::Map::new();
+        for name in opened.iter().take(2) {
+            if let Ok(snap) = self.nui_snapshot(name).await {
+                snapshots.insert(name.clone(), snap);
+            }
+        }
+        json!({ "changed": true, "ms": started.elapsed().as_millis() as u64, "opened": opened, "closed": closed, "snapshots": snapshots })
+    }
+
+    async fn visible_names(&self) -> Vec<String> {
+        self.visible().await.map(|v| v.into_iter().map(|(n, _)| n).collect()).unwrap_or_default()
+    }
+
+    /// Clica no elemento. Com `settle_ms` > 0, espera a NUI reagir e devolve a tela nova em `screen`.
+    pub async fn nui_click(
+        &self,
+        resource: &str,
+        text: &Option<String>,
+        selector: &Option<String>,
+        timeout_ms: u64,
+        settle_ms: u64,
+    ) -> Result<Value> {
         let el = self.nui_locate(resource, text, selector, timeout_ms).await?;
+        let before = if settle_ms > 0 { self.watch(resource).await.ok().map(|(n, _)| n) } else { None };
         let (x, y) = (el["x"].clone(), el["y"].clone());
         self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
         self.cdp
@@ -283,7 +430,10 @@ impl Game {
             .call("Input.dispatchMouseEvent", json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }))
             .await?;
         *self.last_nui.lock().unwrap() = Some(resource.to_string());
-        Ok(json!({ "clicked": el }))
+        match before {
+            Some(n) => Ok(json!({ "clicked": el, "screen": self.settle(resource, n, settle_ms).await })),
+            None => Ok(json!({ "clicked": el })),
+        }
     }
 
     /// Acrescenta texto a um campo da NUI: o do seletor, ou o último clicado.
@@ -295,7 +445,21 @@ impl Game {
         self.cdp.eval(&resource, &js(TYPE, &json!({ "selector": selector, "text": text }))).await
     }
 
-    pub async fn nui_key(&self, key: &str) -> Result<Value> {
+    /// Tecla na NUI. Com `settle_ms` > 0 e uma NUI já clicada, espera ela reagir e devolve a tela nova em `screen`.
+    pub async fn nui_key(&self, key: &str, settle_ms: u64) -> Result<Value> {
+        let resource = self.last_nui.lock().unwrap().clone().filter(|_| settle_ms > 0);
+        let before = match &resource {
+            Some(r) => self.watch(r).await.ok().map(|(n, _)| n),
+            None => None,
+        };
+        let mut result = self.key_event(key).await?;
+        if let (Some(r), Some(n)) = (resource, before) {
+            result["screen"] = self.settle(&r, n, settle_ms).await;
+        }
+        Ok(result)
+    }
+
+    async fn key_event(&self, key: &str) -> Result<Value> {
         let (code, vk, text): (&str, u32, Option<String>) = match key {
             "Escape" => ("Escape", 27, None),
             "Enter" => ("Enter", 13, Some("\r".into())),
@@ -330,17 +494,14 @@ impl Game {
 
     /// Resources cuja NUI tem texto visível agora (inclui HUDs).
     pub async fn nui_list(&self) -> Result<Value> {
-        let names = self.cdp.resources().await?;
-        let expr = js(VISIBLE_TEXT, &Value::Null);
-        let results = futures_util::future::join_all(names.iter().map(|n| self.cdp.eval(n, &expr))).await;
-        let visible: Vec<Value> = names
-            .iter()
-            .zip(results)
-            .filter_map(|(n, r)| {
-                r.ok().filter(|v| !v.is_null()).map(|v| json!({ "resource": n, "chars": v["chars"], "preview": v["preview"] }))
-            })
+        let loaded = self.cdp.resources().await?.len();
+        let visible: Vec<Value> = self
+            .visible()
+            .await?
+            .into_iter()
+            .map(|(n, v)| json!({ "resource": n, "chars": v["chars"], "preview": v["preview"] }))
             .collect();
-        Ok(json!({ "visible": visible, "loaded": names.len() }))
+        Ok(json!({ "visible": visible, "loaded": loaded }))
     }
 
     /// JPEG em base64 do cenário do jogo, via screenshot-basic (a NUI não entra na captura).
@@ -361,19 +522,16 @@ impl Game {
         let endpoint = self.bridge.endpoint();
         // Garante a bridge rodando no servidor antes de o client carregar as resources.
         self.bridge.server("eval", &json!({ "code": "true" })).await?;
+        // A interface vem antes do FiveM, para o game já abrir encaixado nela.
+        let interface = crate::ui::open_with_game(&self.cfg).await;
         let mut light_profile: Option<String> = None;
         let how = match self.cdp.place().await {
             Place::InServer => "já estava no servidor",
             Place::Menu(_) => "conectou pelo menu do FiveM",
+            // O player 2 ainda carregando: abrir de novo criaria outra instância.
+            Place::Closed if self.player == Player::Two && port_open(&self.cfg.devtools(self.player)).await => "o FiveM já estava abrindo",
             Place::Closed => {
-                // O FiveM só aceita ser aberto pelo shell: iniciado como processo filho ele mostra
-                // "This application should be launched directly from the shell" e sai.
-                // Perfil leve só nesta execução: o arquivo do usuário volta quando o FiveM fechar.
-                light_profile = Some(crate::profile::apply(&self.cfg));
-                if self.cfg.client.light.enabled {
-                    crate::profile::restore_when_closed(&self.cfg);
-                }
-                tokio::process::Command::new("explorer.exe").arg(format!("fivem://connect/{endpoint}")).status().await?;
+                light_profile = Some(crate::launch::open_client(&self.cfg, self.player).await?);
                 "abriu o FiveM"
             }
         };
@@ -388,7 +546,7 @@ impl Game {
                 Place::Menu(ws) => {
                     let since = *menu_since.get_or_insert_with(Instant::now);
                     if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(45))
-                        && menu_ready(&client_log(Some(0)).map(|(lines, _)| lines).unwrap_or_default(), since.elapsed())
+                        && menu_ready(&client_log(self.player, Some(0)).map(|(lines, _)| lines).unwrap_or_default(), since.elapsed())
                     {
                         Cdp::eval_once(&ws, &format!("window.invokeNative('connectTo', {})", json!(endpoint))).await?;
                         asked = Some(Instant::now());
@@ -396,7 +554,7 @@ impl Game {
                 }
                 Place::InServer if self.cdp.has_context("agent_bridge").await.unwrap_or(false) => {
                     if let Ok(state) = self.client("state", Value::Null).await {
-                        let mut result = json!({ "ok": true, "how": how, "state": state });
+                        let mut result = json!({ "ok": true, "how": how, "state": state, "interface": interface });
                         if let Some(l) = light_profile {
                             result["light_profile"] = l.into();
                         }
@@ -425,7 +583,7 @@ impl Game {
                 Ok((lines, r["cursor"].as_u64().unwrap_or(0)))
             }
             LogSource::Client => {
-                let (lines, cursor) = client_log(since)?;
+                let (lines, cursor) = client_log(self.player, since)?;
                 Ok((lines.iter().map(|l| clean(l)).collect(), cursor))
             }
             LogSource::Nui => {
@@ -445,41 +603,62 @@ impl Game {
         Ok(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip }))
     }
 
-    async fn marks(&self) -> Marks {
+    /// Cursores atuais dos logs; o do servidor só com `server`.
+    pub async fn marks(&self, server: bool) -> Marks {
         // Conecta antes de ler o cursor: ao conectar, o DevTools reenvia mensagens antigas do console.
-        let _ = self.cdp.resources().await;
-        Marks {
+        // O servidor (HTTP) corre em paralelo com o DevTools e o arquivo do client.
+        let server = async {
             // "since" enorme: a rota devolve só o cursor atual.
-            server: self.bridge.server("logs", &json!({ "since": 1_000_000_000_000_000u64 })).await.ok().and_then(|r| r["cursor"].as_u64()),
-            client: client_log(None).ok().map(|(_, cursor)| cursor),
-            nui: self.cdp.console.lock().unwrap().seq,
-        }
-    }
-
-    /// Linhas com cara de erro que apareceram nos três logs depois de `marks`.
-    async fn errors_since(&self, marks: &Marks) -> Value {
-        let mut out = serde_json::Map::new();
-        for (name, source, since) in [
-            ("server", LogSource::Server, marks.server),
-            ("client", LogSource::Client, marks.client),
-            ("nui", LogSource::Nui, Some(marks.nui)),
-        ] {
-            let Some(since) = since else { continue };
-            if let Ok((lines, _)) = self.log_lines(source, Some(since)).await {
-                let errors: Vec<String> =
-                    lines.into_iter().filter(|l| is_error(l)).take(20).map(|l| l.chars().take(300).collect()).collect();
-                if !errors.is_empty() {
-                    out.insert(name.into(), json!(errors));
-                }
+            if !server {
+                return None;
             }
-        }
-        Value::Object(out)
+            self.bridge.server("logs", &json!({ "since": 1_000_000_000_000_000u64 })).await.ok().and_then(|r| r["cursor"].as_u64())
+        };
+        let local = async {
+            let _ = self.cdp.resources().await;
+            (client_log(self.player, None).ok().map(|(_, cursor)| cursor), self.cdp.console.lock().unwrap().seq)
+        };
+        let (server, (client, nui)) = tokio::join!(server, local);
+        Marks { server, client, nui }
     }
 
-    async fn step(&self, step: &Step) -> Result<Value> {
+    /// Linhas com cara de erro que apareceram nos logs depois de `marks`.
+    pub async fn errors_since(&self, marks: &Marks) -> serde_json::Map<String, Value> {
+        let sources = [
+            ("server", LogSource::Server, marks.server),
+            (self.player.client_name(), LogSource::Client, marks.client),
+            (self.player.nui_name(), LogSource::Nui, Some(marks.nui)),
+        ];
+        let reads = futures_util::future::join_all(sources.iter().map(|&(name, source, since)| async move {
+            let since = since?;
+            let (lines, _) = self.log_lines(source, Some(since)).await.ok()?;
+            let errors: Vec<String> = lines.into_iter().filter(|l| is_error(l)).take(20).map(|l| l.chars().take(300).collect()).collect();
+            (!errors.is_empty()).then(|| (name.to_string(), json!(errors)))
+        }))
+        .await;
+        reads.into_iter().flatten().collect()
+    }
+
+    /// Estado do player, ou o erro no lugar dele.
+    pub async fn state(&self) -> Value {
+        self.client("state", json!({})).await.unwrap_or_else(|e| json!({ "error": format!("{e:#}") }))
+    }
+
+    /// Executa um passo. `settle_ms` > 0 (só no último passo do game_run) faz cliques, teclas e
+    /// comandos esperarem a NUI reagir e devolverem a tela nova em `screen`.
+    pub async fn step(&self, step: &Step, settle_ms: u64) -> Result<Value> {
         match step {
             Step::Lua { code, side } => self.lua(*side, code).await,
-            Step::Command { command } => self.client("command", json!({ "command": command })).await,
+            Step::Command { command } => {
+                let before = if settle_ms > 0 { Some(self.visible_names().await) } else { None };
+                let mut result = self.client("command", json!({ "command": command })).await?;
+                if let Some(before) = before
+                    && result.is_object()
+                {
+                    result["screen"] = self.settle_any(&before, settle_ms).await;
+                }
+                Ok(result)
+            }
             Step::Controls { controls, ms } => self.client("controls", json!({ "controls": controls, "ms": ms })).await,
             Step::GoTo { x, y, z, dx, dy, speed, timeout_ms } => {
                 self.client("go_to", json!({ "x": x, "y": y, "z": z, "dx": dx, "dy": dy, "speed": speed, "timeoutMs": timeout_ms })).await
@@ -490,42 +669,15 @@ impl Game {
                 Ok(json!({ "ok": true }))
             }
             Step::NuiClick { resource, text, selector, timeout_ms } => {
-                self.nui_click(resource, text, selector, timeout_ms.unwrap_or(2000)).await
+                self.nui_click(resource, text, selector, timeout_ms.unwrap_or(2000), settle_ms).await
             }
             Step::NuiWait { resource, text, selector, timeout_ms } => {
                 self.nui_locate(resource, text, selector, timeout_ms.unwrap_or(5000)).await
             }
             Step::NuiType { text, resource, selector } => self.nui_type(resource, selector, text).await,
-            Step::NuiKey { key } => self.nui_key(key).await,
+            Step::NuiKey { key } => self.nui_key(key, settle_ms).await,
             Step::NuiEval { resource, code } => Ok(json!({ "value": self.cdp.eval(resource, code).await? })),
         }
-    }
-
-    /// Roda os passos em ordem e para no primeiro que falhar. Devolve o resultado de cada um,
-    /// o estado final do player e os erros novos dos logs.
-    pub async fn run(&self, steps: &[Step]) -> Value {
-        let marks = self.marks().await;
-        let mut done = Vec::new();
-        let mut stopped_at = None;
-        for (i, step) in steps.iter().enumerate() {
-            let started = Instant::now();
-            let (ok, result) = match self.step(step).await {
-                Ok(v) => (v.get("ok").and_then(Value::as_bool).unwrap_or(true), v),
-                Err(e) => (false, json!({ "error": format!("{e:#}") })),
-            };
-            done.push(json!({ "do": step.name(), "ok": ok, "ms": started.elapsed().as_millis() as u64, "result": result }));
-            if !ok {
-                stopped_at = Some(i);
-                break;
-            }
-        }
-        json!({
-            "ok": stopped_at.is_none(),
-            "steps": done,
-            "stoppedAt": stopped_at,
-            "state": self.client("state", json!({})).await.unwrap_or_else(|e| json!({ "error": format!("{e:#}") })),
-            "newErrors": self.errors_since(&marks).await,
-        })
     }
 }
 
@@ -561,6 +713,33 @@ mod tests {
         .unwrap();
         assert_eq!(steps.iter().map(Step::name).collect::<Vec<_>>(), ["command", "nui_click", "controls", "lua", "go_to"]);
         assert!(serde_json::from_value::<Vec<Step>>(json!([{ "do": "nao_existe" }])).is_err());
+    }
+
+    #[test]
+    fn separa_os_logs_dos_dois_clients() {
+        let one = r#"[         0] [FiveM] hello from "C:\FiveM\FiveM.exe" """#;
+        let two = r#"[         0] [FiveM] hello from "C:\FiveM\FiveM.exe" "-cl2 +connect 127.0.0.1:30120""#;
+        assert_eq!(log_player(one), Some(Player::One));
+        assert_eq!(log_player(two), Some(Player::Two));
+        assert_eq!(log_player("[ 100] [cl2_b3258_GTAP] MainThrd/ x"), Some(Player::Two));
+        assert_eq!(log_player(""), None);
+
+        let dir = std::env::temp_dir().join(format!("fxpilot-logs-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write("CitizenFX_log_2026-12-22T100000.log", one);
+        let error = newest_log(&dir, Player::Two).unwrap_err().to_string();
+        assert!(error.contains("player 2"), "{error}");
+        write("CitizenFX_log_2026-12-22T110000.log", two);
+        // Recém-criado e vazio: ainda não é de ninguém.
+        write("CitizenFX_log_2026-12-22T120000.log", "");
+        // Só o começo do arquivo conta.
+        write("CitizenFX_log_2026-12-22T090000.log", &format!("{}-cl2", " ".repeat(LOG_HEAD as usize)));
+        let name = |player| newest_log(&dir, player).unwrap().file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(name(Player::One), "CitizenFX_log_2026-12-22T100000.log");
+        assert_eq!(name(Player::Two), "CitizenFX_log_2026-12-22T110000.log");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

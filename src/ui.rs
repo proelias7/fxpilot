@@ -44,6 +44,18 @@ pub fn find(cfg: &Config) -> Result<PathBuf> {
     bail!("não achei o {UI_EXE}. Caminhos tentados: {}", tried.join("; "))
 }
 
+/// PowerShell que abre a interface e imprime o PID. O 5.1 trata `[` e `]` como curinga no
+/// `-WorkingDirectory` (não no `-FilePath`), por isso só a pasta é escapada.
+fn start_script(exe: &str, folder: &str) -> String {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    format!(
+        "$ErrorActionPreference = 'Stop'; (Start-Process -FilePath {} \
+         -WorkingDirectory ([Management.Automation.WildcardPattern]::Escape({})) -PassThru).Id",
+        quote(exe),
+        quote(folder)
+    )
+}
+
 /// Abre a interface (se já não estiver aberta) e só devolve ok depois de ver o processo de pé.
 pub async fn open(cfg: &Config) -> Result<Value> {
     if process_running(UI_PROCESS).await == Some(true) {
@@ -52,21 +64,18 @@ pub async fn open(cfg: &Config) -> Result<Value> {
     let exe = find(cfg)?;
     // Start-Process não repassa os handles herdados (mesmo motivo do daemon) e deixa a janela
     // viva depois que o MCP encerra. O PowerShell passa o ambiente adiante, então FXPILOT_CONFIG chega à UI.
-    let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
-    let script = format!(
-        "(Start-Process -FilePath {} -WorkingDirectory {} -PassThru).Id",
-        quote(&exe),
-        quote(exe.parent().unwrap_or(Path::new(".")))
-    );
+    let script = start_script(&exe.display().to_string(), &exe.parent().unwrap_or(Path::new(".")).display().to_string());
     let out = Command::new("powershell")
         .args(["-NoProfile", "-Command", &script])
         .env("FXPILOT_CONFIG", &cfg.path)
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .no_window()
         .output()
         .await
         .context("não iniciei a interface do fxpilot")?;
+    if !out.status.success() {
+        bail!("a interface do fxpilot não abriu: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
     let pid = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok();
     // A janela do Tauri leva um instante para aparecer na lista de processos.
     for _ in 0..30 {
@@ -76,6 +85,22 @@ pub async fn open(cfg: &Config) -> Result<Value> {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     bail!("a interface do fxpilot não abriu: {} não apareceu entre os processos em 15 s", exe.display())
+}
+
+/// Abre a interface junto com o jogo, se `client.open_ui` deixar. Devolve `disabled`, `already_open`,
+/// `opened` ou `failed: motivo`. Nunca é erro: sem a interface o jogo abre do mesmo jeito.
+pub async fn open_with_game(cfg: &Config) -> String {
+    if !cfg.client.open_ui {
+        return "disabled".into();
+    }
+    match open(cfg).await {
+        Ok(v) if v["already_running"] == true => "already_open".into(),
+        Ok(_) => "opened".into(),
+        Err(e) => {
+            eprintln!("fxpilot: a interface não abriu: {e:#}");
+            format!("failed: {e:#}")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -94,6 +119,14 @@ mod tests {
         let i_exe = list.iter().position(|p| p == &PathBuf::from("/a/b/ui/src-tauri/target/release/fxpilot-ui.exe"));
         let i_cfg = list.iter().position(|p| p == &PathBuf::from("/x/y/proj/ui/src-tauri/target/release/fxpilot-ui.exe"));
         assert!(i_exe < i_cfg);
+    }
+
+    #[test]
+    fn script_de_abertura_escapa_aspas_e_curingas_da_pasta() {
+        let script = start_script(r"F:\[FIVEM]\d'oc\fxpilot-ui.exe", r"F:\[FIVEM]\d'oc");
+        assert!(script.contains(r"-FilePath 'F:\[FIVEM]\d''oc\fxpilot-ui.exe'"), "{script}");
+        assert!(script.contains(r"-WorkingDirectory ([Management.Automation.WildcardPattern]::Escape('F:\[FIVEM]\d''oc'))"), "{script}");
+        assert!(script.ends_with("-PassThru).Id"), "{script}");
     }
 
     #[test]

@@ -49,6 +49,14 @@ pub enum Place {
     Closed,
 }
 
+/// Troca o host e a porta da URL de WebSocket pelos do endereço consultado, mantendo o caminho.
+/// Os dois FiveM usam a mesma porta: uma URL que voltasse com 127.0.0.1 levaria o player 2 ao player 1.
+fn on_addr(url: &str, addr: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
+    let path = rest.find('/').map_or("", |i| &rest[i..]);
+    format!("{scheme}://{addr}{path}")
+}
+
 pub struct Cdp {
     addr: String,
     http: reqwest::Client,
@@ -77,7 +85,7 @@ impl Cdp {
             .get(format!("http://{}/json/list", self.addr))
             .send()
             .await
-            .context("o FiveM não está aberto (o DevTools da NUI não responde)")?
+            .with_context(|| format!("o FiveM não está aberto (o DevTools da NUI em {} não responde)", self.addr))?
             .json()
             .await?)
     }
@@ -91,7 +99,7 @@ impl Cdp {
                 .iter()
                 .find(|t| t["url"].as_str().is_some_and(|u| u.contains("nui-game-internal")))
                 .and_then(|t| t["webSocketDebuggerUrl"].as_str())
-                .map_or(Place::Closed, |ws| Place::Menu(ws.to_string())),
+                .map_or(Place::Closed, |ws| Place::Menu(on_addr(ws, &self.addr))),
         }
     }
 
@@ -111,7 +119,7 @@ impl Cdp {
             .find(|t| t["url"] == ROOT_URL)
             .and_then(|t| t["webSocketDebuggerUrl"].as_str())
             .context("o client não está dentro de um servidor (tela inicial do FiveM); use game_connect")?;
-        let (ws, _) = tokio_tungstenite::connect_async(url).await.context("não conectei no DevTools da NUI")?;
+        let (ws, _) = tokio_tungstenite::connect_async(on_addr(url, &self.addr)).await.context("não conectei no DevTools da NUI")?;
         let (mut sink, mut stream) = ws.split();
 
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -229,5 +237,18 @@ impl Cdp {
             bail!("JS em '{resource}': {}", e["exception"]["description"].as_str().or(e["text"].as_str()).unwrap_or("erro"));
         }
         Ok(r["result"]["value"].clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn websocket_vai_para_o_endereco_consultado() {
+        let path = "/devtools/page/ABC";
+        for (host, addr) in [("127.0.0.1:13172", "[::1]:13172"), ("localhost:13172", "127.0.0.1:13172"), ("[::1]:13172", "[::1]:13172")] {
+            assert_eq!(on_addr(&format!("ws://{host}{path}"), addr), format!("ws://{addr}{path}"));
+        }
     }
 }

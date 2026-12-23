@@ -1,0 +1,248 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { Player, drawingFrame, endDrawing, sendDrawing, showDrawing } from "./api";
+import { Point, Shape, Tool, fontSize, paint } from "./shapes";
+
+const TOOLS: { id: Tool; label: string; key: string; icon: string }[] = [
+  { id: "pen", label: "Pen", key: "1", icon: "M2.5 11.5c2-6 4-8 5-7s-3 6-1.5 7 3.5-3.5 4.5-3 0 3 3 2" },
+  { id: "arrow", label: "Arrow", key: "2", icon: "M3 13L13 3M6.5 3H13v6.5" },
+  { id: "box", label: "Box", key: "3", icon: "M4 3.5h8a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 11V5A1.5 1.5 0 0 1 4 3.5z" },
+  { id: "text", label: "Text", key: "4", icon: "M3.5 5V3.5h9V5M8 3.5v9M6.3 12.5h3.4" },
+];
+
+const COLORS = [
+  { value: "#ff3b4e", label: "Red" },
+  { value: "#ffd23f", label: "Yellow" },
+  { value: "#3ddc84", label: "Green" },
+  { value: "#4cc2ff", label: "Blue" },
+];
+
+/** Largura máxima da imagem enviada: acima disso o modelo a reduziria de qualquer jeito. */
+const MAX_SENT_WIDTH = 1600;
+
+const toBlob = (canvas: HTMLCanvasElement, type: string, quality?: number) =>
+  new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("could not encode the image"))), type, quality));
+
+const toBase64 = (blob: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+
+type Session = { player: Player; image: HTMLCanvasElement };
+
+/**
+ * Conteúdo da janela "draw", que o backend põe exatamente por cima do game encaixado: mostra a imagem
+ * congelada dele e deixa desenhar. Enviar entrega imagem e recado ao daemon, de onde o agente os lê.
+ */
+export default function Draw() {
+  const [session, setSession] = useState<Session | null>(null);
+  useEffect(() => {
+    const off = listen<Player>("draw-started", async ({ payload: player }) => {
+      try {
+        const buffer = await drawingFrame();
+        const [width, height] = new Uint32Array(buffer, 0, 2);
+        const image = document.createElement("canvas");
+        image.width = width;
+        image.height = height;
+        image.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(buffer, 8), width, height), 0, 0);
+        setSession({ player, image });
+      } catch {
+        void endDrawing({ sent: false, copied: false });
+      }
+    });
+    // O backend também encerra sozinho, quando o game sai do palco.
+    const ended = listen("draw-ended", () => setSession(null));
+    return () => [off, ended].forEach((p) => void p.then((f) => f()));
+  }, []);
+  return session && <Sheet {...session} />;
+}
+
+function Sheet({ player, image }: Session) {
+  const [shapes, setShapes] = useState<Shape[]>([]);
+  const [tool, setTool] = useState<Tool>("pen");
+  const [color, setColor] = useState(COLORS[0].value);
+  const [stroke, setStroke] = useState<Shape | null>(null);
+  const [typing, setTyping] = useState<{ at: Point; text: string } | null>(null);
+  const [note, setNote] = useState("");
+  const [atTop, setAtTop] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useLayoutEffect(() => {
+    const ctx = canvasRef.current!.getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    for (const s of stroke ? [...shapes, stroke] : shapes) paint(ctx, s, image.width);
+  }, [image, shapes, stroke]);
+
+  // Só aparece com a imagem já pintada: sem isso o game piscaria.
+  useEffect(() => {
+    showDrawing().catch(() => endDrawing({ sent: false, copied: false }));
+  }, [image]);
+
+  const at = (e: React.PointerEvent): Point => {
+    const r = canvasRef.current!.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) * image.width) / r.width, y: ((e.clientY - r.top) * image.height) / r.height };
+  };
+
+  const withTyped = useCallback(
+    (list: Shape[]) => (typing?.text.trim() ? [...list, { tool: "text" as const, color, points: [typing.at], text: typing.text.trim() }] : list),
+    [typing, color],
+  );
+  const commitText = () => {
+    setShapes(withTyped);
+    setTyping(null);
+  };
+
+  const down = (e: React.PointerEvent) => {
+    if (e.button !== 0 || sending) return;
+    // Sem o foco automático do clique, que tiraria o cursor do campo de texto recém-aberto.
+    e.preventDefault();
+    if (typing) return commitText();
+    (document.activeElement as HTMLElement | null)?.blur();
+    if (tool === "text") return setTyping({ at: at(e), text: "" });
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setStroke({ tool, color, points: [at(e)] });
+  };
+  const move = (e: React.PointerEvent) => {
+    if (!stroke) return;
+    const p = at(e);
+    setStroke({ ...stroke, points: tool === "pen" ? [...stroke.points, p] : [stroke.points[0], p] });
+  };
+  const up = () => {
+    if (!stroke) return;
+    const a = stroke.points[0];
+    const moved = stroke.points.some((p) => Math.hypot(p.x - a.x, p.y - a.y) > 4);
+    // Um clique parado com a caneta vira um ponto; seta e caixa sem tamanho não são nada.
+    if (moved || tool === "pen") setShapes([...shapes, stroke]);
+    setStroke(null);
+  };
+
+  const cancel = () => void endDrawing({ sent: false, copied: false });
+
+  const send = async () => {
+    if (sending) return;
+    setSending(true);
+    setError(null);
+    const k = Math.min(1, MAX_SENT_WIDTH / image.width);
+    const out = document.createElement("canvas");
+    out.width = Math.round(image.width * k);
+    out.height = Math.round(image.height * k);
+    const ctx = out.getContext("2d")!;
+    ctx.scale(k, k);
+    ctx.drawImage(image, 0, 0);
+    for (const s of withTyped(shapes)) paint(ctx, s, image.width);
+    commitText();
+    // A cópia serve a qualquer chat; se o Windows a negar, o envio ao agente segue igual.
+    const copied = await navigator.clipboard.write([new ClipboardItem({ "image/png": toBlob(out, "image/png") })]).then(
+      () => true,
+      () => false,
+    );
+    try {
+      await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim());
+      await endDrawing({ sent: true, copied });
+    } catch (e) {
+      setError(`Not sent: ${(e as Error).message ?? e}.${copied ? " The image is on your clipboard, so you can paste it in the chat." : ""}`);
+      setSending(false);
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const inField = e.target instanceof HTMLInputElement;
+      if (e.key === "Escape") return cancel();
+      if (inField) return;
+      if (e.ctrlKey && e.key.toLowerCase() === "z") setShapes((old) => old.slice(0, -1));
+      else if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) void send();
+      else if (!e.ctrlKey && !e.altKey) {
+        const picked = TOOLS.find((t) => t.key === e.key);
+        if (picked) setTool(picked.id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  return (
+    <div className="sheet" data-tool={tool}>
+      <canvas ref={canvasRef} width={image.width} height={image.height} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} />
+      {typing && (
+        <input
+          className="sheet-text"
+          autoFocus
+          aria-label="Text on the drawing"
+          value={typing.text}
+          onChange={(e) => setTyping({ ...typing, text: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commitText();
+            // Esc aqui desiste só do texto, não do desenho.
+            if (e.key === "Escape") {
+              e.nativeEvent.stopImmediatePropagation();
+              setTyping(null);
+            }
+          }}
+          style={{
+            left: `${(typing.at.x / image.width) * 100}%`,
+            top: `${(typing.at.y / image.height) * 100}%`,
+            color,
+            fontSize: `${(fontSize(image.width) / image.width) * 100}vw`,
+          }}
+        />
+      )}
+
+      {/* Some durante o traço, para dar para desenhar também embaixo dela. */}
+      <div className="sheet-bar" data-top={atTop ? "" : undefined} data-away={stroke ? "" : undefined}>
+        {error && (
+          <p className="sheet-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="sheet-tools">
+          <div className="sheet-group" role="group" aria-label="Tool">
+            {TOOLS.map((t) => (
+              <button key={t.id} className="icon-btn" aria-pressed={tool === t.id} onClick={() => setTool(t.id)} title={`${t.label} (${t.key})`} aria-label={t.label}>
+                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d={t.icon} />
+                </svg>
+              </button>
+            ))}
+          </div>
+          <div className="sheet-group" role="group" aria-label="Color">
+            {COLORS.map((c) => (
+              <button key={c.value} className="swatch" aria-pressed={color === c.value} onClick={() => setColor(c.value)} title={c.label} aria-label={c.label} style={{ color: c.value }} />
+            ))}
+          </div>
+          <div className="sheet-group">
+            <button className="icon-btn" onClick={() => setShapes(shapes.slice(0, -1))} disabled={!shapes.length} title="Undo (Ctrl+Z)" aria-label="Undo">
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M5.5 3L2.5 6l3 3M3 6h6.5a3.5 3.5 0 0 1 0 7H6" />
+              </svg>
+            </button>
+            <button className="icon-btn" onClick={() => setAtTop(!atTop)} title={atTop ? "Move this bar down" : "Move this bar up"} aria-label={atTop ? "Move this bar down" : "Move this bar up"}>
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d={atTop ? "M4 6l4 4 4-4M3 13h10" : "M4 10l4-4 4 4M3 3h10"} />
+              </svg>
+            </button>
+          </div>
+          <input
+            className="filter"
+            placeholder="What should the agent do here? (optional)"
+            aria-label="Note for the agent"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void send()}
+          />
+          <button className="btn" onClick={cancel} title="Esc">
+            Cancel
+          </button>
+          <button className="btn primary" onClick={send} disabled={sending} title="Enter">
+            {sending ? "Sending…" : "Send"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

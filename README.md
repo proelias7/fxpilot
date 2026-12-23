@@ -10,7 +10,7 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 
 | Part | Where | What it does |
 |---|---|---|
-| Core | `src/` (Rust) | One binary with three modes: `mcp`, `daemon` and `install` |
+| Core | `src/` (Rust) | One binary: the `mcp`, `daemon` and `install` modes, plus `call` to run one tool from a shell |
 | Bridge | `bridge/agent_bridge/` (Lua) | Resource that runs the actions in the game; embedded in the binary |
 | Interface | `ui/` (Tauri + React) | Window with process state, logs and the docked game |
 
@@ -157,8 +157,10 @@ Keys:
 | `db.editor` | optional: full path to `heidisql.exe` for the **Banco de Dados** button |
 | `client.exe` | full path to `FiveM.exe` |
 | `client.devtools` | leave `127.0.0.1:13172` (FiveM NUI DevTools) |
+| `client.devtools2` | optional: NUI DevTools of player 2 (`FiveM.exe -cl2`). Default: `[::1]` with the port of `client.devtools` |
 | `client.light` | optional `[client.light]` (`enabled`, `width`, `height`, `disable_reshade`): FiveM opened by fxpilot runs with low graphics in a small window; your `gta5_settings.xml` is backed up and restored when it closes (if it doesn't exist, one is created from `Documents/Rockstar Games/GTA V/settings.xml` or a minimal file, and deleted afterwards). With `disable_reshade = true` (default) ReShade DLLs in `FiveM.app/plugins` are renamed to `*.fxpilot-off` meanwhile. `game_connect` and `env_control` report the result in `light_profile`. `enabled = false` turns it off |
-| `daemon.listen` | leave `127.0.0.1:30125`, or another free port |
+| `client.open_ui` | optional, under `[client]`, default `true`: `game_connect` and `env_control` (client/all) also open the fxpilot interface, and report it in `interface` (`opened`, `already_open`, `disabled` or `failed: reason`). A missing interface never stops the game from opening |
+| `daemon.listen` | leave `127.0.0.1:30125`, or another free port. Each `fxpilot.toml` has its own token, so two of them cannot share a running daemon: the second one gets an error and nothing is stopped |
 
 ### 3.1 Embedded database (optional)
 
@@ -177,7 +179,7 @@ Leave `embedded` out (or `false`) to keep using the MariaDB or MySQL already on 
 
 The **Banco de Dados** button in the interface (or `fxpilot.exe --config fxpilot.toml db-editor`) opens HeidiSQL already connected to the server database. It uses `db.editor` if set, otherwise HeidiSQL installed in Program Files, otherwise it downloads the portable HeidiSQL into `heidisql/` next to `fxpilot.toml`. It works with the embedded database and with an installed one.
 
-Next to `fxpilot.toml`, fxpilot writes the token (`.bridge-token`), the logs (`logs/`) and the database snapshots (`snapshots/`). Without `--config`, it looks for `fxpilot.toml` in the current folder.
+Next to `fxpilot.toml`, fxpilot writes the token (`.bridge-token`), the logs (`logs/`), the database snapshots (`snapshots/`), the images saved by `call` (`screenshots/`) and the drawings sent from the interface (`drawings/`, the newest 20). Without `--config`, it looks for `fxpilot.toml` in the current folder.
 
 ### 4. Build
 
@@ -200,6 +202,8 @@ The core ends up in `target/release/fxpilot.exe` and the interface in `ui/src-ta
 ### Auto-update
 
 On Windows, `fxpilot.exe` checks the latest GitHub release in the background when it starts as `mcp`, `daemon` or `ui`, at most once every 6 hours. A newer version is downloaded, verified against the SHA-256 hashes in the release's `fxpilot-manifest.json`, and swapped in next to the running executable (`fxpilot.exe`, plus `fxpilot-ui.exe` if it is already there). It applies the next time fxpilot starts; the previous files are kept as `*.old` until then.
+
+The fxpilot window also checks for an update when it opens and shows it with a **Download** button. Once downloaded, choose **Restart now** or **Install on next start**.
 
 It is skipped for cargo builds (executables under a `target` folder) and for installs managed by fxmind (`.fxmind/tools/fxpilot`), which updates fxpilot itself. To disable it, set this in `fxpilot.toml`, or set the `FXPILOT_NO_UPDATE=1` environment variable:
 
@@ -300,19 +304,70 @@ The MCP only shows up after the client reloads its MCP servers (e.g., **Addition
 
 If the server is already running on its own, `fxpilot.exe --config fxpilot.toml install` only installs the bridge.
 
+### Without MCP (shell only)
+
+An agent that only has a shell does not need to write its own MCP client: `call` runs one tool and exits.
+
+```powershell
+$fx = "<repo>\target\release\fxpilot.exe"
+$toml = "<repo>\fxpilot.toml"
+
+& $fx --config $toml call                      # lists the tools, their arguments (* = required) and descriptions
+& $fx --config $toml call env_status
+'{"target":"server","action":"start"}' | & $fx --config $toml call env_control -
+& $fx --config $toml call game_connect         # opens FiveM and the interface, and joins the server
+
+Set-Content -Path args.json -Encoding utf8 -Value '{"target":"client","action":"start"}'
+& $fx --config $toml call env_control '@args.json'
+```
+
+The arguments are a JSON object: inline, `@file` (UTF-8), `-` (stdin) or omitted. **Windows PowerShell 5.1 strips the inner double quotes of arguments passed to executables**, so use `@file` or pipe to `-` instead of inline JSON. Keep `'@args.json'` quoted (a bare `@args` is PowerShell splatting). When piping text with accents, use `@file`.
+
+Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to `fxpilot.toml` and only the path is printed. If the tool fails, the message goes to stderr and the exit code is 1. Each call is a new process, so nothing is remembered between calls: pass `resource` to `nui_type`, or group the steps in one `game_run`.
+
+**Open the server and FiveM only through fxpilot** (`env_control`, `game_connect`). Never launch `FiveM.exe`, a `fivem://` link or the server `.bat` yourself: the game would float outside the interface, without logs.
+
 ## MCP tools
 
 | Group | Tools |
 |---|---|
-| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect` |
+| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing` |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
 | Interface | `ui_open` |
 | Database | `db_query`, `db_snapshot`, `db_restore`, `db_snapshots` |
 
-`ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `env_control` only starts the database, server and client, so agents asked to "open fxpilot" should call `ui_open`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
+`ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `game_connect` and `env_control` (client/all) already open it along with the game (`client.open_ui`); call `ui_open` when the user asks only to open fxpilot, or when `interface` came back as `failed`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
 
-`game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs.
+`game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs. When the last step is `nui_click`, `nui_key` or `command`, it also waits up to `settle_ms` (default 1000, 0 turns it off) for the interface to react and returns it in `screen`: the new `nui_snapshot`, the interfaces that opened or closed, or a note that nothing changed. The standalone `nui_click` and `nui_key` do the same, so the agent does not need a second call to see the result.
+
+## Show the agent what you mean
+
+In the left sidebar of the interface, **Control** hands your keyboard and mouse to the game, and **Draw** freezes the game image so you can draw on top of it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard.
+
+## Testing multiplayer with a second player
+
+FiveM can run a second client on the same PC (`FiveM.exe -cl2`), and fxpilot drives both.
+
+> **Experimental.** The second FiveM sometimes hangs while loading, right after it connects to the server. If `game_connect` with `{"player": 2}` takes more than 2 minutes, close it with `env_control` (`target: client2`, `action: stop`) and open it again.
+
+1. `game_connect` opens player 1.
+2. `game_connect` with `{"player": 2}` opens player 2. Player 1 must already be open: both use DevTools port 13172, the first client gets `127.0.0.1` and the second falls back to IPv6 `[::1]` (`client.devtools2`).
+3. On player 2's character screen, pick **another** character with `nui_snapshot` and `nui_click` with `"player": 2`. Both clients share the same license, and loading the same character on both gets one kicked.
+4. Pass `player` to any client tool (`game_*`, `nui_*`, `logs`), or per step in `game_run` to interleave the two in one batch:
+
+```json
+{ "steps": [
+  { "do": "command", "command": "trade" },
+  { "do": "nui_click", "resource": "trade", "text": "Accept", "player": 2 }
+] }
+```
+
+`env_control` with `target: client2` starts, stops or restarts only player 2; `client` only player 1. `all` never opens player 2, but its `stop` and `restart` close it. `env_status` reports it as `client2`.
+
+Some frameworks reject a second connection with the same license: you may need to turn that duplicate-license check off on the development server.
+
+fxpilot opens player 2 through a shortcut it writes next to `fxpilot.toml` (`fxpilot-player2.lnk`). The two clients share `gta5_settings.xml`, so the light profile is restored only after both are closed.
 
 ## Caveats
 

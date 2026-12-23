@@ -2,12 +2,15 @@
 //! API HTTP só em localhost, protegida pelo token do fxpilot (header x-fxpilot-token).
 
 use crate::config::Config;
-use crate::game::{Game, LogSource};
+use crate::drawing::{self, Drawings};
+use crate::game::LogSource;
 use crate::logbuf::clean;
+use crate::players::{Player, Players};
 use crate::proc::NoWindow;
 use crate::supervisor::Supervisor;
+use crate::updater::Updater;
 use anyhow::{Context, Result};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -19,11 +22,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
 
+/// Um desenho leva a tela inteira em base64: passa dos 2 MB padrão do axum.
+const DRAWING_LIMIT: usize = 16 * 1024 * 1024;
+
 struct App {
     cfg: Arc<Config>,
     token: String,
-    game: Game,
+    game: Players,
     sup: Supervisor,
+    updater: Updater,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +45,20 @@ struct LogQuery {
 #[derive(Deserialize)]
 struct CommandBody {
     command: String,
+}
+
+#[derive(Deserialize)]
+struct DrawingBody {
+    /// JPEG em base64, sem o prefixo `data:`.
+    image: String,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Deserialize)]
+struct PlayerQuery {
+    #[serde(default)]
+    player: Player,
 }
 
 fn reply(result: Result<Value>) -> Response {
@@ -75,14 +96,18 @@ async fn status(State(app): State<Arc<App>>) -> Response {
         s["version"] = env!("CARGO_PKG_VERSION").into();
         // Durante o carregamento só existem a página raiz e a tela de loading. A interface espera
         // este sinal para encaixar o game: mexer na janela dele antes disso trava o carregamento.
-        let loaded = s["client"]["running"] == true
-            && app
-                .game
-                .cdp
-                .resources()
-                .await
-                .is_ok_and(|r| r.iter().any(|n| n == "agent_bridge") || r.iter().filter(|n| *n != "game").count() >= 2);
-        s["client"]["loaded"] = loaded.into();
+        for player in Player::ALL {
+            let name = player.client_name();
+            let loaded = s[name]["running"] == true
+                && app
+                    .game
+                    .get(player)
+                    .cdp
+                    .resources()
+                    .await
+                    .is_ok_and(|r| r.iter().any(|n| n == "agent_bridge") || r.iter().filter(|n| *n != "game").count() >= 2);
+            s[name]["loaded"] = loaded.into();
+        }
     }
     reply(status)
 }
@@ -91,26 +116,43 @@ async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(Stri
     reply(app.sup.control(&target, &action).await)
 }
 
+/// Passa a vigiar o perfil leve aplicado por um processo que já vai sair (comando `call`).
+async fn watch_profile(State(app): State<Arc<App>>) -> Response {
+    crate::profile::restore_if_closed(&app.cfg).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
 /// Abre o HeidiSQL conectado no banco (botão "Banco de Dados" da interface).
 async fn db_editor(State(app): State<Arc<App>>) -> Response {
     reply(crate::mariadb::open_editor(&app.cfg).await.map(|msg| json!({ "done": [msg] })))
 }
 
 async fn command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.game.server_command(&body.command).await)
+    reply(app.game.one.server_command(&body.command).await)
 }
 
-/// Comando no console do client (o mesmo que digitar no F8).
-async fn client_command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.game.client("command", serde_json::json!({ "command": body.command })).await)
+/// Comando no console do client (o mesmo que digitar no F8). `?player=2` vai para o segundo FiveM.
+async fn client_command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<CommandBody>) -> Response {
+    reply(app.game.get(q.player).client("command", serde_json::json!({ "command": body.command })).await)
+}
+
+/// Desenho feito na interface por cima do jogo; o MCP o entrega pela tool `user_drawing`.
+async fn save_drawing(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<DrawingBody>) -> Response {
+    let jpeg = match drawing::decode(&body.image) {
+        Ok(jpeg) => jpeg,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("{e:#}") }))).into_response(),
+    };
+    reply(Drawings::new(&app.cfg.dir).save(q.player, &body.note, &jpeg).map(|path| json!({ "ok": true, "path": path })))
 }
 
 async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q): Query<LogQuery>) -> Response {
     let limit = q.limit.unwrap_or(200);
-    let source = match source.as_str() {
-        "server" => LogSource::Server,
-        "client" => LogSource::Client,
-        "nui" => LogSource::Nui,
+    let (source, player) = match source.as_str() {
+        "server" => (LogSource::Server, Player::One),
+        "client" => (LogSource::Client, Player::One),
+        "nui" => (LogSource::Nui, Player::One),
+        "client2" => (LogSource::Client, Player::Two),
+        "nui2" => (LogSource::Nui, Player::Two),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     // Servidor iniciado pelo fxpilot: log completo da saída do processo. Senão, o buffer da bridge.
@@ -125,13 +167,34 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
         let skip = lines.len().saturating_sub(limit);
         return Json(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip, "from": "process" })).into_response();
     }
-    reply(app.game.logs(source, q.since, q.contains.as_deref(), limit).await)
+    reply(app.game.get(player).logs(source, q.since, q.contains.as_deref(), limit).await)
+}
+
+/// Situação da atualização; a primeira consulta do processo já dispara a verificação em segundo plano.
+async fn update_status(State(app): State<Arc<App>>) -> Response {
+    Json(app.updater.status()).into_response()
+}
+
+async fn update_check(State(app): State<Arc<App>>) -> Response {
+    Json(app.updater.check()).into_response()
+}
+
+async fn update_download(State(app): State<Arc<App>>) -> Response {
+    Json(app.updater.download()).into_response()
 }
 
 pub async fn run(cfg: Arc<Config>) -> Result<()> {
     // Sobra de uma queda: se o FiveM não está aberto, devolve as configurações gráficas do usuário.
     crate::profile::restore_if_closed(&cfg).await;
-    let app = Arc::new(App { cfg: cfg.clone(), token: cfg.token()?, game: Game::new(cfg.clone())?, sup: Supervisor::new(cfg.clone()) });
+    // Criado na partida: guarda o caminho do executável antes de qualquer troca.
+    let updater = Updater::new(&cfg);
+    let app = Arc::new(App {
+        cfg: cfg.clone(),
+        token: cfg.token()?,
+        game: Players::new(cfg.clone())?,
+        sup: Supervisor::new(cfg.clone()),
+        updater,
+    });
     let router = Router::new()
         .route("/status", get(status))
         .route("/version", get(version))
@@ -140,7 +203,12 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
         .route("/logs/{source}", get(logs))
         .route("/command", post(command))
         .route("/db-editor", post(db_editor))
+        .route("/watch-profile", post(watch_profile))
         .route("/client-command", post(client_command))
+        .route("/drawing", post(save_drawing).layer(DefaultBodyLimit::max(DRAWING_LIMIT)))
+        .route("/update", get(update_status))
+        .route("/update/check", post(update_check))
+        .route("/update/download", post(update_download))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())
         .with_state(app);
@@ -171,6 +239,8 @@ impl DaemonClient {
             // Daemon residente de uma versão anterior (ex.: sem o perfil leve) seguiria atendendo o MCP novo.
             match self.remote_version().await {
                 RemoteVersion::Unreachable => return Ok(()),
+                // De outra config: derrubá-lo mataria o dono do servidor que está rodando.
+                RemoteVersion::Forbidden => anyhow::bail!(self.forbidden()),
                 RemoteVersion::Reported(v) if version_matches(Some(&v)) => return Ok(()),
                 _ => {}
             }
@@ -187,13 +257,16 @@ impl DaemonClient {
                 Ok(r) => r,
                 Err(_) => return RemoteVersion::Unreachable,
             };
-        if !res.status().is_success() {
-            return RemoteVersion::Unknown;
-        }
-        match res.json::<Value>().await.ok().as_ref().and_then(parse_version) {
-            Some(v) => RemoteVersion::Reported(v),
-            None => RemoteVersion::Unknown,
-        }
+        let status = res.status();
+        classify_version(status, res.json::<Value>().await.ok().as_ref())
+    }
+
+    fn forbidden(&self) -> String {
+        format!(
+            "outro fxpilot, com outro fxpilot.toml (token diferente), já está usando {}. Use a mesma config dele (o --config \
+             na linha de comando do fxpilot.exe daemon em execução) ou outro daemon.listen nesta. Nada foi encerrado.",
+            self.cfg.daemon.listen
+        )
     }
 
     /// Derruba o daemon velho: pede `/shutdown` e, se ele não suporta (versões antigas), mata quem escuta na porta.
@@ -267,6 +340,9 @@ impl DaemonClient {
         let res = req.header("x-fxpilot-token", &self.token).send().await?;
         let status = res.status();
         let body: Value = res.json().await.unwrap_or(Value::Null);
+        if status == reqwest::StatusCode::FORBIDDEN {
+            anyhow::bail!(self.forbidden());
+        }
         if !status.is_success() {
             anyhow::bail!("{}", body["error"].as_str().unwrap_or(status.as_str()));
         }
@@ -281,6 +357,12 @@ impl DaemonClient {
     pub async fn control(&self, target: &str, action: &str) -> Result<Value> {
         self.ensure().await?;
         self.send(self.http.post(format!("http://{}/control/{target}/{action}", self.cfg.daemon.listen))).await
+    }
+
+    /// Entrega ao daemon a restauração do perfil leve; um daemon que sobe agora já faz isso na partida.
+    pub async fn watch_profile(&self) -> Result<()> {
+        self.ensure().await?;
+        self.send(self.http.post(format!("http://{}/watch-profile", self.cfg.daemon.listen))).await.map(drop)
     }
 
     /// Log do servidor pelo daemon (só quando ele já está no ar; não o inicia).
@@ -299,10 +381,24 @@ impl DaemonClient {
 enum RemoteVersion {
     /// Respondeu com a versão.
     Reported(String),
-    /// Está de pé mas não informa versão (daemon antigo) ou recusou a consulta.
+    /// Está de pé mas não informa versão (daemon antigo, sem a rota): é reiniciado.
     Unknown,
+    /// Recusou o token: é o daemon de outro fxpilot.toml. Não mexe.
+    Forbidden,
     /// Não deu para falar com ele; não mexe.
     Unreachable,
+}
+
+/// Resposta de `/version`. A autenticação roda antes das rotas, então token errado dá 403 mesmo num daemon
+/// antigo sem a rota; 404 só chega com o token certo.
+fn classify_version(status: reqwest::StatusCode, body: Option<&Value>) -> RemoteVersion {
+    if status == reqwest::StatusCode::FORBIDDEN {
+        return RemoteVersion::Forbidden;
+    }
+    match body.filter(|_| status.is_success()).and_then(parse_version) {
+        Some(v) => RemoteVersion::Reported(v),
+        None => RemoteVersion::Unknown,
+    }
 }
 
 fn parse_version(body: &Value) -> Option<String> {
@@ -346,6 +442,55 @@ mod tests {
         assert!(!version_matches(Some("0.0.1")));
         assert!(version_matches(Some("999.0.0")));
         assert!(!version_matches(None));
+    }
+
+    #[test]
+    fn status_do_version_vira_variante() {
+        use reqwest::StatusCode as S;
+        let body = json!({ "version": "0.1.4" });
+        assert!(matches!(classify_version(S::OK, Some(&body)), RemoteVersion::Reported(v) if v == "0.1.4"));
+        assert!(matches!(classify_version(S::FORBIDDEN, None), RemoteVersion::Forbidden));
+        assert!(matches!(classify_version(S::NOT_FOUND, None), RemoteVersion::Unknown));
+        assert!(matches!(classify_version(S::OK, Some(&json!({}))), RemoteVersion::Unknown));
+    }
+
+    /// Config mínima numa pasta própria (cada uma ganha o seu token).
+    fn config(name: &str, listen: &str) -> Arc<Config> {
+        let dir = std::env::temp_dir().join(format!("fxpilot-daemon-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.cfg"), "set rcon_password x\n").unwrap();
+        let toml = format!(
+            "[server]\ndir = '{d}'\nexe = 'FXServer.exe'\nargs = []\ncfg = 'server.cfg'\nendpoint = '127.0.0.1:1'\nbridge_dir = 'resources'\n[db]\n[client]\nexe = '{d}/FiveM.exe'\ndevtools = '127.0.0.1:1'\n[daemon]\nlisten = '{listen}'\n",
+            d = dir.display()
+        );
+        std::fs::write(dir.join("fxpilot.toml"), toml).unwrap();
+        Arc::new(Config::load(&dir.join("fxpilot.toml")).unwrap())
+    }
+
+    /// Daemon sem a rota /version (como os antigos) e com a mesma camada de autenticação.
+    #[tokio::test]
+    async fn daemon_de_outra_config_nao_e_derrubado() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listen = listener.local_addr().unwrap().to_string();
+        let cfg = config("dono", &listen);
+        let app = Arc::new(App {
+            cfg: cfg.clone(),
+            token: cfg.token().unwrap(),
+            game: Players::new(cfg.clone()).unwrap(),
+            sup: Supervisor::new(cfg.clone()),
+            updater: Updater::new(&cfg),
+        });
+        let router =
+            Router::new().route("/status", get(|| async { "{}" })).layer(middleware::from_fn_with_state(app.clone(), auth)).with_state(app);
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let owner = DaemonClient::new(cfg).unwrap();
+        assert!(matches!(owner.remote_version().await, RemoteVersion::Unknown));
+        let other = DaemonClient::new(config("outro", &listen)).unwrap();
+        assert!(matches!(other.remote_version().await, RemoteVersion::Forbidden));
+        let error = other.control("server", "stop").await.unwrap_err().to_string();
+        assert!(error.contains("outro fxpilot") && error.contains(&listen), "{error}");
+        assert!(owner.running().await);
     }
 
     #[test]

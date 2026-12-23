@@ -68,15 +68,47 @@ input {
 /* Área de cima: estados na lateral esquerda, preview do game à direita. Os logs ficam embaixo. */
 .workspace {
   display: flex;
-  flex: 0 0 58%;
+  flex: 0 0 auto; /* a altura vem da divisória (App.tsx) */
   min-height: 0;
   gap: 8px;
-  padding: 8px;
+  padding: 8px 8px 0;
 }
 
 /* Logs recolhidos: o palco ganha a altura toda e o game encaixado cresce junto. */
 .workspace[data-full] {
   flex: 1 1 auto;
+  padding-bottom: 8px;
+}
+
+/* Divisória arrastável entre o preview e o console; ocupa o vão entre os dois. */
+.splitter {
+  display: grid;
+  place-items: center;
+  flex: 0 0 10px;
+  margin: 0 8px;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.splitter::before {
+  content: "";
+  width: 44px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--line-2);
+  transition: width 150ms, background-color 150ms;
+}
+
+.splitter:hover::before,
+.splitter:active::before,
+.splitter:focus-visible::before {
+  width: 88px;
+  background: var(--accent);
+}
+
+.splitter:focus-visible {
+  outline: none;
 }
 
 .side {
@@ -167,9 +199,47 @@ input {
   height: 15px;
 }
 
+/* Control e Draw de um jogador, no mesmo desenho dos botões acima. */
+.game-actions {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.game-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.game-actions .btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: var(--accent-hi);
+  background: var(--accent-hi);
+}
+
+.side-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .side-label {
   grid-column: 1 / -1;
-  margin-top: 6px;
+  margin-top: 2px;
   color: var(--muted);
   font-size: 11px;
   text-transform: uppercase;
@@ -269,57 +339,198 @@ button:disabled {
   color: var(--error);
 }
 
-/* Palco do game: ocupa o resto da área de cima; o game encaixa em 16:9 centralizado nele. */
+/* Palco: um lugar por jogador. Com dois, ficam lado a lado, ou empilhados se o palco for estreito. */
 .stage {
-  position: relative;
+  container-type: size;
   flex: 1;
   min-width: 0;
-  display: grid;
-  place-items: center;
+}
+
+.slots {
+  display: flex;
+  gap: 8px;
+  height: 100%;
+}
+
+/* O game encaixa em 16:9, centralizado na área do lugar. */
+.slot {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: #090b0f;
+  overflow: hidden;
 }
 
-.stage[data-docked] {
+.slot[data-docked] {
   border-color: var(--brand);
 }
 
-/* Janela "control": transparente, só o botão "Control" por cima do game encaixado. */
-html[data-view="control"],
-html[data-view="control"] body,
-html[data-view="control"] #root {
+.slot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  flex: none;
+  padding: 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.slot-name {
+  font-weight: 700;
+}
+
+.slot-area {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+}
+
+@container (max-aspect-ratio: 1 / 1) {
+  .slots {
+    flex-direction: column;
+  }
+}
+
+/* Janela "draw": a imagem congelada do game, exatamente por cima dele, com a barra de desenho. */
+html[data-view="draw"],
+html[data-view="draw"] body,
+html[data-view="draw"] #root {
   background: transparent;
 }
 
-.game-control {
-  display: grid;
-  place-items: center;
-  width: 100%;
+.sheet {
+  position: relative;
   height: 100%;
-  padding: 0;
-  border: 1px solid var(--line-2);
-  border-radius: 999px;
-  background: rgba(13, 15, 20, 0.45);
-  color: rgba(255, 255, 255, 0.9);
-  cursor: pointer;
-  transition: background-color 150ms, border-color 150ms;
+  overflow: hidden;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
-.game-control svg {
+.sheet canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.sheet[data-tool="text"] canvas {
+  cursor: text;
+}
+
+/* Sem moldura própria: o texto aparece onde e como vai ficar no desenho. */
+.sheet-text {
+  position: absolute;
+  min-width: 8ch;
+  max-width: 60%;
+  padding: 0;
+  border: 0;
+  outline: 1px dashed currentColor;
+  outline-offset: 4px;
+  background: rgba(0, 0, 0, 0.45);
+  font-weight: 700;
+  line-height: 1;
+  field-sizing: content;
+}
+
+.sheet-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(760px, calc(100% - 24px));
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--panel);
+  transform: translateX(-50%);
+  transition: opacity 150ms;
+}
+
+.sheet-bar[data-top] {
+  top: 12px;
+  bottom: auto;
+}
+
+.sheet-bar[data-away] {
+  opacity: 0.15;
+  pointer-events: none;
+}
+
+.sheet-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.sheet-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sheet-tools .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+
+.sheet-tools .icon-btn svg {
   width: 16px;
   height: 16px;
 }
 
-.game-control:hover {
-  border-color: var(--brand);
-  background: rgba(13, 15, 20, 0.65);
+.sheet-tools .filter {
+  flex: 1 1 180px;
+  height: 32px;
 }
 
-.game-control[data-active] {
-  border-color: var(--brand);
-  background: rgba(247, 129, 53, 0.75);
+.icon-btn[aria-pressed="true"],
+.icon-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent);
   color: var(--accent-ink);
+}
+
+.swatch {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: none;
+  cursor: pointer;
+}
+
+.swatch::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.swatch[aria-pressed="true"] {
+  border-color: currentColor;
+}
+
+.sheet-error {
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--error-ground);
+  color: var(--error);
 }
 
 .stage-empty {
@@ -533,4 +744,72 @@ html[data-view="control"] #root {
 .command input::placeholder {
   color: var(--muted);
   font-family: var(--ui);
+}
+
+/* Aviso de atualização: faixa no topo, com o acento laranja só na borda e no botão. */
+.update {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 6px 10px 6px 12px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.update > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+
+.update[data-error] {
+  background: var(--error-ground);
+  color: var(--error);
+  box-shadow: inset 3px 0 0 var(--error);
+}
+
+.update[data-error] > svg {
+  color: var(--error);
+}
+
+.update-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.btn.small {
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line-2);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2400ms;
+  }
 }

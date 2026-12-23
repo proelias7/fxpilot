@@ -6,15 +6,42 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Player 2 para testar multiplayer (experimental): um segundo FiveM no mesmo PC (`FiveM.exe -cl2`). Todas as tools de client aceitam `player` (1 ou 2), cada passo do `game_run` também, e `env_control`/`env_status` ganham `client2`. O player 2 só abre com o player 1 já aberto; o DevTools dele fica em `[::1]` (ou `client.devtools2`). A API do daemon ganha `client2` no `/status`, `/logs/client2`, `/logs/nui2` e `/client-command?player=2`.
+- Interface: linha "FiveM, player 2" (habilitada com o player 1 aberto), os dois jogos lado a lado no palco (empilhados quando estreito), cada um com o seu botão Control, e as abas de log "Client 2" e "NUI 2".
+- Interface: divisória arrastável entre o preview do game e o console, para ajustar a altura dos dois; a posição fica salva e o duplo clique volta ao padrão.
 - Atualização automática (Windows): ao abrir como `mcp`, `daemon` ou `ui`, o fxpilot consulta o release mais novo em segundo plano (no máximo a cada 6 h), confere o SHA-256 do `fxpilot-manifest.json` e troca os executáveis, que valem na próxima abertura. Não roda em builds do cargo nem em instalações gerenciadas pelo fxmind; desligue com `[update] auto = false` ou `FXPILOT_NO_UPDATE=1`.
+- `game_connect` e `env_control` (client/all) abrem a interface junto do jogo e devolvem `interface` (`opened`, `already_open`, `disabled` ou `failed: motivo`); desligue com `client.open_ui = false`. Falta de interface não impede o jogo de abrir.
+- `fxpilot --config <toml> call <tool> [json | @arquivo | -]`: roda uma tool do MCP pelo shell, para agentes sem cliente MCP. Imagens são salvas em `screenshots/`; sem tool, lista as tools.
 - Comandos `version` (ou `--version`, `-V`) e `check`, que funcionam sem uma config válida. `check` só lê: valida o `fxpilot.toml`, os caminhos e o cfg do servidor, imprime um JSON com `ok` e `problems` e sai com código 0 ou 1, sem mostrar senhas.
+- Interface: botão Draw, que congela a imagem do jogo para desenhar por cima e envia o resultado ao agente (e para a área de transferência).
+- MCP: tool `user_drawing`, que devolve a tela anotada pelo usuário; `env_status` e `game_run` ganham `pending_drawings` quando há desenhos não vistos.
+- Daemon: rota `POST /drawing?player=1|2`; os desenhos ficam em `drawings/`, só os 20 mais novos.
 
 ### Alterado
 
+- As descrições das tools e as instruções do MCP mandam abrir servidor e FiveM só pelo fxpilot (nunca `FiveM.exe`, `fivem://` ou o `.bat`) e conferir `interface`.
+- Interface: o game aparece no palco desde o menu e o carregamento, por uma miniatura ao vivo do Windows, com a janela dele atrás do fxpilot; o encaixe de verdade continua só depois de entrar no servidor, porque antes disso trava o carregamento. "Show game window" devolve a janela para usar o menu do FiveM.
+- Interface: o FiveM não aparece mais como "external" (ele sempre abre pelo shell do Windows, mesmo quando é o fxpilot que o abre).
+- Argumentos sobrando depois de um comando (que não seja `call`) agora dão erro.
+- `nui_click`, `nui_key` e o último passo do `game_run` (nui_click, nui_key ou command) esperam a NUI reagir (até `settle_ms`, padrão 1000; 0 desliga) e devolvem a tela nova em `screen`: o snapshot, as interfaces que abriram ou fecharam, ou "nada mudou". Poupa uma chamada de `nui_snapshot` por ação.
+- Menos espera fixa: `server_command` espera no máximo 1,5 s por um comando sem saída (antes 3 s) e 60 ms depois da resposta (antes 300 ms); `nui_wait`/`nui_click` conferem o elemento a cada 20 ms (antes 50 ms); o `game_run` lê o estado e os três logs ao mesmo tempo.
 - Instalação (README e prompt do site): o agente agora procura um fxpilot já instalado (passo 0) e, se achar, só configura o que falta, sem clonar, recompilar nem encerrar processos.
+- Interface: o botão Control saiu de cima do jogo e foi para a barra lateral esquerda, um por jogador.
+
+### Problemas conhecidos
+
+- O segundo FiveM (player 2) às vezes trava ao carregar, logo depois de conectar no servidor. Se `game_connect` com player 2 demorar mais de 2 minutos, feche-o com `env_control` (target `client2`, action `stop`) e abra de novo. A causa ainda não foi encontrada.
 
 ### Corrigido
 
+- `env_control` com restart do banco podia falhar: o fxpilot subia o novo mysqld antes de o anterior terminar de sair e liberar os arquivos. Parar o banco agora espera o processo sair (até 40 s, sem matá-lo).
+- Interface: depois de "Download" ou "Try again", o aviso de atualização ficava até 60 s atrasado em relação ao daemon.
+- Interface: "Stop and restart", no aviso de atualização, encerrava também um banco ou servidor iniciado fora do fxpilot; agora para só os jogos e o que o fxpilot iniciou.
+- A interface não abria quando a pasta tinha `[` ou `]` no nome (o PowerShell os tratava como curinga), e a falha agora traz o erro do PowerShell na hora em vez de esperar 15 s.
+- Interface: o mouse ficava preso dentro do preview depois de encaixar o game ou arrastar a divisória.
+- Interface: com ela já aberta, o game travava no carregamento ("Creating backbuffer") porque a janela dele era movida para trás do fxpilot logo depois de criada.
+- Interface: o "Restart all" nunca aparecia, porque o campo de versão do `/status` contava como um processo parado.
+- Um `fxpilot.toml` diferente usando o mesmo `daemon.listen` derrubava o daemon do outro (e com ele o dono do servidor): o 403 do token agora vira um erro explicando o conflito, sem encerrar nada.
 - `game_connect` pedia a conexão ao menu antes de o FiveM terminar de inicializar, o que o derrubava com `glue.dll+96E1C`; agora espera o `INIT_CORE` no log do client (ou 60 s no menu).
 
 ## [0.1.4] - 2026-12-20

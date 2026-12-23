@@ -2,6 +2,9 @@
 .bridge-token
 /logs
 /snapshots
+/screenshots
+drawings/
 fxpilot.toml
 /mariadb
 /heidisql
+fxpilot-player2.lnk

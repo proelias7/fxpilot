@@ -3,6 +3,8 @@
 //   node tests/e2e.mjs            roda tudo que não derruba nada
 //   node tests/e2e.mjs --reconnect  também derruba o client pelo servidor e testa a volta (game_connect + login)
 //                                 exige FXPILOT_E2E_CHARACTER com o nome do personagem a escolher no login
+//   node tests/e2e.mjs --player2    também abre o player 2 (FiveM -cl2) e o deixa aberto; escolha nele
+//                                 outro personagem se o servidor derrubar o repetido
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,9 +40,9 @@ function check(cond, message) { if (!cond) throw new Error(message); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isJpeg = (img) => img?.mimeType === 'image/jpeg' && Buffer.from(img.data, 'base64').subarray(0, 2).equals(Buffer.from([0xff, 0xd8]));
 
-await test('lista as 21 tools', async () => {
+await test('lista as 22 tools', async () => {
   const names = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
-  check(names.length === 21, `esperava 21, vieram ${names.length}: ${names}`);
+  check(names.length === 22, `esperava 22, vieram ${names.length}: ${names}`);
 });
 
 await test('env_status: banco, servidor e client rodando', async () => {
@@ -243,6 +245,23 @@ if (process.argv.includes('--reconnect')) {
     await sleep(2500);
     const state = (await call('game_state')).value;
     check(state.nuiFocused === false && Math.abs(state.coords.x) > 1, JSON.stringify(state));
+  });
+}
+
+if (process.argv.includes('--player2')) {
+  await test('player 2 entra no servidor com outro serverId', async () => {
+    const conn = await call('game_connect', { player: 2 });
+    check(!conn.error && conn.value.ok, JSON.stringify(conn.value));
+    const [one, two] = [(await call('game_state')).value, (await call('game_state', { player: 2 })).value];
+    check(typeof two.serverId === 'number' && one.serverId !== two.serverId, JSON.stringify([one, two]));
+    check((await call('env_status')).value.client2.running, 'client2 devia estar rodando');
+  });
+
+  await test('game_run intercala os dois players no mesmo lote', async () => {
+    const id = 'GetPlayerServerId(PlayerId())';
+    const r = await call('game_run', { steps: [{ do: 'lua', code: id }, { do: 'lua', code: id, player: 2 }] });
+    const [one, two] = r.value.steps;
+    check(r.value.ok && two.player === 2 && one.result.result !== two.result.result && r.value.state2.serverId === two.result.result, JSON.stringify(r.value).slice(0, 400));
   });
 }
 

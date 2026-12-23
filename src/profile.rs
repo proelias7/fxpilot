@@ -285,7 +285,7 @@ pub async fn fivem_running() -> Option<bool> {
 }
 
 /// Há algo a devolver (backup, marcador ou DLL desativada) de uma execução leve anterior?
-fn pending(cfg: &Config) -> bool {
+pub fn pending(cfg: &Config) -> bool {
     let file_pending = settings_path().is_some_and(|f| backup_path(&f).exists() || absent_path(&f).exists());
     file_pending
         || plugins_dir(cfg).and_then(|d| std::fs::read_dir(d).ok()).is_some_and(|mut r| {

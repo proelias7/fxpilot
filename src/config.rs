@@ -1,3 +1,4 @@
+use crate::players::Player;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -65,9 +66,19 @@ pub struct MysqlConn {
 pub struct Client {
     pub exe: PathBuf,
     pub devtools: String,
+    /// DevTools do player 2 (`FiveM.exe -cl2`). Sem ele: `[::1]` na porta de `devtools`.
+    #[serde(default)]
+    pub devtools2: Option<String>,
     /// Perfil gráfico leve, só para o FiveM aberto pelo fxpilot.
     #[serde(default)]
     pub light: Light,
+    /// Abre a interface do fxpilot junto quando o fxpilot abre o FiveM (game_connect e env_control).
+    #[serde(default = "open_ui")]
+    pub open_ui: bool,
+}
+
+fn open_ui() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -111,6 +122,18 @@ impl Config {
         cfg.dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         cfg.path = path;
         Ok(cfg)
+    }
+
+    /// Endereço do DevTools da NUI do player. Os dois FiveM usam a mesma porta: o primeiro fica com o
+    /// IPv4 e o segundo, achando a porta ocupada, com o IPv6.
+    pub fn devtools(&self, player: Player) -> String {
+        match player {
+            Player::One => self.client.devtools.clone(),
+            Player::Two => self.client.devtools2.clone().unwrap_or_else(|| {
+                let port = self.client.devtools.rsplit_once(':').map_or("13172", |(_, port)| port);
+                format!("[::1]:{port}")
+            }),
+        }
     }
 
     /// Linhas do cfg do servidor na ordem em que o FXServer as lê, seguindo cada `exec`
@@ -282,6 +305,26 @@ mod tests {
         let text = std::fs::read_to_string(&cfg.path).unwrap() + "[update]\nauto = false\n";
         std::fs::write(&cfg.path, text).unwrap();
         assert!(!Config::load(&cfg.path).unwrap().update.auto);
+    }
+
+    #[test]
+    fn interface_abre_junto_por_padrao() {
+        let cfg = config_com_cfg("set rcon_password interface-junto\n");
+        assert!(cfg.client.open_ui);
+        let text = std::fs::read_to_string(&cfg.path).unwrap().replace("[client]\n", "[client]\nopen_ui = false\n");
+        std::fs::write(&cfg.path, text).unwrap();
+        assert!(!Config::load(&cfg.path).unwrap().client.open_ui);
+    }
+
+    #[test]
+    fn devtools_do_player_2_e_o_ipv6_na_mesma_porta() {
+        let cfg = config_com_cfg("set rcon_password devtools-player-2\n");
+        assert_eq!(cfg.devtools(Player::One), "127.0.0.1:13172");
+        assert_eq!(cfg.devtools(Player::Two), "[::1]:13172");
+        assert!(cfg.devtools(Player::Two).parse::<std::net::SocketAddr>().unwrap().is_ipv6());
+        let text = std::fs::read_to_string(&cfg.path).unwrap().replace("[client]\n", "[client]\ndevtools2 = '127.0.0.1:13173'\n");
+        std::fs::write(&cfg.path, text).unwrap();
+        assert_eq!(Config::load(&cfg.path).unwrap().devtools(Player::Two), "127.0.0.1:13173");
     }
 
     #[test]

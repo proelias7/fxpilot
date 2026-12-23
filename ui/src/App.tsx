@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Action, Source, Status, Target, control, dockGame, getLogs, getStatus, inTauri, openDbEditor, sendCommand, undockGame } from "./api";
+import { Action, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, sendCommand } from "./api";
+import GameActions from "./GameActions";
+import GameSlot from "./GameSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
+import UpdateBar from "./Update";
 
-const PROCS: { id: keyof Status; label: string }[] = [
+const PROCS: { id: Proc; label: string }[] = [
   { id: "db", label: "Database" },
   { id: "server", label: "Server" },
   { id: "client", label: "FiveM" },
+  { id: "client2", label: "FiveM, player 2" },
 ];
 
 const SOURCES: { id: Source; label: string; empty: string }[] = [
@@ -15,7 +18,21 @@ const SOURCES: { id: Source; label: string; empty: string }[] = [
   { id: "nui", label: "NUI", empty: "No console messages. They show up once the game is inside the server." },
 ];
 
+// Abas do jogador 2: só aparecem com ele aberto.
+const SOURCES_2: typeof SOURCES = [
+  { id: "client2", label: "Client 2", empty: "No lines. This log comes from the log file of the second FiveM." },
+  { id: "nui2", label: "NUI 2", empty: "No console messages. They show up once player 2 is inside the server." },
+];
+
+// O jogador 2 é opcional: "Start all" e "Restart all" cuidam só do ambiente principal.
+const MAIN = ["db", "server", "client"] as const;
+
 const MAX_LINES = 3000;
+
+// Divisória entre o preview e o console: altura da parte de cima em % da janela e mínimo, em px, de cada lado.
+const SPLIT_DEFAULT = 58;
+const SPLIT_MIN_PX = 150;
+
 const isError = (line: string) => /error|exception|traceback|failed/i.test(line);
 
 // "14:12:52 resto": o horário vem do daemon, só no log do servidor iniciado pelo fxpilot.
@@ -60,6 +77,7 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [offline, setOffline] = useState<string | null>(null);
   const [busy, setBusy] = useState<Target | null>(null);
+  const [starting2, setStarting2] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   const [source, setSource] = useState<Source>("server");
@@ -75,10 +93,24 @@ export default function App() {
     setLogsOpen(!logsOpen);
   };
 
-  const [docked, setDocked] = useState(false);
-  // O game fica encaixado por padrão; "Soltar game" desliga até o usuário encaixar de novo.
-  const [wantDock, setWantDock] = useState(() => localStorage.getItem("wantDock") !== "0");
-  const stageRef = useRef<HTMLDivElement>(null);
+  const appRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  // Distância entre o ponteiro e a borda da área de cima no início do arraste; null = parado.
+  const grab = useRef<number | null>(null);
+  const [split, setSplit] = useState(() => Number(localStorage.getItem("split")) || SPLIT_DEFAULT);
+  useEffect(() => localStorage.setItem("split", String(split)), [split]);
+  const resizeTo = (px: number) => {
+    const total = appRef.current!.clientHeight;
+    const max = Math.max(SPLIT_MIN_PX, total - SPLIT_MIN_PX);
+    setSplit((Math.min(max, Math.max(SPLIT_MIN_PX, px)) / total) * 100);
+  };
+  const onSplitKey = (e: React.KeyboardEvent) => {
+    const step = { ArrowUp: -24, ArrowDown: 24 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    resizeTo(workspaceRef.current!.offsetHeight + step);
+  };
+
   const logRef = useRef<HTMLDivElement>(null);
   // Marca a rolagem feita pelo código, para o onScroll não a confundir com a do usuário.
   const autoScroll = useRef(false);
@@ -133,10 +165,11 @@ export default function App() {
       autoScroll.current = true;
       logRef.current.scrollTop = logRef.current.scrollHeight;
     }
-  }, [shown.length, follow, source]);
+  }, [shown.length, follow, source, split]);
 
   const run = async (target: Target, action: Action) => {
     setBusy(target);
+    setStarting2(target === "client2" && action !== "stop");
     setNotice(null);
     try {
       const r = await control(target, action);
@@ -146,6 +179,7 @@ export default function App() {
       setNotice({ text: String((e as Error).message ?? e), error: true });
     } finally {
       setBusy(null);
+      setStarting2(false);
     }
   };
 
@@ -158,60 +192,19 @@ export default function App() {
     }
   };
 
-  // Game encaixado: a janela do FiveM é posicionada sobre a área do palco e acompanha a janela.
-  const place = useCallback(async () => {
-    const el = stageRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const width = Math.min(r.width, (r.height * 16) / 9);
-    const height = (width * 9) / 16;
-    const left = r.left + (r.width - width) / 2;
-    const top = r.top + (r.height - height) / 2;
-    const origin = await getCurrentWindow().innerPosition();
-    const k = window.devicePixelRatio;
-    await dockGame({ x: Math.round(origin.x + left * k), y: Math.round(origin.y + top * k), width: Math.round(width * k), height: Math.round(height * k) });
-  }, []);
+  // Jogadores com o game encaixado no palco.
+  const [docked, setDocked] = useState<Record<Player, boolean>>({ 1: false, 2: false });
+  const onDocked = useCallback((player: Player, on: boolean) => setDocked((old) => (old[player] === on ? old : { ...old, [player]: on })), []);
+  const onNotice = useCallback((text: string, error: boolean) => setNotice({ text, error }), []);
 
-  useEffect(() => {
-    if (!docked) return;
-    // Arrastar a janela gera dezenas de eventos por segundo: junta tudo em no máximo um encaixe por quadro.
-    let frame = 0;
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), void place()));
-    };
-    const observer = new ResizeObserver(schedule);
-    observer.observe(stageRef.current!);
-    const win = getCurrentWindow();
-    const off = [win.onMoved(schedule), win.onResized(schedule)];
-    // O FiveM mexe na própria janela ao trocar o modo de vídeo; conferir a cada segundo traz o game de volta ao palco.
-    // Quando nada mudou, o encaixe só compara a posição e não toca na janela.
-    const watch = setInterval(schedule, 1000);
-    return () => {
-      clearInterval(watch);
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      off.forEach((p) => p.then((f) => f()));
-    };
-  }, [docked, place]);
-
-  const clientUp = status?.client.running ?? false;
-
-  // Encaixa sozinho quando o FiveM está aberto. Se a janela do game ainda não existe, tenta de novo a cada leitura de estado.
-  useEffect(() => {
-    if (!inTauri) return;
-    if (!clientUp) return setDocked(false);
-    // Só depois de o game carregar: mexer na janela dele durante o carregamento o trava.
-    if (wantDock && !docked && status?.client.loaded) place().then(() => setDocked(true), () => {});
-  }, [status, clientUp, wantDock, docked, place]);
-
-  const toggleDock = async () => {
-    localStorage.setItem("wantDock", docked ? "0" : "1");
-    setWantDock(!docked);
-    if (docked) {
-      await undockGame();
-      setDocked(false);
-    }
-  };
+  const player1Up = status?.client.running ?? false;
+  const player2Up = status?.client2?.running ?? false;
+  // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
+  const showPlayer2 = player2Up || starting2;
+  const sources = player2Up || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
+  const allUp = !!status && MAIN.every((id) => status[id].running);
+  const anyUp = !!status && PROCS.some(({ id }) => status[id]?.running);
+  const isClientLog = source === "client" || source === "client2";
 
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
 
@@ -221,10 +214,10 @@ export default function App() {
     if (!text) return;
     setCommand("");
     try {
-      const { output } = await sendCommand(text, source === "client");
+      const { output } = await sendCommand(text, source);
       // O client não devolve saída: o eco marca onde o comando entrou no log.
       // Com o servidor iniciado por fora não há log ao vivo: mostra a resposta aqui.
-      if (source === "client") setLines((old) => [...old, `> ${text}`]);
+      if (isClientLog) setLines((old) => [...old, `> ${text}`]);
       else if (output && !status?.server.owned) setLines((old) => [...old, `> ${text}`, ...output.split("\n")]);
     } catch (err) {
       setNotice({ text: String((err as Error).message ?? err), error: true });
@@ -232,7 +225,8 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div className="app" ref={appRef}>
+      <UpdateBar status={status} />
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
           {offline ? `No response from the fxpilot daemon: ${offline}` : notice!.text}
@@ -245,12 +239,20 @@ export default function App() {
       )}
 
       {/* Parte de cima: estados na lateral esquerda, preview do game à direita; logs embaixo, na largura toda. */}
-      <div className="workspace" data-full={logsOpen ? undefined : ""}>
+      <div
+        className="workspace"
+        ref={workspaceRef}
+        data-full={logsOpen ? undefined : ""}
+        style={logsOpen ? { flexBasis: `clamp(${SPLIT_MIN_PX}px, ${split}%, calc(100% - ${SPLIT_MIN_PX}px))` } : undefined}
+      >
         <aside className="side" aria-label="Processes">
           <ul className="procs">
             {PROCS.map(({ id, label }) => {
               const p = status?.[id];
-              const state = !p ? "…" : !p.running ? "stopped" : p.owned ? "running" : "running, external";
+              // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
+              const state = !p ? "…" : !p.running ? "stopped" : p.owned || id === "client" || id === "client2" ? "running" : "running, external";
+              // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
+              const waitsPlayer1 = id === "client2" && !player1Up;
               return (
                 <li key={id} className="proc" data-state={!p ? "unknown" : p.running ? "up" : "down"}>
                   <span className="dot" aria-hidden="true" />
@@ -265,7 +267,7 @@ export default function App() {
                         <ActionButton action="stop" name={label} busy={busy !== null} onRun={() => run(id, "stop")} />
                       </>
                     ) : (
-                      <ActionButton action="start" name={label} busy={busy !== null || !p} onRun={() => run(id, "start")} />
+                      <ActionButton action="start" name={label} busy={busy !== null || !p || waitsPlayer1} onRun={() => run(id, "start")} />
                     )}
                   </span>
                 </li>
@@ -273,10 +275,10 @@ export default function App() {
             })}
           </ul>
           <div className="side-actions">
-            <button className="btn" disabled={busy !== null || !status} onClick={() => run("all", status && Object.values(status).every((p) => p.running) ? "restart" : "start")}>
-              {busy ? "Please wait…" : status && Object.values(status).every((p) => p.running) ? "Restart all" : "Start all"}
+            <button className="btn" disabled={busy !== null || !status} onClick={() => run("all", allUp ? "restart" : "start")}>
+              {busy ? "Please wait…" : allUp ? "Restart all" : "Start all"}
             </button>
-            <button className="btn" disabled={busy !== null || !status || !Object.values(status).some((p) => p.running)} onClick={() => run("all", "stop")}>
+            <button className="btn" disabled={busy !== null || !anyUp} onClick={() => run("all", "stop")}>
               Stop all
             </button>
             <button className="btn wide" disabled={!status?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
@@ -287,30 +289,37 @@ export default function App() {
               Database
             </button>
           </div>
+          <GameActions players={showPlayer2 ? [1, 2] : [1]} docked={docked} onNotice={onNotice} />
         </aside>
 
-        <main className="stage" ref={stageRef} data-docked={docked ? "" : undefined}>
-          {!docked && (
-            <div className="stage-empty">
-              <h2>{clientUp ? "Game not docked" : "FiveM closed"}</h2>
-              <p>
-                {clientUp
-                  ? !status?.client.loaded ? "The game is loading. It docks here once it joins the server." : wantDock ? "Looking for the game window to dock here." : "Dock the game to see it here. The agent plays without using your keyboard and mouse."
-                  : "Start FiveM so the agent can play. It opens and joins the local server."}
-              </p>
-              {clientUp ? (
-                <button className="btn primary" onClick={toggleDock} disabled={!inTauri || !status?.client.loaded} title={inTauri ? undefined : "Only available in the app"}>
-                  Dock game
-                </button>
-              ) : (
-                <button className="btn primary" onClick={() => run("client", "start")} disabled={busy !== null || !status}>
-                  Start FiveM
-                </button>
-              )}
-            </div>
-          )}
+        <main className="stage">
+          <div className="slots">
+            <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !status} onStart={() => run("client", "start")} onDocked={onDocked} />
+            {showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onDocked={onDocked} />}
+          </div>
         </main>
       </div>
+
+      {logsOpen && (
+        <div
+          className="splitter"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize preview and console"
+          aria-valuenow={Math.round(split)}
+          tabIndex={0}
+          title="Drag to resize, double-click to reset"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            grab.current = e.clientY - workspaceRef.current!.offsetHeight;
+          }}
+          onPointerMove={(e) => grab.current !== null && resizeTo(e.clientY - grab.current)}
+          onLostPointerCapture={() => (grab.current = null)}
+          onDoubleClick={() => setSplit(SPLIT_DEFAULT)}
+          onKeyDown={onSplitKey}
+        />
+      )}
 
       <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""}>
         <div className="logs-bar">
@@ -321,7 +330,7 @@ export default function App() {
             <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
           </button>
           <div className="tabs" role="tablist">
-            {SOURCES.map((s) => (
+            {sources.map((s) => (
               <button key={s.id} role="tab" aria-selected={source === s.id} className="tab" onClick={() => setSource(s.id)}>
                 {s.label}
               </button>
@@ -355,12 +364,12 @@ export default function App() {
           }}
         >
           {shown.length === 0 ? (
-            <p className="log-empty">{lines.length ? "No lines match the filter." : SOURCES.find((s) => s.id === source)!.empty}</p>
+            <p className="log-empty">{lines.length ? "No lines match the filter." : sources.find((s) => s.id === source)!.empty}</p>
           ) : (
             shown.map((line, i) => <Line key={i} raw={line} />)
           )}
         </div>
-        {logsOpen && source !== "nui" && (
+        {logsOpen && (source === "server" || isClientLog) && (
           <form className="command" onSubmit={submitCommand}>
             <span aria-hidden="true">&gt;</span>
             <input
