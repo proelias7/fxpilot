@@ -53,6 +53,8 @@ export const getLogs = (source: Source, since?: number) =>
 /** O mundo simulado em volta do jogador, no formato de drawWorld; null = ele ainda não entrou. */
 export const getSimWorld = (player: Player) => call<World | null>(`/sim/world?player=${player}`);
 
+export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
+
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
 
 /** Comando no console do servidor ou, nas abas de client, no F8 do jogador. */

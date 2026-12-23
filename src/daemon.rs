@@ -167,6 +167,11 @@ async fn sim_world(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) ->
     reply(app.sup.sim.world(q.player).await)
 }
 
+/// Botão "Join" da interface: põe o player no simulador que já está no ar.
+async fn sim_connect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
+    reply(app.sup.sim.connect(q.player).await)
+}
+
 async fn command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
     reply(app.game.one.server_command(&body.command).await)
 }
@@ -261,6 +266,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
         .route("/sim/world", get(sim_world))
+        .route("/sim/connect", post(sim_connect))
         .route("/command", post(command))
         .route("/db-editor", post(db_editor))
         .route("/watch-profile", post(watch_profile))

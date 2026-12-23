@@ -111,6 +111,10 @@ impl Simulator {
         self.bridge()?.sim("world", &json!({ "player": player.number(), "radius": 200 })).await
     }
 
+    pub async fn connect(&self, player: Player) -> Result<Value> {
+        self.bridge()?.sim("connect", &json!({ "player": player.number() })).await
+    }
+
     fn settings(&self) -> Result<Value> {
         let cfg = &self.cfg;
         let bridge: Map<String, Value> = FILES.iter().map(|(name, text)| (name.to_string(), json!(text))).collect();

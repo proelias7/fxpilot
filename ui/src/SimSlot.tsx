@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { drawWorld } from "../../sim/src/page/plan.js";
-import { Player, World, getSimWorld } from "./api";
+import { Player, World, getSimWorld, joinSim } from "./api";
 
 /** Lugar do simulador no palco: a planta 2D ao vivo do que está em volta do jogador simulado. */
-export default function SimSlot() {
+export default function SimSlot({ onNotice }: { onNotice: (text: string, error: boolean) => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [player, setPlayer] = useState<Player>(1);
   const [follow, setFollow] = useState(true);
@@ -13,6 +13,18 @@ export default function SimSlot() {
   const [scale, setScale] = useState(8);
   const [center, setCenter] = useState<{ x: number; y: number } | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+
+  const [joining, setJoining] = useState(false);
+  const join = async () => {
+    setJoining(true);
+    try {
+      await joinSim(player);
+    } catch (e) {
+      onNotice(String((e as Error).message ?? e), true);
+    } finally {
+      setJoining(false);
+    }
+  };
 
   useEffect(() => {
     let live = true;
@@ -92,6 +104,9 @@ export default function SimSlot() {
           <div className="stage-empty">
             <h2>Player {player} is not in the simulator</h2>
             <p>The agent joins with it when a test needs it. The place then shows up here, seen from above.</p>
+            <button className="btn primary" onClick={join} disabled={joining}>
+              {joining ? "Joining…" : `Join as player ${player}`}
+            </button>
           </div>
         )}
       </div>

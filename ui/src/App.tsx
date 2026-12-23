@@ -297,7 +297,7 @@ export default function App() {
 
         <main className="stage">
           <div className="slots">
-            {simUp && <SimSlot />}
+            {simUp && <SimSlot onNotice={onNotice} />}
             {/* Com o simulador no ar e o jogo fechado, a planta fica com o palco inteiro. */}
             {(player1Up || !simUp) && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !status} onStart={() => run("client", "start")} onDocked={onDocked} />}
             {showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onDocked={onDocked} />}

@@ -182,6 +182,8 @@ await test('a planta 2D sai pelo daemon, só com o token', async () => {
   const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
   const world = await (await fetch('http://127.0.0.1:30925/sim/world?player=1', { headers: { 'x-fxpilot-token': token } })).json()
   equal(typeof world.x, 'number')
+  const joined = await fetch('http://127.0.0.1:30925/sim/connect?player=1', { method: 'POST', headers: { 'x-fxpilot-token': token } })
+  equal((await joined.json()).already, true)
   equal((await fetch('http://127.0.0.1:30925/sim/world')).status, 403)
   equal((await fetch('http://127.0.0.1:30940/sim/status', { method: 'POST' })).status, 403)
 })
