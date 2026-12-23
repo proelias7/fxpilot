@@ -193,6 +193,14 @@
   }
 
 
+  /* what's new: one wide shot, then pairs */
+  .news { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 56px 32px; }
+  .news article:first-child { grid-column: 1 / -1; }
+  .news h3 { margin: 22px 0 6px; font-size: clamp(21px, 2.2vw, 27px); font-weight: 700; letter-spacing: -.03em; line-height: 1.15; }
+  .news p { margin: 0; max-width: 38em; color: var(--muted); }
+  .news-more { margin: 56px 0 0; }
+  @media (max-width: 760px) { .news { grid-template-columns: minmax(0, 1fr); gap: 40px; } footer nav { flex-wrap: wrap; } }
+
   footer { padding-top: 30px; padding-bottom: 40px; color: var(--faint); font-size: 14.5px; }
   footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; }
   footer nav { display: flex; gap: 22px; }
@@ -319,6 +327,8 @@
     <a class="opt" href="#tools">Tools</a>
     <a class="opt" href="#flow">How it works</a>
     <a class="opt" href="#ui">Interface</a>
+    <a class="opt" href="#new">What's new</a>
+    <a href="patch-notes.html">Patch notes</a>
     <a href="https://github.com/proelias7/fxpilot">GitHub</a>
   </nav>
 </header>
@@ -515,11 +525,11 @@ Ask me before installing anything. Never guess paths, passwords or database name
   <section class="sec" id="tools">
     <div class="wrap tools-grid">
       <div>
-        <h2>21 tools for your agent to play.</h2>
-        <div class="tgroups" role="group" aria-label="21 tools for your agent to play.">
+        <h2>22 tools for your agent to play.</h2>
+        <div class="tgroups" role="group" aria-label="22 tools for your agent to play.">
           <button type="button" aria-pressed="true" data-tools="game_state game_lua game_run game_screenshot game_connect user_drawing"><span>Game</span></button>
           <button type="button" aria-pressed="false" data-tools="nui_list nui_snapshot nui_click nui_type nui_key nui_eval nui_screenshot"><span>NUI</span></button>
-          <button type="button" aria-pressed="false" data-tools="env_status env_control server_command logs"><span>Environment</span></button>
+          <button type="button" aria-pressed="false" data-tools="env_status env_control server_command logs ui_open"><span>Environment</span></button>
           <button type="button" aria-pressed="false" data-tools="db_query db_snapshot db_restore db_snapshots"><span>Database</span></button>
         </div>
         <p class="tdesc" aria-live="polite">
@@ -543,7 +553,7 @@ Ask me before installing anything. Never guess paths, passwords or database name
     </div>
     <div class="wrap">
       <dl class="stats">
-        <div><dt>Agent tools</dt><dd>21</dd></div>
+        <div><dt>Agent tools</dt><dd>22</dd></div>
         <div><dt>Supervised processes</dt><dd>3</dd></div>
         <div><dt>Per state read</dt><dd>10<small>ms</small></dd></div>
         <div><dt>Of memory at rest</dt><dd>11<small>MB</small></dd></div>
@@ -608,12 +618,47 @@ Ask me before installing anything. Never guess paths, passwords or database name
       </figure>
     </div>
   </section>
+
+  <section class="sec" id="new">
+    <div class="wrap">
+      <h2>New in 0.1.8.</h2>
+      <div class="news">
+        <article>
+          <figure class="shot"><img src="assets/new-player2.webp" width="1400" height="900" alt="The fxpilot window with two FiveM games docked side by side, one per player." loading="lazy" /></figure>
+          <h3>Test multiplayer on one PC.</h3>
+          <p>Open a second FiveM as player 2. Both games sit side by side, and your agent can drive either one in the same test.</p>
+        </article>
+        <article>
+          <figure class="shot"><img src="assets/new-draw.webp" width="1400" height="900" alt="The game frozen under a drawing, with the drawing toolbar at the bottom." loading="lazy" /></figure>
+          <h3>Draw on the game, show your agent.</h3>
+          <p>Freeze the screen, circle what is wrong and press Send. Your agent sees exactly what you mean.</p>
+        </article>
+        <article>
+          <figure class="shot"><img src="assets/new-menu.webp" width="1400" height="900" alt="The fxpilot window showing the FiveM menu before joining a server." loading="lazy" /></figure>
+          <h3>The game stays in the window.</h3>
+          <p>You see it inside fxpilot from the FiveM menu on, including while it loads.</p>
+        </article>
+        <article>
+          <figure class="shot"><img src="assets/new-divider.webp" width="1400" height="900" alt="The fxpilot window with a taller console under a shorter game preview." loading="lazy" /></figure>
+          <h3>Size it your way.</h3>
+          <p>Drag the divider between the game and the console. Double-click it to go back to the default.</p>
+        </article>
+        <article>
+          <figure class="shot"><img src="assets/new-update.webp" width="1400" height="900" alt="The fxpilot window with the update notice." loading="lazy" /></figure>
+          <h3>Updates in one click.</h3>
+          <p>A notice tells you when a new version is out. Download it and restart from there.</p>
+        </article>
+      </div>
+      <p class="news-more"><a class="btn" href="patch-notes.html">Read all patch notes <span aria-hidden="true">→</span></a></p>
+    </div>
+  </section>
 </main>
 
 <footer>
   <div class="wrap">
     <span>MIT · <a href="https://github.com/proelias7">proelias7</a></span>
     <nav aria-label="Footer">
+      <a href="patch-notes.html">Patch notes</a>
       <a href="https://github.com/proelias7/fxpilot/releases/latest">Latest release</a>
       <a href="https://github.com/proelias7/fxpilot/issues">Report a bug</a>
       <a href="https://github.com/proelias7/fxpilot">GitHub</a>
@@ -646,7 +691,7 @@ Ask me before installing anything. Never guess paths, passwords or database name
     const io = new IntersectionObserver((entries) => entries.forEach((e) => {
       if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
     }), { threshold: 0.15, rootMargin: "0px 0px -8% 0px" });
-    document.querySelectorAll(".sec h2, .tgroups, .hub, .stats, .pipe, .mock, .lead, .duo").forEach((el) => {
+    document.querySelectorAll(".sec h2, .tgroups, .hub, .stats, .pipe, .mock, .lead, .duo, .news article").forEach((el) => {
       el.classList.add("rv");
       el.style.setProperty("--d", `${([...el.parentElement.children].indexOf(el) % 6) * 80}ms`);
       io.observe(el);
