@@ -8,3 +8,4 @@ fxpilot.toml
 /mariadb
 /heidisql
 fxpilot-player2.lnk
+/plugins/*/tsconfig.json
