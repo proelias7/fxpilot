@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 import { readYbn, readYdr } from './bounds.ts'
-import { closestPoint, heightAt, type Hit, normalOf, Piece, rayTriangle, WALKABLE } from './collision.ts'
+import { closestPoint, facingOf, heightAt, type Hit, normalOf, Piece, rayTriangle, WALKABLE } from './collision.ts'
 import { joaat, type MapEntity, readYmap } from './meta.ts'
 import { apply, fromQuaternion, Rsc, type Transform, UnreadableResource, type Vec3 } from './rsc.ts'
 
@@ -40,6 +40,32 @@ export interface Plan {
   readonly floors: number[]
 }
 
+/** O que há numa coordenada. `unknown` nunca quer dizer livre: é o mapa base do GTA ou um mapa que não deu para ler. */
+export interface Spot {
+  readonly status: 'free' | 'blocked' | 'unknown'
+  readonly reason?: 'wall' | 'solid' | 'below_ground' | 'in_air' | 'no_geometry' | 'unreadable_map'
+  /** Altura do chão ali embaixo. */
+  readonly ground?: number
+  /** Metros da coordenada até o chão. */
+  readonly above_ground?: number
+}
+
+export interface Standing {
+  readonly x: number
+  readonly y: number
+  /** Altura do chão. */
+  readonly z: number
+  readonly distance: number
+}
+
+/** A CDS de um ped fica a 1 m do chão e a de um script costuma ser a do próprio chão: as duas valem, com folga. */
+const ABOVE = PED_HEIGHT + 0.3
+const BELOW = 0.3
+/** Acima disto, o mapa base pode ter outro chão no meio do caminho. */
+const MAX_AIR = 10
+/** Até onde se procura parede e teto em volta de uma coordenada. */
+const SIGHT = 60
+
 /** Distância máxima de um caminho a pé, em metros. */
 const MAX_PATH = 2000
 
@@ -47,6 +73,8 @@ const MAX_PATH = 2000
 export class GameMap {
   readonly #pieces: Piece[] = []
   #plan: { readonly key: string; readonly plan: Plan } | undefined
+  /** Onde há um mapa que não deu para ler, e o raio em volta em que nada se sabe. */
+  readonly #blind: { readonly x: number; readonly y: number; readonly radius: number }[] = []
   report: MapReport = { files: [], unreadable: {}, triangles: 0, ms: 0 }
 
   get empty(): boolean {
@@ -70,9 +98,11 @@ export class GameMap {
     const bounds = new Map<number, Asset>()
     const models = new Map<number, Asset>()
     const entities: MapEntity[] = []
+    const seen = new Set<number>()
     const attempt = (asset: Asset, read: () => void) => {
       try {
         read()
+        seen.add(joaat(asset.name))
       } catch (error) {
         // Um arquivo fora do padrão não derruba os outros.
         const reason = error instanceof UnreadableResource ? error.message : 'formato inesperado'
@@ -110,6 +140,11 @@ export class GameMap {
     for (const [name, asset] of models) {
       const uses = placed.get(name)?.filter((entity) => !entity.mlo) ?? []
       if (uses.length > 0 && !bounds.has(name)) place(asset, readYdr, uses.map(transformOf))
+    }
+    for (const { archetype, mlo, position } of entities) {
+      // Um objeto que não veio nas resources é do jogo base; um interior sem colisão é sempre um buraco.
+      if (seen.has(archetype) || !(mlo || models.has(archetype))) continue
+      map.#blind.push({ x: position[0], y: position[1], radius: mlo ? 40 : 4 })
     }
     const triangles = map.#pieces.reduce((sum, piece) => sum + piece.triangles.length / 9, 0)
     map.report = { files, unreadable, triangles, ms: Math.round(performance.now() - started) }
@@ -160,14 +195,107 @@ export class GameMap {
       }
     }
     if (hit === undefined) return undefined
-    const normal = normalOf(hit.t, hit.i)
+    const normal = facingOf(hit.t, hit.i)
+    const back = normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2] > 0
     // A normal aponta para quem olha.
-    const away = normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2] > 0 ? -1 : 1
+    const away = back ? -1 : 1
     return {
       point: [from[0] + d[0] * best, from[1] + d[1] * best, from[2] + d[2] * best],
       normal: [normal[0] * away, normal[1] * away, normal[2] * away],
       distance: Math.hypot(...d) * best,
+      back,
     }
+  }
+
+  /** Se um corpo com os pés em `feet` encosta em alguma parede, móvel ou teto. */
+  touches(x: number, y: number, feet: number, radius = 0.25): boolean {
+    let touching = false
+    this.#near(x, y, radius, (t, i) => {
+      if (touching) return
+      const [z0, z1, z2] = [t[i + 2]!, t[i + 5]!, t[i + 8]!]
+      if (Math.max(z0, z1, z2) < feet + BODY[0]! - radius || Math.min(z0, z1, z2) > feet + BODY[2]! + radius) return
+      touching = BODY.some((height) => {
+        const [px, py, pz] = closestPoint(t, i, [x, y, feet + height])
+        return Math.hypot(px - x, py - y, pz - feet - height) < radius
+      })
+    })
+    return touching
+  }
+
+  /** Se o ponto está dentro de um sólido: olhando em volta, quase tudo o que se vê são faces por trás. */
+  #enclosed(x: number, y: number, z: number): boolean {
+    let hits = 0
+    let back = 0
+    for (let i = 0; i < 9; i++) {
+      const angle = (i * Math.PI) / 4 + 0.1
+      const to: Vec3 = i === 8 ? [x, y, z + SIGHT] : [x + Math.cos(angle) * SIGHT, y + Math.sin(angle) * SIGHT, z]
+      const hit = this.ray([x, y, z], to)
+      if (hit === undefined) continue
+      hits++
+      if (hit.back) back++
+    }
+    return hits >= 5 && back / hits >= 0.8
+  }
+
+  /** Diz se um ped cabe em pé na coordenada. Só conhece o mapa das resources. */
+  spot(x: number, y: number, z: number): Spot {
+    const ground = this.ground(x, y, z + BELOW)
+    const above = ground === undefined ? Infinity : z - ground
+    const height = ground === undefined ? {} : { ground: round(ground), above_ground: round(above) }
+    if (above > ABOVE) {
+      // Um chão visto por baixo, logo acima, diz que a coordenada está enterrada.
+      if (this.ray([x, y, z], [x, y, z + SIGHT])?.back === true) return { status: 'blocked', reason: 'below_ground', ...height }
+      return above <= MAX_AIR ? { status: 'blocked', reason: 'in_air', ...height } : { status: 'unknown', reason: 'no_geometry', ...height }
+    }
+    if (this.touches(x, y, ground!)) return { status: 'blocked', reason: 'wall', ...height }
+    if (this.#enclosed(x, y, ground! + BODY[1]!)) return { status: 'blocked', reason: 'solid', ...height }
+    if (this.#blind.some((hole) => Math.hypot(hole.x - x, hole.y - y) < hole.radius)) {
+      return { status: 'unknown', reason: 'unreadable_map', ...height }
+    }
+    return { status: 'free', ...height }
+  }
+
+  /** O lugar livre mais perto de uma coordenada, no chão e com espaço para sair andando. */
+  nearest(x: number, y: number, z: number, radius: number, budget = 1000): Standing | undefined {
+    const deadline = performance.now() + budget
+    const SIZE = 0.5
+    const reach = Math.ceil(radius / SIZE)
+    const columns: [flat: number, x: number, y: number][] = []
+    for (let i = -reach; i <= reach; i++) {
+      for (let j = -reach; j <= reach; j++) {
+        const flat = Math.hypot(i, j) * SIZE
+        if (flat <= radius) columns.push([flat, x + i * SIZE, y + j * SIZE])
+      }
+    }
+    columns.sort((a, b) => a[0] - b[0])
+    let best: Standing | undefined
+    for (const [flat, px, py] of columns) {
+      if (performance.now() > deadline || (best !== undefined && flat >= best.distance)) break
+      const floors = new Set<number>()
+      this.#near(px, py, 0, (t, i) => {
+        const height = heightAt(t, i, px, py)
+        if (height !== undefined && normalOf(t, i)[2] >= WALKABLE) floors.add(height)
+      })
+      for (const floor of floors) {
+        // Quem está na altura certa não mudou de andar.
+        const rise = Math.max(0, z - floor - ABOVE, floor - z - BELOW)
+        const distance = Math.hypot(flat, rise)
+        if (distance > radius || (best !== undefined && distance >= best.distance)) continue
+        if (this.spot(px, py, floor).status === 'free' && this.#roomy(px, py, floor)) best = { x: round(px), y: round(py), z: round(floor), distance: round(distance) }
+      }
+    }
+    return best
+  }
+
+  /** Se dá para sair andando para pelo menos dois lados: em cima de um móvel ou de um muro, não dá. */
+  #roomy(x: number, y: number, floor: number): boolean {
+    let ways = 0
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const { at, falling } = this.walk([x, y, floor], x + dx, y + dy)
+      const supported = this.ground(at[0], at[1], at[2] + STEP)
+      if (!falling && supported !== undefined && supported > at[2] - STEP && Math.hypot(at[0] - x, at[1] - y) > 0.8) ways++
+    }
+    return ways >= 2
   }
 
   /** Empurra o corpo de um ped, com os pés em `feet`, para fora das paredes. */
@@ -358,6 +486,8 @@ function* streamed(resource: { name: string; path: string }, root: string): Gene
   }
   yield* visit(join(resource.path, 'stream'))
 }
+
+const round = (v: number) => Math.round(v * 100) / 100
 
 const transformOf = (entity: MapEntity): Transform =>
   fromQuaternion(entity.rotation, entity.position, [entity.scaleXY, entity.scaleXY, entity.scaleZ])

@@ -46,3 +46,53 @@ test('um alvo absurdo não prende o simulador', () => {
   map.path([5, 5, 5], [-980660224, 1160912896, 0])
   assert.ok(performance.now() - start < 50)
 })
+
+/** Caixa fechada, com as faces para fora como as do jogo. */
+const solid = ([x0, y0, z0]: Vec3, [x1, y1, z1]: Vec3) => [
+  ...quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]),
+  ...quad([x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]),
+  ...quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]),
+  ...quad([x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]),
+  ...quad([x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]),
+  ...quad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]),
+]
+const block = new GameMap()
+block.add(
+  Float32Array.from([
+    ...solid([0, 0, 4], [30, 30, 5]),
+    // Um prédio maciço, sem nada dentro, e uma mesa.
+    ...solid([10, 10, 5], [16, 16, 12]),
+    ...solid([4, 4, 5], [5, 5, 6]),
+  ]),
+)
+
+test('coordenada livre, na altura do chão ou na de um ped', () => {
+  assert.deepEqual(block.spot(3, 8, 5), { status: 'free', ground: 5, above_ground: 0 })
+  assert.equal(block.spot(3, 8, 6).status, 'free')
+})
+
+test('coordenada na parede, dentro do sólido, no ar e enterrada', () => {
+  assert.equal(block.spot(9.9, 12, 5).reason, 'wall')
+  assert.equal(block.spot(13, 13, 5).reason, 'solid')
+  assert.equal(block.spot(3, 8, 9).reason, 'in_air')
+  // Um chão sem espessura, como o de quase toda rua, visto por baixo.
+  assert.equal(map.spot(3, 3, 2).reason, 'below_ground')
+  // Embaixo de uma laje pode haver o chão do mapa base.
+  assert.equal(block.spot(3, 8, 3).status, 'unknown')
+})
+
+test('sem geometria é desconhecido, nunca livre', () => {
+  assert.deepEqual(block.spot(100, 100, 5), { status: 'unknown', reason: 'no_geometry' })
+  assert.equal(block.spot(3, 8, 90).status, 'unknown')
+  assert.equal(new GameMap().spot(0, 0, 0).status, 'unknown')
+  assert.equal(block.nearest(100, 100, 5, 15), undefined)
+})
+
+test('a posição livre mais perto sai da parede e não sobe na mesa', () => {
+  for (const [x, y] of [[13, 13], [9.9, 12], [4.5, 4.5]] as const) {
+    const near = block.nearest(x, y, 5, 15)!
+    assert.equal(near.z, 5)
+    assert.equal(block.spot(near.x, near.y, near.z).status, 'free')
+    assert.ok(near.distance < 4, `${near.distance} m`)
+  }
+})

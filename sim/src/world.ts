@@ -225,6 +225,7 @@ export class Body {
         point: [from[0] + d[0] * s, from[1] + d[1] * s, from[2] + d[2] * s],
         normal: [-d[0] / length, -d[1] / length, -d[2] / length],
         distance: s * length,
+        back: false,
         entity: entity.handle,
       }
     }

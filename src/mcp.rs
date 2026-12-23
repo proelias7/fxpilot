@@ -16,7 +16,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, Conte
 use rmcp::schemars::{self, JsonSchema};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -191,6 +191,22 @@ struct SnapshotArgs {
     name: String,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Point {
+    x: f64,
+    y: f64,
+    /// Altura do chão, ou a de GetEntityCoords (1 m acima dele): as duas valem.
+    z: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CoordsArgs {
+    /// Coordenadas a conferir (até 200).
+    points: Vec<Point>,
+    /// Até quantos metros procurar a posição livre mais próxima. Padrão 15, máximo 50.
+    radius: Option<f64>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct EnvArgs {
     /// Onde agir: "game" (padrão, o FiveM de verdade) ou "sim" (o simulador, sem abrir o jogo).
@@ -312,6 +328,16 @@ impl Fxdev {
             }
         }
         reply(self.on(a.env).get(a.player).connect().await)
+    }
+
+    #[tool(
+        description = "Confere coordenadas (CDS) na colisão 3D dos mapas das resources, sem abrir o jogo: use antes de escrever num script uma posição de spawn, NPC, blip, garagem ou teleporte. Para cada ponto, `status`: free (um ped cabe em pé ali), blocked (`reason`: wall = encosta em parede ou móvel, solid = dentro de um sólido, below_ground = embaixo do chão, in_air = no ar) ou unknown (no_geometry = nenhuma resource tem mapa ali, unreadable_map = mapa protegido por escrow). `ground` é a altura do chão. Se não for free, `nearest` é a posição livre mais próxima (z = chão) ou null. unknown NÃO quer dizer livre: o mapa base do GTA não é lido, então confirme no jogo aberto, com game_lua. Usa o simulador: suba-o antes com env_control (sim, start)."
+    )]
+    async fn coords_check(&self, Parameters(a): Parameters<CoordsArgs>) -> Result<CallToolResult, String> {
+        if a.points.is_empty() || a.points.len() > 200 {
+            return Err("mande de 1 a 200 pontos".into());
+        }
+        reply(self.sim.sim("coords", &json!({ "points": a.points, "radius": a.radius })).await)
     }
 
     #[tool(
@@ -444,7 +470,7 @@ impl Fxdev {
 #[tool_handler(
     router = self.tool_router,
     name = "fxpilot",
-    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; na tela de personagens do player 2 escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco. Simulador: com env \"sim\" as mesmas tools agem num servidor simulado que roda as resources do disco sem FiveM, FXServer nem MariaDB, em segundos; comece por game_connect com env \"sim\" e, depois de editar um script, server_command \"restart <resource>\" com env \"sim\". Use-o para lógica, eventos, NUI e banco enquanto programa, e confira no jogo de verdade antes de dar o trabalho por pronto: ele não tem o mapa base do GTA (só a colisão dos mapas das resources), nem física, tráfego, animação ou imagem 3D, e o banco dele é outro, em memória, que some ao parar. O usuário desenha por cima do jogo na interface e envia com um recado: o desenho chega sozinho no resultado de qualquer tool, e é uma mensagem dele para tratar na hora. Quando ele disser que desenhou ou marcou algo na tela e nada tiver chegado, chame user_drawing. Quando você terminar o que foi pedido e o usuário estiver testando no jogo ou for desenhar, chame user_drawing com wait_s 50 e, se nada chegar, chame de novo, por até uns 10 minutos, a menos que esta conversa já receba os desenhos sozinha como prompts (Claude Code com o plugin do fxpilot)."
+    instructions = "Controle de um FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. Se o client estiver na tela inicial, chame game_connect. env_status e env_control cuidam de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; na tela de personagens do player 2 escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco. coords_check diz se uma coordenada está livre, dentro de parede ou no ar, e a livre mais próxima: confira nela toda CDS que você escolher. Simulador: com env \"sim\" as mesmas tools agem num servidor simulado que roda as resources do disco sem FiveM, FXServer nem MariaDB, em segundos; comece por game_connect com env \"sim\" e, depois de editar um script, server_command \"restart <resource>\" com env \"sim\". Use-o para lógica, eventos, NUI e banco enquanto programa, e confira no jogo de verdade antes de dar o trabalho por pronto: ele não tem o mapa base do GTA (só a colisão dos mapas das resources), nem física, tráfego, animação ou imagem 3D, e o banco dele é outro, em memória, que some ao parar. O usuário desenha por cima do jogo na interface e envia com um recado: o desenho chega sozinho no resultado de qualquer tool, e é uma mensagem dele para tratar na hora. Quando ele disser que desenhou ou marcou algo na tela e nada tiver chegado, chame user_drawing. Quando você terminar o que foi pedido e o usuário estiver testando no jogo ou for desenhar, chame user_drawing com wait_s 50 e, se nada chegar, chame de novo, por até uns 10 minutos, a menos que esta conversa já receba os desenhos sozinha como prompts (Claude Code com o plugin do fxpilot)."
 )]
 impl ServerHandler for Fxdev {
     /// Toda tool que dá certo leva junto os desenhos ainda não vistos: um agente remoto não tem quem os entregue.

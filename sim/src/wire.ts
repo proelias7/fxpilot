@@ -111,6 +111,17 @@ export class Wire {
         return { ok: true }
       case 'map':
         return map.report
+      case 'coords': {
+        const radius = Math.min(50, Number(args.radius) || 15)
+        const points = args.points as { x: number; y: number; z: number }[]
+        return {
+          unreadable_files: Object.values(map.report.unreadable).reduce((sum, files) => sum + files.length, 0),
+          points: points.map(({ x, y, z }) => {
+            const spot = map.spot(x, y, z)
+            return { x, y, z, ...spot, ...(spot.status === 'free' ? {} : { nearest: map.nearest(x, y, z, radius) ?? null }) }
+          }),
+        }
+      }
       case 'logs': {
         const log = args.source === 'server' ? this.#simulator.serverLog : clients.get(player)?.log
         return log?.since(Number(args.since ?? 0)) ?? { lines: [], cursor: 0 }

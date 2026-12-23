@@ -9,6 +9,8 @@ export interface Hit {
   readonly point: Vec3
   readonly normal: Vec3
   readonly distance: number
+  /** O raio saiu por trás da face: quem olha está dentro de um sólido ou embaixo do chão. */
+  readonly back: boolean
 }
 
 /** A colisão de um arquivo de mapa: triângulos em coordenadas do mundo, numa grade 2D. */
@@ -86,13 +88,19 @@ export class Piece {
   }
 }
 
-/** Normal do triângulo `i`, com z para cima ou nula se ele não tem área. */
-export function normalOf(t: Float32Array, i: number): Vec3 {
+/** Normal do triângulo `i` pela ordem dos vértices, que no jogo aponta para fora do sólido; nula se ele não tem área. */
+export function facingOf(t: Float32Array, i: number): Vec3 {
   const [ax, ay, az] = [t[i + 3]! - t[i]!, t[i + 4]! - t[i + 1]!, t[i + 5]! - t[i + 2]!]
   const [bx, by, bz] = [t[i + 6]! - t[i]!, t[i + 7]! - t[i + 1]!, t[i + 8]! - t[i + 2]!]
   const n: Vec3 = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
-  const length = Math.hypot(...n) * (n[2] < 0 ? -1 : 1)
+  const length = Math.hypot(...n)
   return length === 0 ? [0, 0, 0] : [n[0] / length, n[1] / length, n[2] / length]
+}
+
+/** A mesma normal, sempre com z para cima. */
+export function normalOf(t: Float32Array, i: number): Vec3 {
+  const n = facingOf(t, i)
+  return n[2] < 0 ? [-n[0], -n[1], -n[2]] : n
 }
 
 /** Altura do triângulo `i` em (x, y), se ele passa por ali visto de cima. */
