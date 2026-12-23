@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>fxpilot patch notes</title>
+<meta name="description" content="What changed in each version of fxpilot." />
+<meta property="og:title" content="fxpilot patch notes" />
+<meta property="og:description" content="What changed in each version of fxpilot." />
+<meta name="theme-color" content="#0d0f14" />
+<link rel="icon" type="image/svg+xml" href="assets/logo.svg" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800;900&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<style>
+  /* same tokens, nav and footer as index.html */
+  :root { --ink: #0d0f14; --line: rgba(255,255,255,.08); --line-2: rgba(255,255,255,.15); --text: #eef1ef; --muted: #98a2a6; --faint: #7d878c;
+    --accent: #f78135; --amber: #6cc4f5; --mint: #7ee0b4;
+    --font: "Nunito", ui-sans-serif, system-ui, sans-serif; --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 100px; }
+  body { margin: 0; background: var(--ink); color: var(--text); font-family: var(--font); font-size: 17px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-decoration: none; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
+  .wrap { width: 100%; max-width: 1120px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
+  .nav { position: fixed; z-index: 9; top: 14px; left: 0; right: 0; padding: 0 16px; pointer-events: none; }
+  .nav .wrap { pointer-events: auto; display: flex; align-items: center; gap: 28px; height: 58px; max-width: 1072px; padding: 0 22px 0 14px; font-size: 15px; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 999px; background: rgba(13,15,20,.62); -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); box-shadow: 0 10px 40px rgba(0,0,0,.35); }
+  .nav a:hover, .nav a[aria-current] { color: var(--text); }
+  .brand { display: inline-flex; align-items: center; gap: 10px; margin-right: auto; color: var(--text); font-weight: 800; font-size: 19px; letter-spacing: -.03em; }
+  main { padding-top: 150px; padding-bottom: 80px; }
+  h1 { margin: 0 0 72px; font-size: clamp(46px, 7vw, 84px); font-weight: 800; letter-spacing: -.035em; line-height: 1; }
+  .rel { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 40px; padding: 48px 0; border-top: 1px solid var(--line); }
+  .rel header { position: sticky; top: 100px; align-self: start; display: grid; gap: 4px; }
+  .ver { justify-self: start; font-size: 34px; font-weight: 800; letter-spacing: -.04em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .rel:first-of-type .ver { color: var(--accent); }
+  time { color: var(--muted); font-size: 15px; }
+  h2 { margin: 0 0 24px; font-size: clamp(24px, 3vw, 34px); font-weight: 700; letter-spacing: -.035em; line-height: 1.15; }
+  h3 { margin: 28px 0 10px; font-size: 16px; font-weight: 800; }
+  h3.new { color: var(--accent); } h3.improved { color: var(--amber); } h3.fixed { color: var(--mint); } h3.known { color: #ff7b8a; }
+  ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; max-width: 42em; color: var(--muted); }
+  li b { color: var(--text); }
+  code { font-family: var(--mono); font-size: .86em; color: #cfd6d3; overflow-wrap: anywhere; }
+  .shot { display: block; border-radius: 14px; overflow: hidden; border: 1px solid var(--line-2); }
+  .shot img { display: block; width: 100%; height: auto; }
+  .gh { display: inline-block; margin-top: 28px; color: var(--text); font-weight: 600; font-size: 15px; border-bottom: 1px solid var(--line-2); }
+  .gh:hover { border-color: var(--accent); }
+  footer { padding: 30px 0 40px; color: var(--faint); font-size: 14.5px; }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; }
+  footer nav { display: flex; flex-wrap: wrap; gap: 22px; } footer a:hover { color: var(--text); }
+  @media (max-width: 760px) {
+    .nav .wrap { gap: 16px; } .nav .opt { display: none; }
+    main { padding-top: 116px; } h1 { margin-bottom: 40px; }
+    .rel { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 36px 0; }
+    .rel header { position: static; display: flex; align-items: baseline; gap: 14px; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header class="nav">
+  <nav class="wrap" aria-label="Main">
+    <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="30" height="30" />fxpilot</a>
+    <a class="opt" href="index.html#tools">Tools</a>
+    <a class="opt" href="index.html#flow">How it works</a>
+    <a class="opt" href="index.html#ui">Interface</a>
+    <a class="opt" href="index.html#new">What's new</a>
+    <a href="patch-notes.html" aria-current="page">Patch notes</a>
+    <a href="https://github.com/proelias7/fxpilot">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <div class="wrap">
+    <h1>Patch notes</h1>
+    <article class="rel" id="v0.1.8">
+      <header><a class="ver" href="#v0.1.8">0.1.8</a><time datetime="2026-12-22">December 22, 2026</time></header>
+      <div>
+        <h2>Drawing, one-click updates and a second player</h2>
+        <a class="shot" href="index.html#new"><img src="assets/new-draw.webp" width="1278" height="808" alt="The game frozen under a drawing, with the drawing toolbar at the top." /></a>
+        <h3 class="new">New</h3>
+        <ul>
+          <li><b>Draw.</b> Freeze the game, draw on top of it and send it to your agent, which reads it with <code>user_drawing</code>.</li>
+          <li><b>Update notice.</b> The window tells you when a new version is out, downloads it and restarts.</li>
+          <li><b>Resizable layout.</b> Drag the divider between the game and the console. The position is saved.</li>
+          <li><b>Player 2, experimental.</b> Open a second FiveM on the same PC and test multiplayer. Every game tool takes <code>player</code>, and one <code>game_run</code> can drive both.</li>
+          <li><b>Tools from the shell.</b> <code>fxpilot call &lt;tool&gt;</code> runs any tool for agents without MCP support.</li>
+        </ul>
+        <h3 class="improved">Improved</h3>
+        <ul>
+          <li>The game shows inside the window from the FiveM menu on, including while it loads.</li>
+          <li>The window opens together with the game. Turn it off with <code>client.open_ui = false</code>.</li>
+          <li>Control moved from on top of the game to the left sidebar, with one button per player.</li>
+          <li><code>nui_click</code>, <code>nui_key</code> and <code>game_run</code> now return the screen after the action, so the agent needs one call less.</li>
+          <li>Shorter waits in <code>server_command</code>, <code>nui_wait</code> and <code>nui_click</code>.</li>
+        </ul>
+        <h3 class="fixed">Fixed</h3>
+        <ul>
+          <li>The window did not open from folders with <code>[</code> or <code>]</code> in the name.</li>
+          <li>The mouse got trapped inside the preview after docking the game or dragging the divider.</li>
+          <li>Two configs on the same port no longer shut down each other's daemon.</li>
+          <li>Restarting the embedded database could fail because the old one was still closing.</li>
+          <li>Restart all never showed up.</li>
+        </ul>
+        <h3 class="known">Known issue</h3>
+        <ul>
+          <li>The second FiveM often hangs while loading, right after it connects. If it takes more than 2 minutes, close player 2 and open it again. We have not found the cause yet.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.8">Download 0.1.8</a>
+      </div>
+    </article>
+    <article class="rel" id="v0.1.7">
+      <header><a class="ver" href="#v0.1.7">0.1.7</a><time datetime="2026-12-22">December 22, 2026</time></header>
+      <div>
+        <h2>Updates itself</h2>
+        <h3 class="new">New</h3>
+        <ul>
+          <li>fxpilot looks for the latest release in the background, checks the download and uses it the next time it opens. Turn it off with <code>[update] auto = false</code>.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.7">Download 0.1.7</a>
+      </div>
+    </article>
+    <article class="rel" id="v0.1.6">
+      <header><a class="ver" href="#v0.1.6">0.1.6</a><time datetime="2026-12-22">December 22, 2026</time></header>
+      <div>
+        <h2>Safer connect, easier setup</h2>
+        <h3 class="new">New</h3>
+        <ul>
+          <li><code>fxpilot check</code> validates your config and paths without changing anything, and never prints passwords.</li>
+          <li><code>fxpilot version</code> works even without a config.</li>
+        </ul>
+        <h3 class="improved">Improved</h3>
+        <ul>
+          <li>The install steps now look for an existing fxpilot first and only set up what is missing.</li>
+        </ul>
+        <h3 class="fixed">Fixed</h3>
+        <ul>
+          <li>FiveM crashed when asked to connect before it had finished starting.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.6">Download 0.1.6</a>
+      </div>
+    </article>
+    <article class="rel" id="v0.1.5">
+      <header><a class="ver" href="#v0.1.5">0.1.5</a><time datetime="2026-12-22">December 22, 2026</time></header>
+      <div>
+        <h2>Automatic releases</h2>
+        <h3 class="improved">Improved</h3>
+        <ul>
+          <li>Every change now ships as a release on its own, with a manifest other tools can use to update.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.5">Download 0.1.5</a>
+      </div>
+    </article>
+    <article class="rel" id="v0.1.4">
+      <header><a class="ver" href="#v0.1.4">0.1.4</a><time datetime="2026-12-20">December 20, 2026</time></header>
+      <div>
+        <h2>A light profile that sticks</h2>
+        <h3 class="new">New</h3>
+        <ul>
+          <li>ReShade is turned off while the light profile is active and comes back when FiveM closes.</li>
+          <li>A button collapses the logs so the game takes the full height.</li>
+        </ul>
+        <h3 class="fixed">Fixed</h3>
+        <ul>
+          <li>The docked game left the window when FiveM changed its video mode.</li>
+          <li>The light profile did nothing when FiveM had no graphics settings file yet.</li>
+          <li>An old background process could keep serving the new version.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.4">Download 0.1.4</a>
+      </div>
+    </article>
+    <article class="rel" id="v0.1.3">
+      <header><a class="ver" href="#v0.1.3">0.1.3</a><time datetime="2026-12-20">December 20, 2026</time></header>
+      <div>
+        <h2>Lighter game</h2>
+        <h3 class="new">New</h3>
+        <ul>
+          <li>FiveM opened by fxpilot runs with low graphics in a small window. Your own settings come back when it closes.</li>
+          <li><code>ui_open</code> lets the agent open the fxpilot window.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.3">Download 0.1.3</a>
+      </div>
+    </article>
+    <article class="rel" id="v0.1.2">
+      <header><a class="ver" href="#v0.1.2">0.1.2</a><time datetime="2026-12-15">December 15, 2026</time></header>
+      <div>
+        <h2>Built-in database and fxmind</h2>
+        <h3 class="new">New</h3>
+        <ul>
+          <li>Optional embedded MariaDB: set <code>db.embedded = true</code> and there is nothing to install.</li>
+          <li>The Database button opens HeidiSQL already connected.</li>
+          <li>fxmind can download, configure and serve fxpilot for you.</li>
+        </ul>
+        <h3 class="improved">Improved</h3>
+        <ul>
+          <li>Server settings are also read from cfg files loaded with <code>exec</code>.</li>
+          <li>Works with MariaDB 11 and later.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.2">Download 0.1.2</a>
+      </div>
+    </article>
+    <article class="rel" id="v0.1.1">
+      <header><a class="ver" href="#v0.1.1">0.1.1</a><time datetime="2026-12-14">December 14, 2026</time></header>
+      <div>
+        <h2>Take control</h2>
+        <h3 class="new">New</h3>
+        <ul>
+          <li>Control hands your keyboard and mouse to the docked game. Left Ctrl+Alt gives them back.</li>
+          <li>Send game commands from the Client tab, just like in F8.</li>
+        </ul>
+        <h3 class="fixed">Fixed</h3>
+        <ul>
+          <li>FiveM froze or closed when it opened with the fxpilot window already open.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.1">Download 0.1.1</a>
+      </div>
+    </article>
+    <article class="rel" id="v0.1.0">
+      <header><a class="ver" href="#v0.1.0">0.1.0</a><time datetime="2026-12-14">December 14, 2026</time></header>
+      <div>
+        <h2>First public version</h2>
+        <h3 class="new">New</h3>
+        <ul>
+          <li>An MCP server with tools for the game, NUIs, environment and database.</li>
+          <li>One background process that runs the database, FXServer and client.</li>
+          <li>A window with process status, logs and the docked game.</li>
+        </ul>
+        <a class="gh" href="https://github.com/proelias7/fxpilot/releases/tag/v0.1.0">Download 0.1.0</a>
+      </div>
+    </article>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT · <a href="https://github.com/proelias7">proelias7</a></span>
+    <nav aria-label="Footer">
+      <a href="index.html">Home</a>
+      <a href="https://github.com/proelias7/fxpilot/releases/latest">Latest release</a>
+      <a href="https://github.com/proelias7/fxpilot/issues">Report a bug</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
