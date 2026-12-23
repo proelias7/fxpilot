@@ -7,6 +7,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Quantos desenhos ficam em disco.
 const KEEP: usize = 20;
@@ -103,6 +104,16 @@ impl Drawings {
         Ok(out)
     }
 
+    /// O desenho `id` que acabou de chegar pelo daemon, marcado como visto (ele já pode tê-lo marcado).
+    pub fn get(&self, id: &str) -> Result<Option<Drawing>> {
+        let Some(mut meta) = self.meta(id) else { return Ok(None) };
+        let path = self.dir.join(format!("{id}.jpg"));
+        let Ok(jpeg) = std::fs::read(&path) else { return Ok(None) };
+        meta.seen = true;
+        write_meta(&path.with_extension("json"), &meta)?;
+        Ok(Some(Drawing { meta, new: true, path, jpeg }))
+    }
+
     /// O json do desenho `id` (nome do arquivo sem extensão), se ele existe.
     pub fn meta(&self, id: &str) -> Option<Meta> {
         // Só os caracteres do nome gerado em `save`: o id vem de fora e não pode sair de `drawings/`.
@@ -112,10 +123,10 @@ impl Drawings {
         serde_json::from_slice(&std::fs::read(self.dir.join(format!("{id}.json"))).ok()?).ok()
     }
 
-    /// Marca o desenho como visto. Devolve se ele existe.
-    pub fn mark_seen(&self, id: &str) -> Result<bool> {
+    /// Marca o desenho como visto ou não. Devolve se ele existe.
+    pub fn set_seen(&self, id: &str, seen: bool) -> Result<bool> {
         let Some(mut meta) = self.meta(id) else { return Ok(false) };
-        meta.seen = true;
+        meta.seen = seen;
         write_meta(&self.dir.join(format!("{id}.json")), &meta)?;
         Ok(true)
     }
@@ -156,7 +167,9 @@ impl Drawings {
 
 /// Gravação atômica: o outro processo vê o json antigo ou o novo, nunca pela metade.
 fn write_meta(path: &Path, meta: &Meta) -> Result<()> {
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    // O contador separa gravações simultâneas deste processo.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_extension(format!("json.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&tmp, serde_json::to_vec(meta)?).with_context(|| format!("não gravei {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("não gravei {}", path.display()))
 }
@@ -225,12 +238,18 @@ mod tests {
         std::fs::copy(path.with_extension("json"), &outside).unwrap();
         let absolute = outside.with_extension("");
         for bad in ["", "../fora", "..\\fora", absolute.to_str().unwrap(), "20200101-000000-000-p1"] {
-            assert!(!store.mark_seen(bad).unwrap(), "{bad}");
+            assert!(!store.set_seen(bad, true).unwrap(), "{bad}");
         }
         assert_eq!(store.pending(), 1);
         assert!(std::fs::read_to_string(&outside).unwrap().contains("\"seen\":false"));
-        assert!(store.mark_seen(id).unwrap());
+        assert!(store.set_seen(id, true).unwrap());
         assert_eq!(store.pending(), 0);
+        assert!(store.set_seen(id, false).unwrap());
+        assert_eq!(store.pending(), 1);
+        let got = store.get(id).unwrap().unwrap();
+        assert!(got.new && got.meta.seen && got.jpeg == JPEG);
+        assert_eq!(store.pending(), 0);
+        assert!(store.get("../fora").unwrap().is_none());
     }
 
     #[test]

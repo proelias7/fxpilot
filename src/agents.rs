@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -114,17 +114,45 @@ pub fn home_dir() -> Option<PathBuf> {
     ["USERPROFILE", "HOME"].iter().find_map(|name| std::env::var_os(name).filter(|v| !v.is_empty())).map(PathBuf::from)
 }
 
+/// URL do daemon para quem está nesta máquina (escutando em todas as interfaces, vale o localhost).
+fn local_url(mut addr: SocketAddr) -> String {
+    if addr.ip().is_unspecified() {
+        addr.set_ip(if addr.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
+    }
+    format!("http://{addr}")
+}
+
+/// Pasta em forma comparável: absoluta, barras normais, sem a barra final; no Windows, sem diferenciar maiúsculas.
+fn folder(path: &Path) -> String {
+    let text = slashed(path).trim_end_matches('/').to_string();
+    if cfg!(windows) { text.to_lowercase() } else { text }
+}
+
+/// Daemon do mesmo servidor aberto com outro fxpilot.toml.
+pub struct Shared {
+    pub token: String,
+    /// Pasta do fxpilot.toml dele, onde ficam os desenhos.
+    pub config_dir: PathBuf,
+}
+
+/// O daemon anunciado na porta de `listen`, se for do servidor `server_dir` e tiver token ou pasta de config
+/// diferentes dos nossos. O arquivo pode ser velho: quem usa confere se o token é aceito.
+pub fn shared_daemon(home: &Path, listen: &str, server_dir: &Path, token: &str, config_dir: &Path) -> Option<Shared> {
+    let addrs: Vec<SocketAddr> = listen.to_socket_addrs().ok()?.collect();
+    let file = home.join(".fxpilot").join("daemons").join(format!("{}.json", addrs.first()?.port()));
+    let info: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let url = info["url"].as_str()?;
+    let same = addrs.iter().any(|a| local_url(*a) == url) && folder(Path::new(info["server_dir"].as_str()?)) == folder(server_dir);
+    let shared = Shared { token: info["token"].as_str()?.to_string(), config_dir: PathBuf::from(info["config_dir"].as_str()?) };
+    (same && (shared.token != token || folder(&shared.config_dir) != folder(config_dir))).then_some(shared)
+}
+
 /// Grava `<home>/.fxpilot/daemons/<porta>.json` (atômico) e devolve o caminho dele.
 pub fn write_discovery(home: &Path, addr: SocketAddr, token: &str, config_dir: &Path, server_dir: &Path) -> Result<PathBuf> {
     let dir = home.join(".fxpilot").join("daemons");
     std::fs::create_dir_all(&dir).with_context(|| format!("não criei {}", dir.display()))?;
-    let mut local = addr;
-    // Escutando em todas as interfaces: quem lê está nesta máquina.
-    if local.ip().is_unspecified() {
-        local.set_ip(if local.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
-    }
     let info = json!({
-        "url": format!("http://{local}"),
+        "url": local_url(addr),
         "token": token,
         "pid": std::process::id(),
         "version": env!("CARGO_PKG_VERSION"),

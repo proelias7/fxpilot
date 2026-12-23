@@ -38,6 +38,20 @@ struct App {
     discovery: OnceLock<PathBuf>,
 }
 
+impl App {
+    fn new(cfg: Arc<Config>, updater: Updater) -> Result<Self> {
+        Ok(Self {
+            token: cfg.token()?,
+            game: Players::new(cfg.clone())?,
+            sup: Supervisor::new(cfg.clone()),
+            updater,
+            agents: Agents::default(),
+            discovery: OnceLock::new(),
+            cfg,
+        })
+    }
+}
+
 #[derive(Deserialize)]
 struct LogQuery {
     since: Option<u64>,
@@ -171,11 +185,17 @@ async fn save_drawing(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>,
     let id = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let sent_to = match drawings.meta(&id) {
         Some(meta) => {
-            let message = Message { id, player: meta.player, note: meta.note, path: agents::slashed(&path), at: meta.at };
+            let message = Message { id: id.clone(), player: meta.player, note: meta.note, path: agents::slashed(&path), at: meta.at };
             app.agents.send(message).await
         }
         None => None,
     };
+    // Já levada: deixa de ser pendente agora, para não chegar de novo no resultado de uma tool.
+    if sent_to.is_some()
+        && let Err(e) = drawings.set_seen(&id, true)
+    {
+        eprintln!("fxpilot: não marquei o desenho como visto: {e:#}");
+    }
     reply(Ok(json!({ "ok": true, "path": path, "sent_to": sent_to })))
 }
 
@@ -184,11 +204,10 @@ async fn agent_poll(State(app): State<Arc<App>>, Json(body): Json<PollBody>) -> 
     Json(json!({ "message": app.agents.poll(body.session, body.title, body.active_at) })).into_response()
 }
 
-/// A conversa avisa se o prompt entrou; entregue, o desenho deixa de ser pendente.
+/// A conversa avisa se o prompt entrou; se não entrou, o desenho volta a ser pendente.
 async fn agent_result(State(app): State<Arc<App>>, Json(body): Json<ResultBody>) -> Response {
     let drawings = Drawings::new(&app.cfg.dir);
-    let found = if body.delivered { drawings.mark_seen(&body.id) } else { Ok(drawings.meta(&body.id).is_some()) };
-    reply(found.map(|ok| json!({ "ok": ok })))
+    reply(drawings.set_seen(&body.id, body.delivered).map(|ok| json!({ "ok": ok })))
 }
 
 async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q): Query<LogQuery>) -> Response {
@@ -229,21 +248,8 @@ async fn update_download(State(app): State<Arc<App>>) -> Response {
     Json(app.updater.download()).into_response()
 }
 
-pub async fn run(cfg: Arc<Config>) -> Result<()> {
-    // Sobra de uma queda: se o FiveM não está aberto, devolve as configurações gráficas do usuário.
-    crate::profile::restore_if_closed(&cfg).await;
-    // Criado na partida: guarda o caminho do executável antes de qualquer troca.
-    let updater = Updater::new(&cfg);
-    let app = Arc::new(App {
-        cfg: cfg.clone(),
-        token: cfg.token()?,
-        game: Players::new(cfg.clone())?,
-        sup: Supervisor::new(cfg.clone()),
-        updater,
-        agents: Agents::default(),
-        discovery: OnceLock::new(),
-    });
-    let router = Router::new()
+fn router(app: Arc<App>) -> Router {
+    Router::new()
         .route("/status", get(status))
         .route("/version", get(version))
         .route("/shutdown", post(shutdown))
@@ -261,7 +267,16 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
         .route("/agent/result", post(agent_result))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())
-        .with_state(app.clone());
+        .with_state(app)
+}
+
+pub async fn run(cfg: Arc<Config>) -> Result<()> {
+    // Sobra de uma queda: se o FiveM não está aberto, devolve as configurações gráficas do usuário.
+    crate::profile::restore_if_closed(&cfg).await;
+    // Criado na partida: guarda o caminho do executável antes de qualquer troca.
+    let updater = Updater::new(&cfg);
+    let app = Arc::new(App::new(cfg.clone(), updater)?);
+    let router = router(app.clone());
     let listener = tokio::net::TcpListener::bind(&cfg.daemon.listen).await.with_context(|| format!("não abri {}", cfg.daemon.listen))?;
     eprintln!("fxpilot daemon em http://{}", cfg.daemon.listen);
     publish(&app, &listener);
@@ -285,11 +300,62 @@ pub struct DaemonClient {
     cfg: Arc<Config>,
     http: reqwest::Client,
     token: String,
+    /// Onde procurar o arquivo de descoberta.
+    home: Option<PathBuf>,
+}
+
+/// Com que token falar com o daemon e de que pasta vêm os desenhos.
+pub struct Access {
+    token: String,
+    pub config_dir: PathBuf,
+    /// Daemon do mesmo servidor com outro fxpilot.toml: não é nosso, nunca é reiniciado.
+    pub shared: bool,
 }
 
 impl DaemonClient {
     pub fn new(cfg: Arc<Config>) -> Result<Self> {
-        Ok(Self { token: cfg.token()?, http: reqwest::Client::builder().timeout(Duration::from_secs(300)).build()?, cfg })
+        Self::with_home(cfg, agents::home_dir())
+    }
+
+    pub fn with_home(cfg: Arc<Config>, home: Option<PathBuf>) -> Result<Self> {
+        Ok(Self { token: cfg.token()?, http: reqwest::Client::builder().timeout(Duration::from_secs(300)).build()?, cfg, home })
+    }
+
+    /// Reavaliado a cada uso: o daemon pode subir ou ser trocado depois deste processo.
+    pub async fn access(&self) -> Access {
+        let cfg = &self.cfg;
+        let found =
+            self.home.as_deref().and_then(|home| agents::shared_daemon(home, &cfg.daemon.listen, &cfg.server.dir, &self.token, &cfg.dir));
+        match found {
+            // Arquivo velho (daemon morto, outro na porta) não passa daqui.
+            Some(s) if self.accepts(&s.token).await => Access { token: s.token, config_dir: s.config_dir, shared: true },
+            _ => Access { token: self.token.clone(), config_dir: cfg.dir.clone(), shared: false },
+        }
+    }
+
+    async fn accepts(&self, token: &str) -> bool {
+        let url = format!("http://{}/version", self.cfg.daemon.listen);
+        let res = self.http.get(url).header("x-fxpilot-token", token).timeout(Duration::from_secs(5)).send().await;
+        res.is_ok_and(|r| r.status() != reqwest::StatusCode::FORBIDDEN)
+    }
+
+    pub async fn drawings(&self) -> Drawings {
+        Drawings::new(&self.access().await.config_dir)
+    }
+
+    /// Registra este processo como conversa à espera e busca a mensagem dele. None = sem daemon que responda;
+    /// Some(None) = nada ainda; Some(Some(id)) = o desenho que chegou. Não sobe o daemon.
+    pub async fn poll(&self, session: &str, active_at: i64) -> Option<Option<String>> {
+        let body = json!({ "session": session, "title": "agent waiting", "active_at": active_at });
+        let req = self.http.post(format!("http://{}/agent/poll", self.cfg.daemon.listen)).json(&body);
+        let answer = self.send(req.timeout(Duration::from_secs(5))).await.ok()?;
+        Some(answer["message"]["id"].as_str().map(str::to_string))
+    }
+
+    /// Devolve ao daemon uma mensagem tirada no poll e que não chegou ao agente.
+    pub async fn not_delivered(&self, id: &str) -> Result<()> {
+        let req = self.http.post(format!("http://{}/agent/result", self.cfg.daemon.listen));
+        self.send(req.json(&json!({ "id": id, "delivered": false }))).await.map(drop)
     }
 
     pub async fn running(&self) -> bool {
@@ -298,6 +364,9 @@ impl DaemonClient {
 
     async fn ensure(&self) -> Result<()> {
         if self.running().await {
+            if self.access().await.shared {
+                return Ok(());
+            }
             // Daemon residente de uma versão anterior (ex.: sem o perfil leve) seguiria atendendo o MCP novo.
             match self.remote_version().await {
                 RemoteVersion::Unreachable => return Ok(()),
@@ -399,7 +468,7 @@ impl DaemonClient {
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
-        let res = req.header("x-fxpilot-token", &self.token).send().await?;
+        let res = req.header("x-fxpilot-token", self.access().await.token).send().await?;
         let status = res.status();
         let body: Value = res.json().await.unwrap_or(Value::Null);
         if status == reqwest::StatusCode::FORBIDDEN {
@@ -494,9 +563,155 @@ fn parse_netstat_pid(out: &str, port: u16) -> Option<u32> {
     })
 }
 
+/// Duas configs e um daemon de verdade, para os testes daqui e do MCP.
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+    use std::path::Path as Folder;
+
+    /// Pasta própria e vazia.
+    pub fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fxpilot-shared-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Config em `dir` (cada pasta ganha o seu token) para o servidor de `server`.
+    pub fn config(dir: &Folder, listen: &str, server: &Folder) -> Arc<Config> {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::create_dir_all(server).unwrap();
+        std::fs::write(server.join("server.cfg"), "set rcon_password x\n").unwrap();
+        let toml = format!(
+            "[server]\ndir = '{s}'\nexe = 'FXServer.exe'\nargs = []\ncfg = 'server.cfg'\nendpoint = '127.0.0.1:1'\nbridge_dir = 'resources'\n[db]\n[client]\nexe = '{s}/FiveM.exe'\ndevtools = '127.0.0.1:1'\n[daemon]\nlisten = '{listen}'\n",
+            s = server.display()
+        );
+        std::fs::write(dir.join("fxpilot.toml"), toml).unwrap();
+        Arc::new(Config::load(&dir.join("fxpilot.toml")).unwrap())
+    }
+
+    /// Daemon da config em `root/a`, anunciado em `root/home`. Devolve a config dele e o endereço.
+    pub async fn daemon(root: &Folder) -> (Arc<Config>, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cfg = config(&root.join("a"), &addr.to_string(), &root.join("server"));
+        let app = Arc::new(App::new(cfg.clone(), Updater::new(&cfg)).unwrap());
+        agents::write_discovery(&root.join("home"), addr, &app.token, &cfg.dir, &cfg.server.dir).unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(app)).await });
+        (cfg, addr.to_string())
+    }
+
+    /// Envia um desenho como a interface; devolve o `sent_to`.
+    pub async fn draw(cfg: &Config, note: &str) -> Value {
+        let res = reqwest::Client::new()
+            .post(format!("http://{}/drawing", cfg.daemon.listen))
+            .header("x-fxpilot-token", cfg.token().unwrap())
+            .json(&json!({ "image": "/9j/4A==", "note": note }))
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success());
+        res.json::<Value>().await.unwrap()["sent_to"].clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::temp;
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn acha_o_daemon_do_mesmo_servidor_com_outra_config() {
+        let root = temp("achado");
+        let (a, listen) = testing::daemon(&root).await;
+        let home = Some(root.join("home"));
+
+        let b = testing::config(&root.join("b"), &listen, &root.join("server"));
+        let client = DaemonClient::with_home(b.clone(), home.clone()).unwrap();
+        let access = client.access().await;
+        assert!(access.shared);
+        assert_eq!(access.token, a.token().unwrap());
+        assert_eq!(agents::slashed(&access.config_dir), agents::slashed(&a.dir));
+        assert_eq!(client.poll("mcp-1", 1).await, Some(None));
+
+        // O dono continua com o token dele.
+        assert!(!DaemonClient::with_home(a.clone(), home.clone()).unwrap().access().await.shared);
+
+        // Outro servidor na mesma porta: como antes.
+        let other = testing::config(&root.join("c"), &listen, &root.join("outro-server"));
+        let client = DaemonClient::with_home(other.clone(), home).unwrap();
+        let access = client.access().await;
+        assert!(!access.shared);
+        assert_eq!(access.config_dir, other.dir);
+        let error = client.control("server", "stop").await.unwrap_err().to_string();
+        assert!(error.contains("outro fxpilot"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn arquivo_velho_nao_atrapalha() {
+        let root = temp("velho");
+        let (a, listen) = testing::daemon(&root).await;
+        let home = root.join("home");
+        // Sobrou o arquivo de um daemon morto do mesmo servidor, com outro token.
+        agents::write_discovery(&home, listen.parse().unwrap(), "morto", &root.join("morto"), &a.server.dir).unwrap();
+        let client = DaemonClient::with_home(a.clone(), Some(home.clone())).unwrap();
+        let access = client.access().await;
+        assert!(!access.shared);
+        assert_eq!(access.config_dir, a.dir);
+        assert_eq!(client.poll("mcp-1", 1).await, Some(None));
+        // Sem nada escutando também.
+        let off = testing::config(&root.join("d"), "127.0.0.1:1", &root.join("server"));
+        agents::write_discovery(&home, "127.0.0.1:1".parse().unwrap(), "morto", &root.join("morto"), &a.server.dir).unwrap();
+        let client = DaemonClient::with_home(off, Some(home)).unwrap();
+        assert!(!client.access().await.shared);
+        assert_eq!(client.poll("mcp-1", 1).await, None);
+    }
+
+    #[tokio::test]
+    async fn daemon_compartilhado_de_outra_versao_nao_e_reiniciado() {
+        let root = temp("versao");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let b = testing::config(&root.join("b"), &addr.to_string(), &root.join("server"));
+        agents::write_discovery(&root.join("home"), addr, "do-outro", &root.join("a"), &b.server.dir).unwrap();
+        let stops = Arc::new(AtomicUsize::new(0));
+        let counter = stops.clone();
+        let router = Router::new()
+            .route("/version", get(|| async { Json(json!({ "version": "0.0.1" })) }))
+            .route("/status", get(|| async { Json(json!({ "server": {} })) }))
+            .route(
+                "/shutdown",
+                post(move || async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let client = DaemonClient::with_home(b, Some(root.join("home"))).unwrap();
+        assert!(client.status().await.unwrap()["server"].is_object());
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn entregue_fica_visto_e_nao_entregue_volta_a_pendente() {
+        let root = temp("entrega");
+        let (a, _) = testing::daemon(&root).await;
+        let client = DaemonClient::with_home(a.clone(), None).unwrap();
+        let drawings = Drawings::new(&a.dir);
+        assert_eq!(client.poll("s", 1).await, Some(None));
+        let (cfg, send) = (a.clone(), a.clone());
+        let send = tokio::spawn(async move { testing::draw(&send, "aqui").await });
+        let id = loop {
+            if let Some(Some(id)) = client.poll("s", 1).await {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(send.await.unwrap(), "agent waiting");
+        assert_eq!(Drawings::new(&cfg.dir).pending(), 0);
+        client.not_delivered(&id).await.unwrap();
+        assert_eq!(drawings.pending(), 1);
+    }
 
     #[test]
     fn compara_versao() {

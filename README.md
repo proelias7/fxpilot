@@ -351,6 +351,12 @@ Draw, type in the balloon and press Enter. With fxmind's Claude Code plugin inst
 
 The plugin finds the daemon through `~/.fxpilot/daemons/<port>.json` (`%USERPROFILE%` on Windows), written when the daemon starts. It holds the local API token, so do not share it.
 
+A remote agent (for example one that reaches your PC through Portspace and runs `fxpilot mcp` or `fxpilot call`) has no plugin to receive prompts, so the drawing comes back in tool results instead:
+
+- Unseen drawings are appended to the result of any successful tool call, after its own content.
+- While you are testing, the agent can wait for your next one with `user_drawing` and `{"wait_s": 50}`; the interface reports it as sent.
+- It may use another `fxpilot.toml`: if a daemon of the same `server.dir` is already on the same `daemon.listen` (found through the file above, under the same user), it shares that daemon's token and drawings, and never restarts or stops it over a version difference.
+
 ## Testing multiplayer with a second player
 
 FiveM can run a second client on the same PC (`FiveM.exe -cl2`), and fxpilot drives both.
