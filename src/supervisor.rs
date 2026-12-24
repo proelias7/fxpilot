@@ -61,7 +61,7 @@ fn kill_script(dir: &str, player: Option<Player>) -> String {
     )
 }
 
-async fn kill_under(dir: &str, player: Option<Player>) -> Result<()> {
+pub async fn kill_under(dir: &str, player: Option<Player>) -> Result<()> {
     Command::new("powershell").args(["-NoProfile", "-Command", &kill_script(dir, player)]).no_window().status().await?;
     Ok(())
 }

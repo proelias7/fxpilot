@@ -10,6 +10,7 @@ mod db;
 mod drawing;
 mod game;
 mod launch;
+mod launch_check;
 mod logbuf;
 mod mariadb;
 mod mcp;
@@ -22,6 +23,7 @@ mod supervisor;
 mod ui;
 mod update;
 mod updater;
+mod window;
 
 use anyhow::{Result, bail};
 use std::sync::Arc;

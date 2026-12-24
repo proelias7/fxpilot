@@ -81,6 +81,9 @@ pub struct Client {
     /// Abre a interface do fxpilot junto quando o fxpilot abre o FiveM (game_connect e env_control).
     #[serde(default = "open_ui")]
     pub open_ui: bool,
+    /// Já começa no modo segundo plano: o game fica minimizado depois de entrar no servidor.
+    #[serde(default)]
+    pub background: bool,
 }
 
 fn open_ui() -> bool {

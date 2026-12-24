@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Action, DaemonDown, Env, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, reviveDaemon, sendCommand } from "./api";
+import { Action, DaemonDown, Env, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, reviveDaemon, sendCommand, setBackground } from "./api";
 import GameActions from "./GameActions";
 import GameSlot from "./GameSlot";
 import SimSlot from "./SimSlot";
@@ -236,6 +236,16 @@ export default function App() {
     }
   };
 
+  const switchBackground = async (on: boolean) => {
+    setStatus((old) => old && { ...old, background: on });
+    try {
+      await setBackground(on);
+    } catch (e) {
+      setStatus((old) => old && { ...old, background: !on });
+      setNotice({ text: String((e as Error).message ?? e), error: true });
+    }
+  };
+
   const openEditor = async () => {
     setNotice(null);
     try {
@@ -253,6 +263,7 @@ export default function App() {
   // Sem daemon ninguém sabe o que está rodando: a lateral não repete o último estado lido. Só o palco segue
   // com ele, para não desencaixar o game de uma queda curta do daemon.
   const known = offline ? null : status;
+  const background = status?.background ?? false;
   const player1Up = status?.client.running ?? false;
   const player2Up = status?.client2?.running ?? false;
   // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
@@ -344,12 +355,21 @@ export default function App() {
             <button className="btn" disabled={busy !== null || !anyUp} onClick={() => run("all", "stop")}>
               Stop all
             </button>
-            <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
+            <button className="btn with-icon" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
               <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
                 <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
                 <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
               </svg>
               Database
+            </button>
+            <button
+              className="btn"
+              disabled={!known}
+              aria-pressed={background}
+              onClick={() => switchBackground(!background)}
+              title={background ? "Show the game again" : "Keep the game minimized once it joins the server. The agent keeps playing and it barely uses the graphics card"}
+            >
+              Background
             </button>
           </div>
           <GameActions players={showPlayer2 ? [1, 2] : [1]} docked={docked} onNotice={onNotice} />
@@ -359,8 +379,8 @@ export default function App() {
           <div className="slots">
             {simUp && <SimSlot onNotice={onNotice} />}
             {/* Com o simulador no ar e o jogo fechado, a planta fica com o palco inteiro. */}
-            {(player1Up || !simUp) && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onDocked={onDocked} />}
-            {showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onDocked={onDocked} />}
+            {(player1Up || !simUp) && <GameSlot player={1} client={status?.client} named={showPlayer2} background={background} onShow={() => switchBackground(false)} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onDocked={onDocked} />}
+            {showPlayer2 && <GameSlot player={2} client={status?.client2} named background={background} onShow={() => switchBackground(false)} startDisabled onStart={() => {}} onDocked={onDocked} />}
           </div>
         </main>
       </div>

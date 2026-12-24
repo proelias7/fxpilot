@@ -6,6 +6,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Modo segundo plano: o FiveM fica minimizado depois de entrar no servidor e segue rodando, com as tools de jogo valendo e pouco uso da placa de vídeo (6% contra 67% no PC em que foi medido, a uns 22 FPS). Botão "Background" na interface, tool `game_background`, `client.background` no `fxpilot.toml` e rota `POST /background/{on|off}` do daemon.
+- `game_connect` diz por que o FiveM não abre, em vez de esperar 420 s: serviço Áudio do Windows travado, versão do client recusada, ou o último erro de conexão. O motivo também aparece no lugar do jogo na interface (`problem` no `/status`). Quando o FiveM recusa a abertura ("should be launched directly from the shell"), o `game_connect` o fecha e abre de novo uma vez.
 - Simulador: todas as tools de jogo, NUI, servidor, log e banco aceitam `env: "sim"` e agem num servidor simulado que roda as resources do disco sem FiveM, FXServer nem MariaDB. NUIs num navegador de verdade sem janela, dois players, banco em memória (com `sim.seed` para partir de um snapshot), relógio que corre enquanto a chamada espera o jogo, colisão lida dos mapas das resources (`.ybn` e `.ymap`) e planta 2D ao vivo na janela do fxpilot (linha "Simulator" e um lugar no palco; sobre o mapa desenhado de Los Santos, baixado no primeiro uso para `~/.fxpilot/map`; rotas `GET /sim/world`, `POST /sim/connect` e `GET /map/{zoom}/{x}/{y}` do daemon). O console da janela mostra os logs do simulador e manda os comandos para ele; com o servidor de verdade também rodando, um seletor "Real / Simulator" diz de quem é (`env=sim` em `/logs`, `/command` e `/client-command`). `env_control` e `env_status` ganham `sim`. Precisa do Node 22. O motor é o FiveRunner (MIT).
 - Tool `coords_check`: diz se uma coordenada está livre, na parede, dentro de um sólido, enterrada ou no ar, pela colisão dos mapas das resources, com a altura do chão e a posição livre mais próxima. Onde não há mapa que dê para ler, responde `unknown`, nunca livre.
 - Player 2 para testar multiplayer (experimental): um segundo FiveM no mesmo PC (`FiveM.exe -cl2`). Todas as tools de client aceitam `player` (1 ou 2), cada passo do `game_run` também, e `env_control`/`env_status` ganham `client2`. O player 2 só abre com o player 1 já aberto; o DevTools dele fica em `[::1]` (ou `client.devtools2`). A API do daemon ganha `client2` no `/status`, `/logs/client2`, `/logs/nui2` e `/client-command?player=2`.
@@ -35,7 +37,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Problemas conhecidos
 
-- O segundo FiveM (player 2) às vezes trava ao carregar, logo depois de conectar no servidor. Se `game_connect` com player 2 demorar mais de 2 minutos, feche-o com `env_control` (target `client2`, action `stop`) e abra de novo. A causa ainda não foi encontrada.
+- O FiveM (player 1 ou 2) trava ao carregar, logo depois de conectar no servidor, quando o serviço Áudio do Windows para de responder. Não é causado pelo fxpilot, e reabrir o jogo não resolve: reinicie o PC.
 
 ### Corrigido
 
