@@ -6,7 +6,7 @@ import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
 import { captionOf, drawScene } from './scene.js'
 import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
 
-/** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/drawn.ts. */
+/** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/window.ts. */
 const WIDTH = 1920
 const HEIGHT = 1080
 /** Pixels por metro numa tela de 1920: ao entrar, a vista tem uns 100 m de largura. */

@@ -142,7 +142,7 @@ pub struct Sim {
     pub map: bool,
     /// node (22 ou mais novo) que roda o simulador.
     pub node: PathBuf,
-    /// Edge ou Chrome que abre as NUIs, sem janela. Sem ele, o que estiver instalado.
+    /// Edge ou Chrome que abre as NUIs, sem janela, quando o fxpilot-ui.exe não abre. No Windows, sem ele, dá erro.
     pub browser: Option<PathBuf>,
 }
 

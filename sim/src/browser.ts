@@ -11,11 +11,10 @@ import root from './page/root.js?raw'
 import scene from './page/scene.js?raw'
 import tiles from './page/tiles.js?raw'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
-import { SCREEN as SIZE } from './drawn.ts'
 import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
-import { findBrowser, openHeadless, openWindow, type Shell } from './window.ts'
+import { openShell, SCREEN as SIZE, type Shell } from './window.ts'
 
 /** A página raiz da NUI. No FiveM é nui://game/ui/root.html, esquema que só o navegador dele tem. */
 export const ROOT = 'https://cfx-nui-game/ui/root.html'
@@ -265,14 +264,7 @@ export class Screen {
   static async open(simulator: Simulator, client: Client, port: number, options: ScreenOptions): Promise<Screen> {
     await closeLeftover(port)
     const profile = freshProfile(options.profile)
-    let shell: Shell | undefined
-    if (options.app !== undefined) {
-      shell = await openWindow(options.app, port, profile).catch((error: Error) => {
-        simulator.notes.push({ channel: 'screen', text: `the interfaces have no window here (${error.message}); using a browser without one` })
-        return undefined
-      })
-    }
-    shell ??= openHeadless(findBrowser(options.browser), port, profile)
+    const shell = await openShell(options.app, options.browser, port, profile, (text) => simulator.notes.push({ channel: 'screen', text }))
     const child = shell.process
     let failure: string | undefined
     child.once('error', (error) => (failure = error.message))

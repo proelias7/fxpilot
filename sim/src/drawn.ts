@@ -5,6 +5,7 @@ import type { NativePointer, ResultType } from '../engine/src/core/natives/types
 import { vehicleBox } from './models.ts'
 import { setterOf } from './natives.ts'
 import type { Scene } from './scene.ts'
+import { SCREEN } from './window.ts'
 
 type Color = readonly [number, number, number, number]
 
@@ -30,8 +31,6 @@ const blank = (): Frame => ({ markers: [], lines: [], areas: [], labels: [], hud
 /** Um script que desenha sem parar não pode encher a planta. */
 const LIMIT = 500
 
-/** Quanto do mundo a tela mostra: a planta tem 1920 x 1080, com o player no meio. */
-export const SCREEN = { width: 1920, height: 1080 }
 /** Pixels por metro da planta até a janela pedir outra coisa. */
 export const NEAR = 20
 /** Quanto um aviso do jogo fica na tela, em ms. */

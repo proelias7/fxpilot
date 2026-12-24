@@ -61,7 +61,7 @@ listen = "127.0.0.1:30125"
 # http = false                    # true deixa os scripts fazerem pedidos HTTP de verdade (webhooks, APIs)
 # map = true                      # lê a colisão dos mapas das resources
 # node = "node"                   # Node 22 ou mais novo
-# browser = "C:/Program Files/Google/Chrome/Application/chrome.exe"   # usado só sem o fxpilot-ui.exe; sem isso: Edge ou Chrome instalado
+# browser = "C:/Program Files/Google/Chrome/Application/chrome.exe"   # sem janela, só se o fxpilot-ui.exe não abrir; sem isso, dá erro em vez de abrir o seu Edge
 
 # Atualização automática pelo release mais novo do GitHub (vale na próxima abertura). Também dá para
 # desligar com a variável de ambiente FXPILOT_NO_UPDATE=1.

@@ -1,9 +1,9 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 
-import { SCREEN } from './drawn.ts'
+/** Quanto do mundo a tela mostra: a planta tem 1920 x 1080, com o player no meio. */
+export const SCREEN = { width: 1920, height: 1080 }
 
 /** O programa que mostra a página de um player, já com o DevTools na porta pedida. */
 export interface Shell {
@@ -92,21 +92,30 @@ export function openHeadless(browser: string, port: number, profile: string): Sh
   return { process: child, onFocus: () => {} }
 }
 
-/** Caminhos comuns do Chromium: o Edge vem com o Windows, então ali sempre há um. */
+/**
+ * O navegador de quem não tem a janela do fxpilot. No Windows só o que a config apontar: ali as telas abrem dentro do
+ * fxpilot, e ninguém espera ver o Edge dele aberto por um teste.
+ */
 export function findBrowser(configured: string | undefined): string {
-  const { env } = process
-  const windows = [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter((path) => path !== undefined)
-  const candidates = [
-    configured,
-    env.FXPILOT_BROWSER,
-    ...windows.map((path) => join(path, 'Microsoft/Edge/Application/msedge.exe')),
-    ...windows.map((path) => join(path, 'Google/Chrome/Application/chrome.exe')),
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/microsoft-edge',
-  ]
-  const found = candidates.find((path) => path !== undefined && path !== '' && existsSync(path))
-  if (found === undefined) throw new Error('não achei Edge nem Chrome; aponte um em sim.browser no fxpilot.toml')
-  return found
+  const chosen = [configured, process.env.FXPILOT_BROWSER]
+  const installed = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge']
+  const windows = process.platform === 'win32'
+  const found = [...chosen, ...(windows ? [] : installed)].find((path) => path !== undefined && path !== '' && existsSync(path))
+  if (found !== undefined) return found
+  if (windows) throw new Error('as telas do emulador abrem pelo fxpilot-ui.exe, que não está junto do fxpilot.exe. O antivírus pode tê-lo apagado: restaure-o da quarentena ou baixe o fxpilot de novo')
+  throw new Error('não achei Chrome nem Chromium; aponte um em sim.browser no fxpilot.toml')
+}
+
+/** Abre a página de um player: dentro do fxpilot ou, se a config aponta um navegador e a janela não abre, nele. */
+export async function openShell(app: string | undefined, browser: string | undefined, port: number, profile: string, warn: (text: string) => void): Promise<Shell> {
+  if (app !== undefined) {
+    try {
+      return await openWindow(app, port, profile)
+    } catch (error) {
+      const { message } = error as Error
+      if (!browser) throw new Error(`a tela do emulador não abriu dentro do fxpilot (${app}): ${message}`)
+      warn(`the interfaces have no window here (${message}); using ${browser} without one`)
+    }
+  }
+  return openHeadless(findBrowser(browser), port, profile)
 }

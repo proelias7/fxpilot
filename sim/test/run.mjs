@@ -1,6 +1,6 @@
 // Teste de ponta a ponta do simulador pelo MCP do fxpilot. Não precisa de FiveM, FXServer nem MariaDB:
 //   node sim/build.mjs && cargo build && node sim/test/run.mjs [caminho do fxpilot]
-// SIM_BROWSER aponta o navegador, se não for o Edge ou o Chrome instalado.
+// SIM_BROWSER aponta o navegador, se não for o Chromium instalado ou, no Windows, o Edge.
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -14,6 +14,8 @@ const here = fileURLToPath(new URL('.', import.meta.url))
 const exe = process.argv[2] ?? join(here, '../../target/debug', process.platform === 'win32' ? 'fxpilot.exe' : 'fxpilot')
 const dir = mkdtempSync(join(tmpdir(), 'fxpilot-sim-'))
 cpSync(join(here, 'server'), join(dir, 'server'), { recursive: true })
+// No Windows o fxpilot só usa um navegador que a config aponte.
+const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
 writeFileSync(
   join(dir, 'fxpilot.toml'),
@@ -37,7 +39,7 @@ listen = "127.0.0.1:30940"
 devtools = "127.0.0.1:13982"
 seed = "base"
 identifiers = ["license:abc", "steam:110000100000001"]
-${process.env.SIM_BROWSER ? `browser = ${q(process.env.SIM_BROWSER)}` : ''}
+${browser ? `browser = ${q(browser)}` : ''}
 `,
 )
 

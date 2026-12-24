@@ -152,7 +152,7 @@ impl Simulator {
             "token": cfg.token()?,
             "listen": cfg.sim.listen,
             "devtools": Player::ALL.map(|p| cfg.sim_port(p)),
-            // A janela em que a interface mostra o player; sem o fxpilot-ui, um navegador sem janela.
+            // A janela em que a interface mostra o player. No Windows, sem ela, só o navegador que a config apontar.
             "app": if cfg!(windows) { crate::ui::find(cfg).ok() } else { None },
             "browser": cfg.sim.browser,
             "daemon": cfg.daemon.listen,
