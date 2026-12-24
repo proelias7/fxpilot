@@ -198,6 +198,8 @@ impl Simulator {
         let mut child = Command::new(&self.cfg.sim.node)
             // Um servidor grande passa do limite padrão de memória do Node.
             .arg("--max-old-space-size=6144")
+            // A área dos objetos novos ia a 64 MB e ficava lá: no ecco com 2 players, o motor gastava uns 95 MB a mais.
+            .arg("--max-semi-space-size=8")
             .arg(&script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

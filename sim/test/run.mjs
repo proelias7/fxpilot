@@ -1356,6 +1356,13 @@ await test('perf_check aponta a resource pesada, com o arquivo, a linha e o moti
   // Num arquivo de uma linha só, dois loops não são duas cópias de um.
   const packed = report.problems.find(({ file }) => file === 'pesada/ofuscada.lua')
   equal([packed.code, packed.text.startsWith('2 loops rodam a cada tick')], [undefined, true])
+  // As medidas do resmon, por resource e somadas por lado e player.
+  const row = report.resources.find(({ side }) => side === 'server')
+  if (!(row.memory_mb > 2)) throw new Error(`sem a memória do JavaScript: ${JSON.stringify(row)}`)
+  if (!(row.share > 0 && row.share <= 100 && row.inclusive_ms >= row.ms)) throw new Error(JSON.stringify(row))
+  equal(report.totals.map(({ side, player }) => [side, player]), [['server', undefined], ['client', 1], ['client', 2]])
+  const one = await call('perf_check', { side: 'server', all: true })
+  equal([...new Set([...one.resources, ...one.problems, ...one.totals].map(({ side }) => side))], ['server'])
   const query = report.problems.find(({ kind, text }) => kind === 'query' && text.includes('20 vezes no mesmo tick'))
   if (!query) throw new Error(JSON.stringify(report.problems.filter(({ kind }) => kind === 'query')))
 
