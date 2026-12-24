@@ -114,6 +114,15 @@ const FIXES = {
     ],
   ],
   'core/engine/resource.ts': [
+    // Carregar os scripts deixa muito lixo (o texto, o compilador, as tabelas de config relidas), e a memória do WebAssembly
+    // só cresce: limpo já, o espaço serve à próxima resource.
+    [
+      `      if (!loaded) this.manager.trace('citizen-scripting-core', \`Failed to load script \${path}.\\n\`)
+    }`,
+      `      if (!loaded) this.manager.trace('citizen-scripting-core', \`Failed to load script \${path}.\\n\`)
+    }
+    if (luaRuntime !== null && this.#runtime === luaRuntime) this.enter(() => luaRuntime.state.collectGarbage(), luaRuntime)`,
+    ],
     [
       `    for (const [path, data] of Object.entries(files)) {
       addFile(own, normalizePath(\`\${this.#root}/\${path}\`), data)
