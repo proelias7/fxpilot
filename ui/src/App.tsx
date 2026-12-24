@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Action, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, sendCommand } from "./api";
+import { Action, Env, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, sendCommand } from "./api";
 import GameActions from "./GameActions";
 import GameSlot from "./GameSlot";
 import SimSlot from "./SimSlot";
@@ -24,6 +24,20 @@ const SOURCES: { id: Source; label: string; empty: string }[] = [
 const SOURCES_2: typeof SOURCES = [
   { id: "client2", label: "Client 2", empty: "No lines. This log comes from the log file of the second FiveM." },
   { id: "nui2", label: "NUI 2", empty: "No console messages. They show up once player 2 is inside the server." },
+];
+
+// Com o simulador, as mesmas abas mostram os logs dele.
+const EMPTY_SIM: Record<Source, string> = {
+  server: "No lines yet from the simulated server.",
+  client: "No lines. This log starts when player 1 joins the simulator.",
+  nui: "No console messages. They show up once player 1 joins the simulator.",
+  client2: "No lines. This log starts when player 2 joins the simulator.",
+  nui2: "No console messages. They show up once player 2 joins the simulator.",
+};
+
+const ENVS: { id: Env; label: string }[] = [
+  { id: "game", label: "Real" },
+  { id: "sim", label: "Simulator" },
 ];
 
 // O jogador 2 é opcional: "Start all" e "Restart all" cuidam só do ambiente principal.
@@ -135,6 +149,14 @@ export default function App() {
     };
   }, []);
 
+  // Com só um dos dois rodando, o console é dele. Com os dois, o usuário escolhe.
+  const [pickedEnv, setPickedEnv] = useState<Env>("game");
+  const simUp = status?.sim?.running ?? false;
+  const realUp = !!status && (status.server.running || status.client.running || !!status.client2?.running);
+  const env: Env = simUp && (!realUp || pickedEnv === "sim") ? "sim" : "game";
+  // O que estava digitado era para o outro: não pode sair no servidor de verdade por engano.
+  useEffect(() => setCommand(""), [env]);
+
   // Logs da aba ativa, lidos de forma incremental pelo cursor.
   useEffect(() => {
     let live = true;
@@ -144,9 +166,11 @@ export default function App() {
     setFollow(true);
     const tick = async () => {
       try {
-        const page = await getLogs(source, cursor);
+        const page = await getLogs(env, source, cursor);
         if (!live) return;
-        cursor = page.cursor;
+        // O simulador reiniciou e conta do zero: relê desde o começo.
+        const restarted = cursor !== undefined && page.cursor < cursor;
+        cursor = restarted ? undefined : page.cursor;
         if (page.lines.length) setLines((old) => [...old, ...page.lines].slice(-MAX_LINES));
       } catch {
         // O aviso de daemon fora do ar já vem do status.
@@ -158,7 +182,7 @@ export default function App() {
       live = false;
       clearTimeout(timer);
     };
-  }, [source]);
+  }, [env, source]);
 
   const needle = filter.trim().toLowerCase();
   const shown = lines.filter((l) => {
@@ -205,13 +229,15 @@ export default function App() {
 
   const player1Up = status?.client.running ?? false;
   const player2Up = status?.client2?.running ?? false;
-  const simUp = status?.sim?.running ?? false;
   // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
   const showPlayer2 = player2Up || starting2;
-  const sources = player2Up || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
+  const logs2 = env === "sim" ? !!status?.sim?.players?.includes(2) : player2Up;
+  const sources = logs2 || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
   const allUp = !!status && MAIN.every((id) => status[id].running);
   const anyUp = !!status && PROCS.some(({ id }) => id !== "sim" && status[id]?.running);
   const isClientLog = source === "client" || source === "client2";
+
+  const commandName = `${env === "sim" ? "Simulator: " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
 
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
 
@@ -221,11 +247,11 @@ export default function App() {
     if (!text) return;
     setCommand("");
     try {
-      const { output } = await sendCommand(text, source);
+      const { output } = await sendCommand(text, env, source);
       // O client não devolve saída: o eco marca onde o comando entrou no log.
       // Com o servidor iniciado por fora não há log ao vivo: mostra a resposta aqui.
       if (isClientLog) setLines((old) => [...old, `> ${text}`]);
-      else if (output && !status?.server.owned) setLines((old) => [...old, `> ${text}`, ...output.split("\n")]);
+      else if (output && (env === "sim" || !status?.server.owned)) setLines((old) => [...old, `> ${text}`, ...output.split("\n")]);
     } catch (err) {
       setNotice({ text: String((err as Error).message ?? err), error: true });
     }
@@ -338,6 +364,15 @@ export default function App() {
             </svg>
             <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
           </button>
+          {simUp && realUp && (
+            <div className="env" role="group" aria-label="Whose console">
+              {ENVS.map((e) => (
+                <button key={e.id} aria-pressed={env === e.id} onClick={() => setPickedEnv(e.id)}>
+                  {e.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="tabs" role="tablist">
             {sources.map((s) => (
               <button key={s.id} role="tab" aria-selected={source === s.id} className="tab" onClick={() => setSource(s.id)}>
@@ -373,7 +408,7 @@ export default function App() {
           }}
         >
           {shown.length === 0 ? (
-            <p className="log-empty">{lines.length ? "No lines match the filter." : sources.find((s) => s.id === source)!.empty}</p>
+            <p className="log-empty">{lines.length ? "No lines match the filter." : env === "sim" ? EMPTY_SIM[source] : sources.find((s) => s.id === source)!.empty}</p>
           ) : (
             shown.map((line, i) => <Line key={i} raw={line} />)
           )}
@@ -384,8 +419,8 @@ export default function App() {
             <input
               value={command}
               onChange={(e) => setCommand(e.target.value)}
-              placeholder={source === "server" ? "Server command (e.g. ensure panel)" : "Client command, like F8 (e.g. panel)"}
-              aria-label={source === "server" ? "Server command" : "Client command"}
+              placeholder={`${commandName} ${source === "server" ? "(e.g. ensure panel)" : "like F8 (e.g. panel)"}`}
+              aria-label={commandName}
               spellCheck={false}
             />
           </form>

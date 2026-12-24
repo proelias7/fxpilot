@@ -820,6 +820,38 @@ html[data-view="draw"] #root {
   display: flex;
 }
 
+/* De quem é o console, quando o servidor de verdade e o simulador rodam juntos. */
+.env {
+  display: flex;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.env button {
+  padding: 0 9px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.env button:hover {
+  color: var(--text);
+}
+
+.env button[aria-pressed="true"] {
+  background: rgba(247, 129, 53, 0.14);
+  color: var(--accent-hi);
+}
+
+.env button:focus-visible {
+  outline-offset: -2px;
+  border-radius: 999px;
+}
+
 .tab {
   height: 32px;
   padding: 0 10px;

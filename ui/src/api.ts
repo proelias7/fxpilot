@@ -37,18 +37,20 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
 export type ProcState = { running: boolean; owned: boolean };
 export type ClientState = ProcState & { loaded?: boolean };
 /** `client2` (segunda instância do FiveM) falta em daemon antigo. */
-export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState };
+export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] } };
 export type Proc = keyof Status;
 export type Player = 1 | 2;
 export type Target = Proc | "all";
 export type Action = "start" | "stop" | "restart";
 export type Source = "server" | "client" | "nui" | "client2" | "nui2";
+/** De onde vem o log e para onde vai o comando: o servidor e o FiveM de verdade, ou o simulador. */
+export type Env = "game" | "sim";
 export type LogPage = { lines: string[]; cursor: number };
 
 export const getStatus = () => call<Status>("/status");
 export const control = (target: Target, action: Action) => call<{ done: string[]; status: Partial<Status> }>(`/control/${target}/${action}`, "POST");
-export const getLogs = (source: Source, since?: number) =>
-  call<LogPage>(`/logs/${source}?raw=1&limit=${since === undefined ? 400 : 2000}${since === undefined ? "" : `&since=${since}`}`);
+export const getLogs = (env: Env, source: Source, since?: number) =>
+  call<LogPage>(`/logs/${source}?env=${env}&raw=1&limit=${since === undefined ? 400 : 2000}${since === undefined ? "" : `&since=${since}`}`);
 
 /** O mundo simulado em volta do jogador, no formato de drawWorld; null = ele ainda não entrou. */
 export const getSimWorld = (player: Player) => call<World | null>(`/sim/world?player=${player}`);
@@ -65,9 +67,9 @@ export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?p
 
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
 
-/** Comando no console do servidor ou, nas abas de client, no F8 do jogador. */
-export const sendCommand = (command: string, source: Source) =>
-  call<{ output?: string }>(source === "server" ? "/command" : `/client-command?player=${source === "client2" ? 2 : 1}`, "POST", { command });
+/** Comando no console do servidor (`env`: de verdade ou simulado) ou, nas abas de client, no F8 do jogador. */
+export const sendCommand = (command: string, env: Env, source: Source) =>
+  call<{ output?: string }>(source === "server" ? `/command?env=${env}` : `/client-command?env=${env}&player=${source === "client2" ? 2 : 1}`, "POST", { command });
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export const dockGame = (player: Player, rect: Rect) => invoke<void>("dock_game", { player, rect });

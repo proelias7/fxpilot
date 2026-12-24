@@ -8,6 +8,7 @@ use crate::game::LogSource;
 use crate::logbuf::clean;
 use crate::players::{Player, Players};
 use crate::proc::NoWindow;
+use crate::sim::Env;
 use crate::supervisor::Supervisor;
 use crate::updater::Updater;
 use anyhow::{Context, Result};
@@ -31,6 +32,8 @@ struct App {
     cfg: Arc<Config>,
     token: String,
     game: Players,
+    /// Os mesmos players, no simulador.
+    sim: Players,
     sup: Supervisor,
     updater: Updater,
     agents: Agents,
@@ -43,6 +46,7 @@ impl App {
         Ok(Self {
             token: cfg.token()?,
             game: Players::new(cfg.clone())?,
+            sim: Players::new(Arc::new(cfg.simulated()))?,
             sup: Supervisor::new(cfg.clone()),
             updater,
             agents: Agents::default(),
@@ -50,10 +54,19 @@ impl App {
             cfg,
         })
     }
+
+    fn on(&self, env: Env) -> &Players {
+        match env {
+            Env::Game => &self.game,
+            Env::Sim => &self.sim,
+        }
+    }
 }
 
 #[derive(Deserialize)]
 struct LogQuery {
+    #[serde(default)]
+    env: Env,
     since: Option<u64>,
     contains: Option<String>,
     limit: Option<usize>,
@@ -91,6 +104,8 @@ struct ResultBody {
 struct PlayerQuery {
     #[serde(default)]
     player: Player,
+    #[serde(default)]
+    env: Env,
 }
 
 fn reply(result: Result<Value>) -> Response {
@@ -180,13 +195,14 @@ async fn sim_connect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) 
     reply(app.sup.sim.connect(q.player).await)
 }
 
-async fn command(State(app): State<Arc<App>>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.game.one.server_command(&body.command).await)
+/// Comando no console do servidor; `?env=sim` vai para o simulado.
+async fn command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<CommandBody>) -> Response {
+    reply(app.on(q.env).one.server_command(&body.command).await)
 }
 
 /// Comando no console do client (o mesmo que digitar no F8). `?player=2` vai para o segundo FiveM.
 async fn client_command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.game.get(q.player).client("command", serde_json::json!({ "command": body.command })).await)
+    reply(app.on(q.env).get(q.player).client("command", serde_json::json!({ "command": body.command })).await)
 }
 
 /// Desenho feito na interface por cima do jogo; o MCP o entrega pela tool `user_drawing`.
@@ -239,7 +255,10 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     // Servidor iniciado pelo fxpilot: log completo da saída do processo. Senão, o buffer da bridge.
-    if matches!(source, LogSource::Server) && (app.sup.server_owned().await || app.sup.server_log.lock().unwrap().seq > 0) {
+    if q.env == Env::Game
+        && matches!(source, LogSource::Server)
+        && (app.sup.server_owned().await || app.sup.server_log.lock().unwrap().seq > 0)
+    {
         let (mut lines, cursor) = app.sup.server_log.lock().unwrap().since(q.since.unwrap_or(0));
         if let Some(needle) = q.contains.as_deref().map(str::to_lowercase) {
             lines.retain(|l| clean(l).to_lowercase().contains(&needle));
@@ -251,11 +270,12 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
         return Json(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip, "from": "process" })).into_response();
     }
     // Fechado, a bridge insistiria por até 90 s: a interface consulta a cada segundo e ficaria sem conexão livre.
-    let endpoint = &app.cfg.server.endpoint;
+    let game = app.on(q.env).get(player);
+    let endpoint = game.bridge.endpoint();
     if matches!(source, LogSource::Server) && !crate::supervisor::port_open(endpoint).await {
         return reply(Err(anyhow::anyhow!("o servidor em {endpoint} não está rodando")));
     }
-    reply(app.game.get(player).logs(source, q.since, q.contains.as_deref(), limit).await)
+    reply(game.logs(source, q.since, q.contains.as_deref(), limit).await)
 }
 
 /// Situação da atualização; a primeira consulta do processo já dispara a verificação em segundo plano.
@@ -811,6 +831,7 @@ mod tests {
             cfg: cfg.clone(),
             token: cfg.token().unwrap(),
             game: Players::new(cfg.clone()).unwrap(),
+            sim: Players::new(Arc::new(cfg.simulated())).unwrap(),
             sup: Supervisor::new(cfg.clone()),
             updater: Updater::new(&cfg),
             agents: Agents::default(),

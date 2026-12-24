@@ -187,6 +187,23 @@ await test('a planta 2D sai pelo daemon, só com o token', async () => {
   equal((await fetch('http://127.0.0.1:30925/sim/world')).status, 403)
   equal((await fetch('http://127.0.0.1:30940/sim/status', { method: 'POST' })).status, 403)
 })
+await test('o console da janela lê o log do simulador e manda o comando para ele', async () => {
+  const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
+  const api = (path, body) =>
+    fetch(`http://127.0.0.1:30925${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'x-fxpilot-token': token, 'content-type': 'application/json' },
+      body: body && JSON.stringify(body),
+    }).then(async (r) => ({ status: r.status, ...(await r.json()) }))
+  const { cursor } = await api('/logs/server?env=sim&raw=1')
+  equal((await api('/command?env=sim', { command: 'ensure painel' })).status, 200)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  const after = await api(`/logs/server?env=sim&raw=1&since=${cursor}`)
+  equal([after.status, after.lines.some((line) => line.includes('painel'))], [200, true])
+  equal([(await api('/logs/client?env=sim')).status, (await api('/logs/nui?env=sim')).status], [200, 200])
+  // Sem env é o servidor de verdade, que aqui não está rodando.
+  equal((await api('/logs/server')).status, 500)
+})
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })
   const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
