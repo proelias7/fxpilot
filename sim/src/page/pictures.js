@@ -11,7 +11,8 @@ const tints = new WeakMap()
 /** A imagem `id` ("textura.versão"), se já chegou; enquanto uma versão nova não chega, a anterior. `arrived` avisa que há o que desenhar de novo. */
 export function pictureOf(id, arrived) {
   if (id === undefined) return undefined
-  const [key, version] = id.split('.')
+  const cut = id.lastIndexOf('.')
+  const [key, version] = [id.slice(0, cut), id.slice(cut + 1)]
   let picture = pictures.get(key)
   if (picture === undefined) {
     pictures.set(key, (picture = { used: 0 }))
@@ -35,11 +36,69 @@ export function pictureOf(id, arrived) {
 }
 
 async function load(id) {
-  const response = await fetch(`picture/${id}`)
+  const response = await fetch(`picture/${encodeURIComponent(id)}`)
   if (!response.ok) return undefined
   const size = response.headers.get('x-size')?.split('x').map(Number)
   if (size === undefined) return createImageBitmap(await response.blob())
-  return createImageBitmap(new ImageData(new Uint8ClampedArray(await response.arrayBuffer()), ...size))
+  const [bytes, format] = [new Uint8Array(await response.arrayBuffer()), response.headers.get('x-format')]
+  if (format !== 'rgba' && format !== 'bgra') return unpacked(bytes, format, ...size)
+  if (format === 'bgra') for (let i = 0; i < bytes.length; i += 4) [bytes[i], bytes[i + 2]] = [bytes[i + 2], bytes[i]]
+  return createImageBitmap(new ImageData(new Uint8ClampedArray(bytes.buffer), ...size))
+}
+
+/** A placa de vídeo, que é quem sabe ler as texturas comprimidas do jogo. */
+let gl
+function start() {
+  const context = new OffscreenCanvas(1, 1).getContext('webgl2', { antialias: false, premultipliedAlpha: true })
+  if (context === null) return null
+  const program = context.createProgram()
+  for (const [type, source] of [
+    // Um triângulo que cobre a tela toda; a primeira linha da textura é a de cima.
+    [context.VERTEX_SHADER, `#version 300 es
+out vec2 at;
+void main() {
+  vec2 corner = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+  at = vec2(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
+  gl_Position = vec4(corner, 0.0, 1.0);
+}`],
+    [context.FRAGMENT_SHADER, `#version 300 es
+precision highp float;
+in vec2 at;
+uniform sampler2D image;
+out vec4 color;
+void main() {
+  color = texture(image, at);
+  color.rgb *= color.a;
+}`],
+  ]) {
+    const shader = context.createShader(type)
+    context.shaderSource(shader, source)
+    context.compileShader(shader)
+    context.attachShader(program, shader)
+  }
+  context.linkProgram(program)
+  context.useProgram(program)
+  context.canvas.addEventListener('webglcontextlost', () => (gl = undefined))
+  const [s3tc, bptc] = ['WEBGL_compressed_texture_s3tc', 'EXT_texture_compression_bptc'].map((name) => context.getExtension(name))
+  const formats = { dxt1: s3tc?.COMPRESSED_RGBA_S3TC_DXT1_EXT, dxt3: s3tc?.COMPRESSED_RGBA_S3TC_DXT3_EXT, dxt5: s3tc?.COMPRESSED_RGBA_S3TC_DXT5_EXT, bc7: bptc?.COMPRESSED_RGBA_BPTC_UNORM_EXT }
+  return { context, formats }
+}
+
+function unpacked(bytes, format, width, height) {
+  gl ??= start()
+  const kind = gl?.formats[format]
+  if (kind === undefined) return undefined
+  const { context } = gl
+  Object.assign(context.canvas, { width, height })
+  context.viewport(0, 0, width, height)
+  const texture = context.createTexture()
+  context.bindTexture(context.TEXTURE_2D, texture)
+  context.compressedTexImage2D(context.TEXTURE_2D, 0, kind, width, height, 0, bytes)
+  for (const filter of [context.TEXTURE_MIN_FILTER, context.TEXTURE_MAG_FILTER]) context.texParameteri(context.TEXTURE_2D, filter, context.NEAREST)
+  for (const side of [context.TEXTURE_WRAP_S, context.TEXTURE_WRAP_T]) context.texParameteri(context.TEXTURE_2D, side, context.CLAMP_TO_EDGE)
+  context.drawArrays(context.TRIANGLES, 0, 3)
+  context.deleteTexture(texture)
+  return context.canvas.transferToImageBitmap()
 }
 
 function clean() {

@@ -21,23 +21,30 @@
   iframe[name="loadingScreen"] { z-index: 2147483646 }
   iframe.closing { pointer-events: none }
   .shot iframe.closing { visibility: hidden }
-  /* De quem é a tela, nas cores que as abas de log usam. Fica fora das capturas. À direita do ícone Draw, que a janela do fxpilot põe no canto; do tamanho dele em qualquer escala do monitor. */
+  /* A cor de cada player, a mesma das abas de log. */
   body { --who: #6cb6ff }
   body[data-player="2"] { --who: #c39bff }
   body[data-player="3"] { --who: #4fd1c5 }
   body[data-player="4"] { --who: #ff8fc7 }
-  body[data-player]::after {
-    --px: calc(var(--ratio, 1) * 1px);
-    content: "Player " attr(data-player); position: fixed; z-index: 2147483647; top: calc(15 * var(--px)); left: calc(52 * var(--px));
-    padding: 0 calc(10 * var(--px)); border-radius: 999px; background: var(--who); color: #0d1117;
-    font: 700 calc(12 * var(--px))/calc(22 * var(--px)) system-ui, sans-serif;
-    box-shadow: 0 1px 4px rgb(0 0 0 / .45); pointer-events: none;
+  /* Os cantos da tela, da cor do cartão em que a janela do fxpilot a encaixa (--panel em ui/src/app.css). */
+  body:not(.shot)::after {
+    --r: calc(var(--ratio, 1) * 9px);
+    content: ""; position: fixed; z-index: 2147483647; inset: 0; pointer-events: none;
+    border-radius: var(--r); box-shadow: 0 0 0 var(--r) #131821;
   }
-  body.shot::after { display: none }
-  /* O console do F8, abaixo do ícone Draw e da etiqueta. */
+  /* FPS, CPU e RAM (root.js). O mouse passa por ele, e ele não sai nas capturas. */
+  #meter {
+    --px: calc(var(--ratio, 1) * 1px);
+    position: fixed; z-index: 2147483647; left: calc(8 * var(--px)); top: calc(8 * var(--px)); display: flex; gap: calc(10 * var(--px));
+    padding: calc(3 * var(--px)) calc(9 * var(--px)); border-radius: calc(99 * var(--px)); background: rgb(13 15 20 / .62); color: #eef1ef;
+    font: calc(11 * var(--px))/1.5 "Geist Mono", Consolas, monospace; white-space: pre; pointer-events: none;
+  }
+  #meter b { margin-right: calc(4 * var(--px)); color: #98a2a6; font-weight: 400 }
+  #meter[hidden], .shot #meter { display: none }
+  /* O console do F8. */
   #console {
     --px: calc(var(--ratio, 1) * 1px);
-    position: fixed; z-index: 2147483647; inset: calc(50 * var(--px)) calc(8 * var(--px)) auto; margin: 0;
+    position: fixed; z-index: 2147483647; inset: calc(8 * var(--px)) calc(8 * var(--px)) auto; margin: 0;
     border-radius: calc(8 * var(--px)); background: rgb(13 15 20 / .94); color: #e6edf3; overflow: hidden;
     font: calc(13 * var(--px))/1.5 "Geist Mono", Consolas, monospace; box-shadow: 0 4px 24px rgb(0 0 0 / .5);
   }
@@ -48,6 +55,7 @@
   #console input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: #e6edf3; font: inherit }
 </style>
 <canvas></canvas>
+<div id="meter" hidden></div>
 <form id="console" hidden>
   <output></output>
   <label>&gt; <input autocomplete="off" spellcheck="false" placeholder="Command, as in the F8 console. Esc closes" aria-label="Command"></label>

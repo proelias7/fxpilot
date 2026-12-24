@@ -5,6 +5,7 @@ import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
 import { UNARMED } from '../../engine/src/core/engine/world/weapons.ts'
 import { hashString } from '../../engine/src/core/natives/index.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
+import { merged, PerFolder } from '../folders.ts'
 import { walk } from '../models.ts'
 import { callerOf, contextSetterOf, kept, quiet, setterOf } from '../natives.ts'
 import table from '../weapons.json'
@@ -32,23 +33,31 @@ for (const [name, row] of Object.entries(table as unknown as Record<string, [str
   WEAPONS.set(hash(name), { group, model, ammo, damage, clip, most, components })
 }
 
-/** Lê dos weapons.meta das resources as armas que elas acrescentam ao jogo. */
+/** As que as resources iniciadas acrescentam. */
+let added: ReadonlyMap<number, Weapon> = new Map()
+
+/** As armas dos weapons.meta de uma resource. */
+export const weaponMetas = new PerFolder((folder) => {
+  const found = new Map<number, Weapon>()
+  walk(folder, (path, file) => {
+    if (!/weapon[^/\\]*\.meta$/i.test(file)) return
+    for (const item of readFileSync(path, 'latin1').split(/<Item type="CWeaponInfo">/i).slice(1)) {
+      const text = (key: string) => new RegExp(`<${key}[^>]*?(?:ref="([^"]*)"|>\\s*([^<\\s]*))`, 'i').exec(item)?.slice(1).find(Boolean) ?? ''
+      const name = text('Name').toUpperCase()
+      if (!/^(WEAPON|GADGET)_/.test(name) || WEAPONS.has(hash(name)) || found.has(hash(name))) continue
+      found.set(hash(name), {
+        group: text('Group'), model: text('Model'), ammo: text('AmmoInfo').replace(/^NULL$/i, ''), damage: text('DamageType').toUpperCase(),
+        clip: Number(/<ClipSize value="(\d+)/i.exec(item)?.[1] ?? 0), most: 250,
+        components: [...item.matchAll(/<Name>\s*(COMPONENT_\w+)/gi)].map(([, component]) => component!),
+      })
+    }
+  })
+  return found
+})
+
+/** As armas que o jogo tem a mais passam a ser as das resources destas pastas. */
 export function learnWeapons(folders: readonly string[]): void {
-  for (const folder of folders) {
-    walk(folder, (path, file) => {
-      if (!/weapon[^/\\]*\.meta$/i.test(file)) return
-      for (const item of readFileSync(path, 'latin1').split(/<Item type="CWeaponInfo">/i).slice(1)) {
-        const text = (key: string) => new RegExp(`<${key}[^>]*?(?:ref="([^"]*)"|>\\s*([^<\\s]*))`, 'i').exec(item)?.slice(1).find(Boolean) ?? ''
-        const name = text('Name').toUpperCase()
-        if (!/^(WEAPON|GADGET)_/.test(name) || WEAPONS.has(hash(name))) continue
-        WEAPONS.set(hash(name), {
-          group: text('Group'), model: text('Model'), ammo: text('AmmoInfo').replace(/^NULL$/i, ''), damage: text('DamageType').toUpperCase(),
-          clip: Number(/<ClipSize value="(\d+)/i.exec(item)?.[1] ?? 0), most: 250,
-          components: [...item.matchAll(/<Name>\s*(COMPONENT_\w+)/gi)].map(([, component]) => component!),
-        })
-      }
-    })
-  }
+  added = merged(weaponMetas.of(folders))
 }
 
 /** As natives de armas que o motor não tem: o que é cada uma, a munição por tipo e o pente. */
@@ -56,7 +65,7 @@ export function weapons(client: ResourceManager): void {
   const set = setterOf(client)
   const withContext = contextSetterOf(client)
   const world = client.world!
-  const weaponOf = (weapon: number) => WEAPONS.get(weapon >>> 0)
+  const weaponOf = (weapon: number) => WEAPONS.get(weapon >>> 0) ?? added.get(weapon >>> 0)
   const of = (handle: number) => world.byHandle(handle)
 
   set('IsWeaponValid', 'BOOL', 'Hash weapon', (weapon: number) => weaponOf(weapon) !== undefined)

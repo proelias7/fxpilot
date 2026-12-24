@@ -156,6 +156,7 @@ export class Drawn {
     while (this.#notices[0] !== undefined && this.#notices[0].until <= now) this.#notices.shift()
     return {
       ...this.frame,
+      replaced: this.pictures.replaced,
       help: this.#help.until > now ? this.#help.text : '',
       notices: this.#notices.map(({ text }) => text),
     }

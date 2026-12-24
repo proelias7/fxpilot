@@ -5,7 +5,7 @@
 
 /** @type {Map<number, { element: HTMLIFrameElement, waiting?: unknown[], solid: boolean, places: Place[], style?: string }>} */
 const pages = new Map()
-/** @typedef {{ map: number[], pieces: number[][][], alpha: number, area: number, far: number }} Place */
+/** @typedef {{ map: number[], pieces: number[][][], alpha: number, area: number, far: number, under: boolean }} Place `under`: atrás do canvas */
 
 const FAR_AWAY = 'translate(-99999px)'
 
@@ -66,8 +66,9 @@ export const isDui = (image) => numberOf(image) !== undefined
  * @param {readonly number[][]} uv onde cada um cai na página, de 0 a 1
  * @param {number} alpha
  * @param {readonly number[][]} [piece] o que aparece da página, em uv; sem ele, só o triângulo dos três cantos
+ * @param {boolean} [cut] quem chama já abriu o furo dela no canvas: ela fica atrás dele, qualquer que seja o fundo
  */
-export function showDui(g, image, corners, uv, alpha, piece = uv) {
+export function showDui(g, image, corners, uv, alpha, piece = uv, cut = false) {
   const page = pages.get(numberOf(image))
   if (page === undefined) return
   const [[u1, v1], [u2, v2], [u3, v3]] = uv
@@ -82,18 +83,20 @@ export function showDui(g, image, corners, uv, alpha, piece = uv) {
     return [(map[0] * u + map[1] * v + map[2]) / w, (map[3] * u + map[4] * v + map[5]) / w, w]
   }
   const points = piece.map(put)
-  if (points.some(([, , w]) => w <= 0)) return
-  const area = Math.abs(points.reduce((sum, [x, y], i) => sum + x * points[(i + 1) % points.length][1] - points[(i + 1) % points.length][0] * y, 0)) / 2
+  const behind = points.some(([, , w]) => w <= 0)
+  // De perto, um canto pode estar atrás da câmera: o navegador corta a página ali, mas o furo daqui não sairia certo.
+  if (behind && !cut) return
+  const area = behind ? Infinity : Math.abs(points.reduce((sum, [x, y], i) => sum + x * points[(i + 1) % points.length][1] - points[(i + 1) % points.length][0] * y, 0)) / 2
   // Os triângulos de um retângulo caem no mesmo plano: são a mesma vista da página.
   const scale = Math.max(...map.map(Math.abs))
   let place = page.places.find((other) => other.map.every((value, i) => Math.abs(value - map[i]) < scale * 1e-4))
-  if (place === undefined) page.places.push((place = { map, pieces: [], alpha, area: 0, far: put([0.5, 0.5])[2] }))
+  if (place === undefined) page.places.push((place = { map, pieces: [], alpha, area: 0, far: put([0.5, 0.5])[2], under: cut || page.solid }))
   const same = (a, b) => a.length === b.length && a.every((p) => b.some((q) => Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) < 1e-4))
   // Alguns scripts desenham os dois lados de cada triângulo.
   if (place.pieces.some((other) => same(other, piece))) return
   place.pieces.push(piece)
   place.area += area
-  if (!page.solid) return
+  if (cut || !page.solid) return
   g.save()
   g.globalCompositeOperation = 'destination-out'
   g.globalAlpha = alpha
@@ -124,11 +127,11 @@ function settle(page, place, rank) {
   if (style !== page.style) page.element.style.cssText = page.style = style
 }
 
-function styleOf({ width, height, solid }, { map: [a, b, c, d, e, f, p, q, r], pieces, alpha }, rank) {
+function styleOf({ width, height }, { map: [a, b, c, d, e, f, p, q, r], pieces, alpha, under }, rank) {
   const matrix = [a / width, d / width, 0, p / width, b / height, e / height, 0, q / height, 0, 0, 1, 0, c, f, 0, r].map((value) => value.toPrecision(9))
-  const rules = [`transform:matrix3d(${matrix.join()})`, `z-index:${solid ? -1 - rank : 0}`]
+  const rules = [`transform:matrix3d(${matrix.join()})`, `z-index:${under ? -1 - rank : 0}`]
   // Atrás do canvas é o furo que recorta.
-  if (!solid) {
+  if (!under) {
     if (alpha < 1) rules.push(`opacity:${alpha.toFixed(3)}`)
     const covered = pieces.reduce((sum, piece) => sum + Math.abs(piece.reduce((s, [u, v], i) => s + u * piece[(i + 1) % piece.length][1] - piece[(i + 1) % piece.length][0] * v, 0)) / 2, 0)
     if (covered < 0.999) rules.push(`clip-path:path("${pieces.map((piece) => `M${piece.map(([u, v]) => `${(u * width).toFixed(1)} ${(v * height).toFixed(1)}`).join('L')}Z`).join('')}")`)

@@ -4,7 +4,7 @@ import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf } from '../../engine/src/core/engine/world/entity.ts'
 import { toEuler } from '../../engine/src/core/engine/world/rotation.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
-import { type Box, type VehicleKind, vehicleBox, vehicleModel, vehicleModels, vehicleTitle } from '../models.ts'
+import { type Box, coatsOf, type VehicleKind, vehicleBox, vehicleModel, vehicleModels, vehicleTitle } from '../models.ts'
 import { kept, quiet, setterOf, vector } from '../natives.ts'
 
 type Vec = readonly [number, number, number]
@@ -75,6 +75,14 @@ export function vehicles(client: ResourceManager): void {
   world.kindOf = (model) => kindOf(model) || (vehicleModel(model) === undefined ? EntityType.none : EntityType.vehicle)
   const label = world.text.label.bind(world.text)
   world.text.label = (name) => label(name) ?? vehicleTitle(name)
+
+  // O motor não lê modelos, e para ele todo veículo nasce preto.
+  const add = world.add.bind(world)
+  world.add = (entity) => {
+    const [primaryColour = 0, secondaryColour = 0, pearlescentColour = 0, wheelColour = 0, interiorColour = 0, dashboardColour = 0] = coatsOf(entity.model)
+    if (entityTypeOf(entity.type) === EntityType.vehicle) Object.assign(entity.parts, { primaryColour, secondaryColour, pearlescentColour, wheelColour, interiorColour, dashboardColour })
+    return add(entity)
+  }
 
   // Um que só se sabe que é veículo porque alguém o criou passa por carro.
   const whatIs = (model: number) => vehicleModel(model)?.kind ?? (kindOf(model) === EntityType.vehicle ? 'CAR' : undefined)

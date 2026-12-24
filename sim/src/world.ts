@@ -2,7 +2,7 @@ import type { Engine, ResourceManager } from '../engine/src/core/engine/index.ts
 import type { ClientEntity, ClientWorld } from '../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/world/entity.ts'
 import { fromSector } from '../engine/src/core/engine/world/quantize.ts'
-import { apply, fromHeading, headingOf } from '../engine/src/core/engine/world/rotation.ts'
+import { apply, fromHeading, headingOf, IDENTITY } from '../engine/src/core/engine/world/rotation.ts'
 import { LuaVector } from '../engine/src/core/lua/index.ts'
 import type { NativePointer } from '../engine/src/core/natives/types.ts'
 import type { Hit } from './geometry/collision.ts'
@@ -21,9 +21,11 @@ import { colorOf, Radar } from './game/radar.ts'
 import { screen } from './game/screen.ts'
 import { vehicles } from './game/vehicles.ts'
 import { weapons } from './game/weapons.ts'
-import { type Box, type ModelNames, vehicleBox, vehicleModel } from './models.ts'
+import { type Box, type ModelNames, vehicleBase, vehicleBox, vehicleModel } from './models.ts'
 import { mappedKey } from './keys.ts'
 import { adapt, before, kept, setterOf } from './natives.ts'
+import type { Outfits } from './outfits.ts'
+import { props } from './props.ts'
 import { type PlayerOf, Scene } from './scene.ts'
 import { missing } from './state.ts'
 
@@ -60,21 +62,25 @@ const CARRIED: Box = [-0.12, -0.12, -0.1, 0.12, 0.12, 0.14]
 const carried = ({ type, attachedTo }: ClientEntity) =>
   entityTypeOf(type) === EntityType.object && attachedTo !== undefined && entityTypeOf(attachedTo.type) === EntityType.ped
 
-/** Onde fica a base de uma entidade, a partir da origem dela: a de um objeto é a própria origem. */
+/** Onde fica a base de uma entidade, a partir da origem dela: a de um objeto sem modelo conhecido é a própria origem. */
 const baseOf = ({ type, model }: ClientEntity): number =>
-  entityTypeOf(type) === EntityType.object ? 0 : ((entityTypeOf(type) === EntityType.vehicle ? vehicleBox(model)?.[2] : undefined) ?? BOXES[entityTypeOf(type)]![2])
+  entityTypeOf(type) === EntityType.object ? (props.boxOf(model)?.[2] ?? 0) : ((entityTypeOf(type) === EntityType.vehicle ? vehicleBase(model) : undefined) ?? BOXES[entityTypeOf(type)]![2])
 
 /** Se a gravidade vale para uma entidade. */
 const loose = ({ frozen, collision, attachedTo }: ClientEntity) => !frozen && collision && attachedTo === undefined
 /** Se um veículo é dos que ficam no chão, e nada o prende. */
 const grounded = (vehicle: ClientEntity) => loose(vehicle) && !ALOFT.has(vehicleModel(vehicle.model)?.kind ?? 'CAR')
 
-/** A caixa de uma entidade: a do modelo, se é um veículo do jogo, ou a do tipo. */
+/** A caixa do modelo de uma entidade, se ele é um veículo do jogo ou veio numa resource. */
+const knownBox = ({ type, model }: ClientEntity): Box | undefined =>
+  entityTypeOf(type) === EntityType.vehicle ? vehicleBox(model) : entityTypeOf(type) === EntityType.object ? props.boxOf(model) : undefined
+
+/** A caixa de uma entidade: a do modelo ou, sem ela, a do tipo. */
 function boxOf(entity: ClientEntity): Box {
-  const type = entityTypeOf(entity.type)
-  if (carried(entity)) return CARRIED
-  const known = type === EntityType.vehicle ? vehicleBox(entity.model) : undefined
+  const known = knownBox(entity)
   if (known !== undefined) return known
+  if (carried(entity)) return CARRIED
+  const type = entityTypeOf(entity.type)
   const [w, l, low, high] = BOXES[type]!
   return [-w, -l, low, w, l, high]
 }
@@ -124,13 +130,13 @@ export class Body {
   /** Duração do último frame. */
   #seconds = 1 / 60
 
-  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, texture: (dict: string, name: string) => Mask | undefined) {
+  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, outfits: Outfits, texture: (dict: string, name: string) => Mask | undefined) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
     this.#postureOf = (netId) => playerOf(netId)?.posture
     this.#motion = new Motion(this.#world, this.#postureOf)
-    this.scene = new Scene(client, map, this.#motion, playerOf)
+    this.scene = new Scene(client, map, this.#motion, playerOf, outfits)
     this.drawn = new Drawn(client, this.scene)
     missing(client)
     this.#controlsOf()
@@ -151,6 +157,9 @@ export class Body {
       jump: () => this.#jump(),
     })
     this.radar = new Radar(client, this.scene, this.pause, texture)
+    // O radar olha só para a máscara dele; as outras são dos modelos.
+    before(client, 'AddReplaceTexture', (dict: string | null, name: string | null, ...by: [string | null, string | null]) => this.drawn.pictures.replace(dict, name, by))
+    before(client, 'RemoveReplaceTexture', (dict: string | null, name: string | null) => this.drawn.pictures.replace(dict, name))
     const tick = this.#world.tick.bind(this.#world)
     // Quem está caído não anda, nem quem está no menu de pausa ou na porta de um carro.
     this.#world.tick = (now, keysInGame = true) =>
@@ -380,8 +389,7 @@ export class Body {
   }
 
   /** O chão de quem está mais perto de uma entidade, a pé e pouco acima ou abaixo da base dela. */
-  #near(entity: ClientEntity): number | undefined {
-    const base = entity.z + baseOf(entity)
+  #near(entity: ClientEntity, base = entity.z + baseOf(entity)): number | undefined {
     let found: number | undefined
     let near = TOGETHER
     for (const other of this.#world.entities) {
@@ -417,7 +425,7 @@ export class Body {
     }
     for (const entity of this.#world.entities) {
       if (entityTypeOf(entity.type) === EntityType.object || entity.vehicle !== undefined || entity.attachedTo !== undefined) continue
-      see(entity.x, entity.y, entity.z + boxOf(entity)[2])
+      see(entity.x, entity.y, entity.z + (entityTypeOf(entity.type) === EntityType.vehicle ? baseOf(entity) : boxOf(entity)[2]))
     }
     for (const place of this.#asked) see(...place)
     return floor
@@ -535,7 +543,8 @@ export class Body {
     set('GetGroundZAndNormalFor_3dCoord', 'BOOL', `${TO}, float* ground, Vector3* normal`, ground)
     const settle = (handle: number) => {
       const object = entity(handle)
-      const found = object && (this.#map.ground(object.x, object.y, object.z + 1) ?? this.#near(object))
+      // Um modelo pendurado tem a base bem acima da origem, que é o que o script pôs na altura do player.
+      const found = object && (this.#map.ground(object.x, object.y, object.z + 1) ?? this.#near(object) ?? this.#near(object, object.z))
       if (object !== undefined && found !== undefined) object.moveTo(object.x, object.y, Math.fround(found - baseOf(object)))
       return object !== undefined
     }
@@ -636,8 +645,7 @@ export function placeOf(client: ResourceManager, map: GameMap) {
 }
 
 /**
- * O que o desenho da planta precisa saber do mundo de um client. Quem já tem as paredes de perto daqui
- * (`known`, o lugar que veio junto delas) não as recebe de novo.
+ * O que o desenho precisa saber do mundo de um client, menos as paredes e o chão dos mapas (GameMap.planOrder).
  */
 export function describeWorld(
   engine: Engine,
@@ -647,8 +655,6 @@ export function describeWorld(
   players: ReadonlyMap<number, string>,
   map: GameMap,
   models: ModelNames,
-  radius: number,
-  known?: readonly number[],
 ) {
   const world = client.world!
   const ped = world.playerPed
@@ -665,6 +671,7 @@ export function describeWorld(
       z: cm(entity.z),
       heading: Math.round(headingOf(entity.rotation)),
       box: boxOf(entity),
+      ...(type === 'object' ? { m: entity.rotation.map((value) => Math.round(value * 1e4) / 1e4), shape: knownBox(entity) === undefined ? '' : props.nameOf(entity.model), alpha: entity.alpha / 255 } : {}),
       name: entity === ped ? name : (names.get(entity) ?? ''),
       // O nome do que alguém leva ficaria por cima dele.
       model: type === 'ped' || carried(entity) ? '' : (models.of(entity.model) ?? ''),
@@ -689,6 +696,7 @@ export function describeWorld(
       y: cm(y!),
       z: cm(z!),
       heading: 0,
+      ...(type === 'object' ? { m: [...IDENTITY], shape: '', alpha: 1 } : {}),
       box: (type === 'vehicle' ? vehicleBox(entity.state.model) : undefined) ?? [-0.5, -0.5, 0, 0.5, 0.5, 1],
       name: player ?? '',
       model: type === 'ped' ? '' : (models.of(entity.state.model) ?? ''),
@@ -701,8 +709,6 @@ export function describeWorld(
   // Objetos por baixo, depois veículos e peds; o player por cima de todos.
   const layer = { object: 0, vehicle: 1, ped: 2 }
   entities.sort((a, b) => Number(a.self) - Number(b.self) || layer[a.type] - layer[b.type])
-  const at = [ped.x, ped.y, floor] as const
-  const seen = known?.length === 3 && Math.hypot(at[0] - known[0]!, at[1] - known[1]!) < 40 && Math.abs(at[2] - known[2]!) < 0.4
   return {
     ...placeOf(client, map),
     paused: pause.open,
@@ -718,6 +724,8 @@ export function describeWorld(
     drawn: drawn.describe(),
     radar: radar.describe(),
     scene: scene.describe(),
-    ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, floor, radius) } }),
+    built: map.stamp,
+    stock: props.stamp,
+    feet: cm(floor),
   }
 }

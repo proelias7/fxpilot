@@ -2,6 +2,9 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { hashString } from '../engine/src/core/natives/index.ts'
+import { merged, PerFolder } from './folders.ts'
+import { joaat } from './geometry/meta.ts'
+import { type Dictionaries, props } from './props.ts'
 import vehicles from './vehicles.json'
 
 /** Caixa de um modelo a partir da origem dele: mínimos e máximos de x, y e z, em metros. */
@@ -40,9 +43,19 @@ for (const [name, row] of Object.entries(vehicles as unknown as Record<string, R
 /** O nome que o jogo mostra por cada texto de veículo. */
 const TITLES = new Map([...VEHICLES.values()].map(({ label, title }) => [hashString(label), title]))
 
-export const vehicleModel = (model: number): VehicleModel | undefined => VEHICLES.get(model >>> 0)
-export const vehicleBox = (model: number): Box | undefined => vehicleModel(model)?.box
-export const vehicleModels = (): string[] => [...VEHICLES.values()].map(({ name }) => name)
+/** Os que as resources iniciadas acrescentam. */
+let added: ReadonlyMap<number, VehicleModel> = new Map()
+/** E as cores com que os veículos nascem, segundo elas. */
+let born: ReadonlyMap<number, readonly number[]> = new Map()
+
+export const vehicleModel = (model: number): VehicleModel | undefined => VEHICLES.get(model >>> 0) ?? added.get(model >>> 0)
+/** As cores com que um veículo nasce: a primária, a secundária, o perolado, a das rodas, a do interior e a do painel. O jogo sorteia uma lista; aqui vale a primeira. */
+export const coatsOf = (model: number): readonly number[] => born.get(model >>> 0) ?? []
+/** A do modelo que uma resource traz ou, sem ele, a do jogo. */
+export const vehicleBox = (model: number): Box | undefined => props.boxOf(model) ?? vehicleModel(model)?.box
+/** A que altura da origem do modelo o veículo toca o chão: a das rodas, que no modelo de uma resource ficam fora da caixa. */
+export const vehicleBase = (model: number): number | undefined => props.bottomOf(model) ?? vehicleBox(model)?.[2]
+export const vehicleModels = (): string[] => [...VEHICLES.values(), ...added.values()].map(({ name }) => name)
 export const vehicleTitle = (label: string): string | undefined => TITLES.get(hashString(label)) || undefined
 
 /** As classes na ordem dos números que GetVehicleClass dá. */
@@ -51,28 +64,52 @@ const CLASSES = [
   'VAN', 'CYCLE', 'BOAT', 'HELICOPTER', 'PLANE', 'SERVICE', 'EMERGENCY', 'MILITARY', 'COMMERCIAL', 'RAIL', 'OPEN_WHEEL',
 ]
 
-/** Lê dos vehicles.meta das resources os veículos que elas acrescentam ao jogo. */
-export function learnVehicles(folders: readonly string[]): void {
-  for (const folder of folders) {
-    walk(folder, (path, name) => {
-      if (!/vehicles?[^/\\]*\.meta$/i.test(name)) return
-      // Cada veículo começa no modelName dele e vai até o do próximo.
+/** O que os vehicles.meta e carvariations.meta de uma resource dizem: os veículos dela, o .ytd de cada um, em qual procurar o que falta em outro, e as cores com que eles nascem. */
+export const vehicleMetas = new PerFolder((folder) => {
+  const found = new Map<number, VehicleModel>()
+  const [dicts, parents] = [new Map<number, number>(), new Map<number, number>()]
+  const coats = new Map<number, readonly number[]>()
+  walk(folder, (path, name) => {
+    if (/variations?[^/\\]*\.meta$/i.test(name)) {
       for (const item of readFileSync(path, 'latin1').split(/<modelName>/i).slice(1)) {
-        const tag = (key: string) => new RegExp(`<${key}>\\s*([^<\\s]+)`, 'i').exec(item)?.[1]
-        const model = /^\s*([^<\s]+)/.exec(item)?.[1]?.toLowerCase()
-        if (model === undefined || VEHICLES.has(hashString(model))) continue
-        const kind = (tag('type')?.replace(/^VEHICLE_TYPE_/i, '').toUpperCase() ?? 'CAR') as VehicleKind
-        const type = CLASSES.indexOf(tag('vehicleClass')?.replace(/^VC_/i, '').toUpperCase() ?? '')
-        const label = tag('gameName') ?? model
-        const two = kind === 'BIKE' || kind === 'QUADBIKE'
-        VEHICLES.set(hashString(model), {
-          name: model, box: undefined, kind, type: Math.max(0, type), seats: two ? 2 : kind === 'BICYCLE' ? 1 : 4,
-          // A do handling.meta não é lida: a de um esportivo do jogo serve de medida.
-          speed: 50, acceleration: 0.3, braking: 0.9, label, title: '',
-        })
+        const [model, indices] = [/^\s*([^<\s]+)/.exec(item)?.[1], /<indices[^>]*>([\d\s]+)</i.exec(item)?.[1]]
+        if (model !== undefined && indices !== undefined) coats.set(joaat(model), indices.trim().split(/\s+/).map(Number))
       }
-    })
-  }
+      return
+    }
+    if (!/vehicles?[^/\\]*\.meta$/i.test(name)) return
+    const text = readFileSync(path, 'latin1')
+    for (const [, item] of text.matchAll(/<Item>((?:(?!<\/?Item>)[^])*<parent>(?:(?!<\/?Item>)[^])*)<\/Item>/gi)) {
+      const [parent, child] = ['parent', 'child'].map((key) => new RegExp(`<${key}>\\s*([^<\\s]+)`, 'i').exec(item!)?.[1])
+      if (parent !== undefined && child !== undefined) parents.set(joaat(child), joaat(parent))
+    }
+    // Cada veículo começa no modelName dele e vai até o do próximo.
+    for (const item of text.split(/<modelName>/i).slice(1)) {
+      const tag = (key: string) => new RegExp(`<${key}>\\s*([^<\\s]+)`, 'i').exec(item)?.[1]
+      const model = /^\s*([^<\s]+)/.exec(item)?.[1]?.toLowerCase()
+      const dict = tag('txdName')
+      if (model !== undefined && dict !== undefined) dicts.set(joaat(model), joaat(dict))
+      if (model === undefined || VEHICLES.has(hashString(model)) || found.has(hashString(model))) continue
+      const kind = (tag('type')?.replace(/^VEHICLE_TYPE_/i, '').toUpperCase() ?? 'CAR') as VehicleKind
+      const type = CLASSES.indexOf(tag('vehicleClass')?.replace(/^VC_/i, '').toUpperCase() ?? '')
+      const label = tag('gameName') ?? model
+      const two = kind === 'BIKE' || kind === 'QUADBIKE'
+      found.set(hashString(model), {
+        name: model, box: undefined, kind, type: Math.max(0, type), seats: two ? 2 : kind === 'BICYCLE' ? 1 : 4,
+        // A do handling.meta não é lida: a de um esportivo do jogo serve de medida.
+        speed: 50, acceleration: 0.3, braking: 0.9, label, title: '',
+      })
+    }
+  })
+  return { models: found, dicts, parents, coats }
+})
+
+/** Os veículos que o jogo tem a mais passam a ser os das resources destas pastas. */
+export function learnVehicles(folders: readonly string[]): Dictionaries {
+  const found = vehicleMetas.of(folders)
+  added = merged(found.map(({ models }) => models))
+  born = merged(found.map(({ coats }) => coats))
+  return { of: merged(found.map(({ dicts }) => dicts)), parents: merged(found.map(({ parents }) => parents)) }
 }
 
 /** Passa pelos arquivos de uma pasta, menos os modelos e as dependências do JavaScript. */
@@ -98,6 +135,16 @@ export function walk(folder: string, visit: (path: string, name: string) => void
 /** Só texto entre aspas ou crases com cara de nome de modelo. */
 const NAME = /(["'`])([a-z][\w-]{2,47})\1/gi
 
+/** Tudo o que tem cara de nome de modelo nos scripts de uma resource. */
+export const scriptWords = new PerFolder((folder) => {
+  const words = new Set<string>()
+  walk(folder, (path, name) => {
+    if (!name.endsWith('.lua')) return
+    for (const [, , word] of readFileSync(path, 'latin1').matchAll(NAME)) words.add(word!.toLowerCase())
+  })
+  return new Map([...words].map((word) => [hashString(word), word]))
+})
+
 /**
  * Nome dos modelos que os scripts citam. O jogo só guarda o hash; quem cria o objeto tem o nome no código,
  * então a primeira pergunta lê os .lua das resources.
@@ -116,13 +163,6 @@ export class ModelNames {
   }
 
   #read(): Map<number, string> {
-    const words = new Set<string>()
-    for (const folder of this.#folders) {
-      walk(folder, (path, name) => {
-        if (!name.endsWith('.lua')) return
-        for (const [, , word] of readFileSync(path, 'latin1').matchAll(NAME)) words.add(word!.toLowerCase())
-      })
-    }
-    return new Map([...words].map((word) => [hashString(word), word]))
+    return merged(scriptWords.of(this.#folders))
   }
 }

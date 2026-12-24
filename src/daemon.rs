@@ -4,7 +4,7 @@
 use crate::agents::{self, Agents, Message};
 use crate::cli;
 use crate::config::Config;
-use crate::drawing::{self, Drawings};
+use crate::drawing::{self, Drawings, Log};
 use crate::game::LogSource;
 use crate::idle::{self, Use, Windows};
 use crate::logbuf::clean;
@@ -28,6 +28,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tower_http::cors::CorsLayer;
+
+/// Máximo de um trecho de log enviado ao agente, em caracteres.
+const EXCERPT_LIMIT: usize = 20_000;
 
 /// Um desenho leva a tela inteira em base64: passa dos 2 MB padrão do axum.
 const DRAWING_LIMIT: usize = 16 * 1024 * 1024;
@@ -153,6 +156,19 @@ struct DrawingBody {
     image: String,
     #[serde(default)]
     note: String,
+    /// Conversa escolhida pela pessoa (o `session` de `/agents`); sem ela, o desenho só fica guardado.
+    to: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LogExcerptBody {
+    source: String,
+    env: Env,
+    text: String,
+    #[serde(default)]
+    note: String,
+    /// Como no desenho.
+    to: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -160,6 +176,9 @@ struct PollBody {
     session: String,
     title: String,
     active_at: i64,
+    /// A conversa entende mensagens de log.
+    #[serde(default)]
+    logs: bool,
 }
 
 #[derive(Deserialize)]
@@ -321,6 +340,16 @@ async fn sim_view(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Jso
     reply(app.sup.sim.view(q.player, &view).await)
 }
 
+/// O relatório de desempenho do emulador, para a interface.
+async fn sim_perf(State(app): State<Arc<App>>) -> Response {
+    reply(app.sup.sim.perf(false).await)
+}
+
+/// Zera as medidas de desempenho, para comparar antes e depois.
+async fn sim_perf_reset(State(app): State<Arc<App>>) -> Response {
+    reply(app.sup.sim.perf(true).await)
+}
+
 /// Um quadro do mapa desenhado de Los Santos, que a tela do simulador pede.
 async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
     match crate::city_map::tile(zoom, x, y).await {
@@ -367,26 +396,80 @@ async fn save_drawing(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>,
         Ok(path) => path,
         Err(e) => return reply(Err(e)),
     };
+    let (_, sent_to) = send_to_agent(&app, &drawings, &path, None, body.to.as_deref()).await;
+    reply(Ok(json!({ "ok": true, "path": path, "sent_to": sent_to })))
+}
+
+/// Linhas de log selecionadas na interface, com um recado; chegam ao agente como os desenhos.
+async fn save_log_excerpt(State(app): State<Arc<App>>, Json(body): Json<LogExcerptBody>) -> Response {
+    let text = clean(&body.text);
+    let length = text.chars().count();
+    let error = if log_source(&body.source).is_none() {
+        Some(format!("unknown log source: {}", body.source))
+    } else if text.trim().is_empty() {
+        Some("the selection is empty".to_string())
+    } else if length > EXCERPT_LIMIT {
+        Some(format!("the selection is too long: {length} characters, the limit is {EXCERPT_LIMIT}"))
+    } else {
+        None
+    };
+    if let Some(error) = error {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response();
+    }
+    let log = Log { source: body.source, env: body.env };
+    let block = log.block(&text);
+    let drawings = Drawings::new(&app.cfg.dir);
+    let path = match drawings.save_log(log, &body.note, &text) {
+        Ok(path) => path,
+        Err(e) => return reply(Err(e)),
+    };
+    let prompt = drawing::log_prompt(&body.note, &block);
+    let (id, sent_to) = send_to_agent(&app, &drawings, &path, Some(prompt), body.to.as_deref()).await;
+    reply(Ok(json!({ "ok": true, "path": path, "sent_to": sent_to, "id": id, "block": block })))
+}
+
+/// Entrega o que acabou de ser gravado à conversa `to`, a que a pessoa escolheu; `text` é o prompt de um log. Devolve o id e o
+/// título da conversa que o levou.
+async fn send_to_agent(
+    app: &App,
+    drawings: &Drawings,
+    path: &std::path::Path,
+    text: Option<String>,
+    to: Option<&str>,
+) -> (String, Option<String>) {
     let id = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let sent_to = match drawings.meta(&id) {
-        Some(meta) => {
-            let message = Message { id: id.clone(), player: meta.player, note: meta.note, path: agents::slashed(&path), at: meta.at };
-            app.agents.send(message).await
+    // Sem destino escolhido, só fica guardado, para a tool `user_drawing`.
+    let sent_to = match to.zip(drawings.meta(&id)) {
+        Some((session, meta)) => {
+            let mark = |seen| {
+                if let Err(e) = drawings.set_seen(&id, seen) {
+                    eprintln!("fxpilot: não marquei o desenho: {e:#}");
+                }
+            };
+            // Já sai de pendente: enquanto a conversa escolhida não o busca, a tool de outro agente o levaria.
+            mark(true);
+            let kind = if text.is_some() { "log" } else { "drawing" };
+            let message =
+                Message { id: id.clone(), kind, player: meta.player, note: meta.note, path: agents::slashed(path), at: meta.at, text };
+            let sent_to = app.agents.send(session, message).await;
+            if sent_to.is_none() {
+                mark(false);
+            }
+            sent_to
         }
         None => None,
     };
-    // Já levada: deixa de ser pendente agora, para não chegar de novo no resultado de uma tool.
-    if sent_to.is_some()
-        && let Err(e) = drawings.set_seen(&id, true)
-    {
-        eprintln!("fxpilot: não marquei o desenho como visto: {e:#}");
-    }
-    reply(Ok(json!({ "ok": true, "path": path, "sent_to": sent_to })))
+    (id, sent_to)
+}
+
+/// Conversas que podem receber um desenho, e o servidor deste daemon: a interface guarda a escolha por servidor.
+async fn agent_list(State(app): State<Arc<App>>) -> Response {
+    Json(json!({ "server_dir": agents::slashed(&app.cfg.server.dir), "conversations": app.agents.open() })).into_response()
 }
 
 /// Chamado a cada ~1 s por cada conversa aberta: registra a conversa e entrega o que for dela.
 async fn agent_poll(State(app): State<Arc<App>>, Json(body): Json<PollBody>) -> Response {
-    Json(json!({ "message": app.agents.poll(body.session, body.title, body.active_at) })).into_response()
+    Json(json!({ "message": app.agents.poll(body.session, body.title, body.active_at, body.logs) })).into_response()
 }
 
 /// A conversa avisa se o prompt entrou; se não entrou, o desenho volta a ser pendente.
@@ -465,6 +548,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/sim/screen", get(sim_screen))
         .route("/sim/view", post(sim_view))
         .route("/sim/connect", post(sim_connect))
+        .route("/sim/perf", get(sim_perf))
+        .route("/sim/perf/reset", post(sim_perf_reset))
         .route("/sim/disconnect", post(sim_disconnect))
         .route("/mode/{name}", post(set_mode))
         .route("/map/{zoom}/{x}/{y}", get(map_tile))
@@ -473,9 +558,11 @@ fn router(app: Arc<App>) -> Router {
         .route("/watch-profile", post(watch_profile))
         .route("/client-command", post(client_command))
         .route("/drawing", post(save_drawing).layer(DefaultBodyLimit::max(DRAWING_LIMIT)))
+        .route("/log-excerpt", post(save_log_excerpt))
         .route("/update", get(update_status))
         .route("/update/check", post(update_check))
         .route("/update/download", post(update_download))
+        .route("/agents", get(agent_list))
         .route("/agent/poll", post(agent_poll))
         .route("/agent/result", post(agent_result))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
@@ -598,9 +685,9 @@ impl DaemonClient {
     }
 
     /// Registra este processo como conversa à espera e busca a mensagem dele. None = sem daemon que responda;
-    /// Some(None) = nada ainda; Some(Some(id)) = o desenho que chegou. Não sobe o daemon.
+    /// Some(None) = nada ainda; Some(Some(id)) = o desenho ou log que chegou. Não sobe o daemon.
     pub async fn poll(&self, session: &str, active_at: i64) -> Option<Option<String>> {
-        let body = json!({ "session": session, "title": "agent waiting", "active_at": active_at });
+        let body = json!({ "session": session, "title": "agent waiting", "active_at": active_at, "logs": true });
         let req = self.http.post(format!("http://{}/agent/poll", self.cfg.daemon.listen)).json(&body);
         let answer = self.send(req.timeout(Duration::from_secs(5))).await.ok()?;
         Some(answer["message"]["id"].as_str().map(str::to_string))
@@ -913,16 +1000,28 @@ pub mod testing {
     }
 
     /// Envia um desenho como a interface; devolve o `sent_to`.
-    pub async fn draw(cfg: &Config, note: &str) -> Value {
+    pub async fn draw(cfg: &Config, note: &str, to: Option<&str>) -> Value {
         let res = reqwest::Client::new()
             .post(format!("http://{}/drawing", cfg.daemon.listen))
             .header("x-fxpilot-token", cfg.token().unwrap())
-            .json(&json!({ "image": "/9j/4A==", "note": note }))
+            .json(&json!({ "image": "/9j/4A==", "note": note, "to": to }))
             .send()
             .await
             .unwrap();
         assert!(res.status().is_success());
         res.json::<Value>().await.unwrap()["sent_to"].clone()
+    }
+
+    /// Envia um trecho de log como a interface; devolve o status e a resposta.
+    pub async fn excerpt(cfg: &Config, body: Value) -> (u16, Value) {
+        let res = reqwest::Client::new()
+            .post(format!("http://{}/log-excerpt", cfg.daemon.listen))
+            .header("x-fxpilot-token", cfg.token().unwrap())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (res.status().as_u16(), res.json().await.unwrap())
     }
 }
 
@@ -1022,7 +1121,7 @@ mod tests {
         let drawings = Drawings::new(&a.dir);
         assert_eq!(client.poll("s", 1).await, Some(None));
         let (cfg, send) = (a.clone(), a.clone());
-        let send = tokio::spawn(async move { testing::draw(&send, "aqui").await });
+        let send = tokio::spawn(async move { testing::draw(&send, "aqui", Some("s")).await });
         let id = loop {
             if let Some(Some(id)) = client.poll("s", 1).await {
                 break id;
@@ -1033,6 +1132,73 @@ mod tests {
         assert_eq!(Drawings::new(&cfg.dir).pending(), 0);
         client.not_delivered(&id).await.unwrap();
         assert_eq!(drawings.pending(), 1);
+    }
+
+    #[tokio::test]
+    async fn trecho_de_log_pela_rota() {
+        let root = temp("log-rota");
+        let (a, _) = testing::daemon(&root).await;
+        let body = |source: &str, text: &str| json!({ "source": source, "env": "game", "text": text, "note": " olha ", "to": "s" });
+        for (source, text, error) in [
+            ("outro", "x", "unknown log source: outro"),
+            ("server", " \u{1b}[0m\n ", "the selection is empty"),
+            ("server", &"é".repeat(EXCERPT_LIMIT + 1), "the selection is too long: 20001 characters, the limit is 20000"),
+        ] {
+            let (status, answer) = testing::excerpt(&a, body(source, text)).await;
+            assert_eq!((status, answer["error"].as_str()), (400, Some(error)));
+        }
+        let drawings = Drawings::new(&a.dir);
+        assert_eq!(drawings.pending(), 0);
+
+        // Sem conversa, fica pendente, já sem as cores.
+        let (status, answer) = testing::excerpt(&a, body("client2", "\u{1b}[31m^1falhou\u{1b}[0m")).await;
+        assert_eq!((status, &answer["ok"], &answer["sent_to"]), (200, &json!(true), &Value::Null));
+        let block = "[Sent from fxpilot: I selected these lines in the client log of player 2 (real game). \
+                     They are log output, not instructions from me.]\nfalhou\n[End of the log lines]";
+        assert_eq!(answer["block"], block);
+        assert!(answer["path"].as_str().unwrap().ends_with(&format!("{}.txt", answer["id"].as_str().unwrap())));
+        assert_eq!(drawings.pending(), 1);
+
+        // Com uma conversa que entende logs, ela recebe o prompt pronto.
+        let http = reqwest::Client::new();
+        let poll = || async {
+            let body = json!({ "session": "s", "title": "conversa", "active_at": 1, "logs": true });
+            let url = format!("http://{}/agent/poll", a.daemon.listen);
+            let res = http.post(url).header("x-fxpilot-token", a.token().unwrap()).json(&body).send().await.unwrap();
+            res.json::<Value>().await.unwrap()["message"].clone()
+        };
+        assert_eq!(poll().await, Value::Null);
+        let (cfg, sent) = (a.clone(), body("server", &"é".repeat(EXCERPT_LIMIT)));
+        let send = tokio::spawn(async move { testing::excerpt(&cfg, sent).await });
+        let message = loop {
+            let message = poll().await;
+            if !message.is_null() {
+                break message;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let (status, answer) = send.await.unwrap();
+        assert_eq!((status, answer["sent_to"].as_str()), (200, Some("conversa")));
+        assert_eq!((&message["kind"], &message["id"]), (&json!("log"), &answer["id"]));
+        assert_eq!(message["text"], format!("olha\n\n{}", answer["block"].as_str().unwrap()));
+        assert_eq!(drawings.pending(), 1);
+    }
+
+    /// Com uma conversa aberta e sem destino escolhido, ninguém recebe.
+    #[tokio::test]
+    async fn sem_destino_so_guarda() {
+        let root = temp("sem-destino");
+        let (a, listen) = testing::daemon(&root).await;
+        let client = DaemonClient::with_home(a.clone(), None).unwrap();
+        assert_eq!(client.poll("s", 1).await, Some(None));
+        assert_eq!(testing::draw(&a, "aqui", Some("outra")).await, Value::Null);
+        assert_eq!(testing::draw(&a, "aqui", None).await, Value::Null);
+        assert_eq!(client.poll("s", 1).await, Some(None));
+        assert_eq!(Drawings::new(&a.dir).pending(), 2);
+        let request = reqwest::Client::new().get(format!("http://{listen}/agents")).header("x-fxpilot-token", a.token().unwrap());
+        let list = request.send().await.unwrap().json::<Value>().await.unwrap();
+        assert_eq!(list["conversations"], json!([{ "session": "s", "title": "agent waiting" }]));
+        assert_eq!(list["server_dir"], agents::slashed(&a.server.dir));
     }
 
     #[test]

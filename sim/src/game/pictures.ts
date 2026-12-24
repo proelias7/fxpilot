@@ -1,11 +1,16 @@
 import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
+import type { Texture as Streamed } from '../geometry/drawable.ts'
+import { joaat } from '../geometry/meta.ts'
 import { contextSetterOf, setterOf, vector } from '../natives.ts'
 import { Duis } from './dui.ts'
+import { props } from '../props.ts'
 
 /** Uma imagem para a página: um arquivo como a resource o traz, ou, com o tamanho, os pontos em RGBA. */
 export interface Picture {
   readonly bytes: Uint8Array
   readonly size?: readonly [width: number, height: number]
+  /** Sem ele, os pontos estão em RGBA; com ele, como o .ytd os guarda, e a placa de vídeo os lê assim. */
+  readonly format?: Streamed['format']
 }
 
 interface Texture {
@@ -31,6 +36,8 @@ export class Pictures {
   readonly #dicts = new Map<number, string>()
   readonly #named = new Map<string, Texture>()
   readonly #textures = new Map<number, Texture>()
+  /** O que os scripts puseram no lugar das texturas de um modelo (AddReplaceTexture), pela que saiu. */
+  readonly #replaced = new Map<string, { readonly dict: number; readonly name: string; readonly by: readonly [dict: string | null, name: string | null] }>()
   /** As páginas que os scripts usam como textura. */
   readonly duis: Duis
   #last = 0
@@ -42,17 +49,37 @@ export class Pictures {
   }
 
   /**
-   * Como a página pede a imagem de uma textura: muda quando ela muda. `dui.` e um número para a que é uma página, e undefined
-   * para as do jogo, que não estão aqui.
+   * Como a página pede a imagem de uma textura: muda quando ela muda. `dui.` e um número para a que é uma página. As que as
+   * resources trazem na pasta stream vão pelo nome; undefined para as do jogo, que não estão aqui.
    */
   find(dict: string | null, name: string | null): string | undefined {
     const texture = this.#named.get(keyOf(dict, name))
     if (texture?.dui !== undefined) return `dui.${texture.dui}`
-    return texture && `${texture.id}.${texture.version}`
+    if (texture !== undefined) return `${texture.id}.${texture.version}`
+    return dict && name && props.brings(dict) ? `${keyOf(dict, name)}.0` : undefined
+  }
+
+  /** Troca a textura `name` do modelo ou do .ytd `dict`; sem `by`, volta a de antes. */
+  replace(dict: string | null, name: string | null, by?: readonly [dict: string | null, name: string | null]): void {
+    const key = keyOf(dict, name)
+    if (by === undefined || keyOf(...by) === key) this.#replaced.delete(key)
+    else this.#replaced.set(key, { dict: joaat(dict ?? ''), name: (name ?? '').toLowerCase(), by })
+  }
+
+  /** As trocas que valem agora, com a imagem de cada uma como a página a pede. */
+  get replaced() {
+    return [...this.#replaced.values()].flatMap(({ dict, name, by }) => {
+      const image = this.find(...by)
+      return image === undefined ? [] : [{ dict, name, image }]
+    })
   }
 
   read(id: string): Picture | undefined {
-    return this.#textures.get(Number.parseInt(id))?.read()
+    const key = id.slice(0, id.lastIndexOf('.'))
+    const slash = key.indexOf('/')
+    if (slash < 0) return this.#textures.get(Number(key))?.read()
+    const texture = props.textureOf(key.slice(0, slash), key.slice(slash + 1))
+    return texture && { bytes: texture.data, size: [texture.width, texture.height], format: texture.format }
   }
 
   #natives(): void {
@@ -110,7 +137,11 @@ export class Pictures {
     set('GetRuntimeTextureHeight', 'int', 'long texture', (id: number) => this.#sizeOf(this.#textures.get(id))[1])
     set('GetRuntimeTexturePitch', 'int', 'long texture', (id: number) => this.#sizeOf(this.#textures.get(id))[0] * 4)
     // 4 x 4 é o que o jogo dá para uma textura que ele não tem.
-    set('GetTextureResolution', 'Vector3', 'char* dict, char* name', (dict: string | null, name: string | null) => vector([...this.#sizeOf(this.#named.get(keyOf(dict, name))), 0]))
+    set('GetTextureResolution', 'Vector3', 'char* dict, char* name', (dict: string | null, name: string | null) => {
+      const key = keyOf(dict, name)
+      const streamed = this.#named.has(key) || !dict || !name ? undefined : props.sizeOf(dict, name)
+      return vector([...(streamed ?? this.#sizeOf(this.#named.get(key))), 0])
+    })
     // As do jogo e as da pasta stream contam como carregadas: um script espera por elas num laço.
     set('HasStreamedTextureDictLoaded', 'BOOL', 'char* dict', () => true)
     set('RequestStreamedTextureDict', 'void', 'char* dict, BOOL now', () => {})

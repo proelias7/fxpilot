@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { PROFILE_FIXES } from './fixes-profile.mjs'
 import { countAtJumps } from './watchdog.mjs'
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
@@ -95,6 +96,30 @@ const FIXES = {
         },`,
     ],
   ],
+  // Atrasado, o relógio rodava todos os quadros perdidos dos players de uma vez, o que atrasava mais ainda: a 200 por segundo,
+  // uma parada curta virava segundos de tela travada. Como no jogo, um quadro atrasado só fica mais longo.
+  'core/engine/clock.ts': [
+    [`every(interval: number, fn: () => void): () => void {`, `every(interval: number, fn: () => void, frame = false): () => void {`],
+    [`const timer: Timer = { interval, fn,`, `const timer: Timer = { frame, interval, fn,`],
+    [
+      `    const end = this.#now + ms
+`,
+      `    const end = this.#now + ms
+    const gap = Math.max(1000 / 60, ms / 4)
+    const skip = (timer, from) => {
+      while (timer.next < from + gap && dueTime(timer.start, timer.interval, timer.runs + 2) <= end) timer.next = dueTime(timer.start, timer.interval, ++timer.runs + 1)
+    }
+    for (const timer of this.#timers) if (timer.frame) skip(timer, this.#now)
+`,
+    ],
+    [
+      `      due.next = dueTime(due.start, due.interval, due.runs + 1)
+`,
+      `      due.next = dueTime(due.start, due.interval, due.runs + 1)
+      if (due.frame) skip(due, this.#now)
+`,
+    ],
+  ],
   // As teclas dos controles vêm de sim/src/controls.ts: o motor só conhece parte delas.
   'core/engine/world/input.ts': [
     [`return CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`, `return this.keys?.get(control) ?? this.axes?.get(control) ?? CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`],
@@ -103,8 +128,50 @@ const FIXES = {
   // O hook de contagem parava a VM antes de cada instrução, e um campo que o motor não zera ligava junto o de linhas: uma
   // ida ao JavaScript por linha de Lua. Quem o liga agora é o próprio módulo (watchdog.mjs).
   'core/lua/state.ts': [[`    this.runtime.exports.fr_sethook(this.L, interval)\n`, ``]],
+  // Quem saía continuava rodando escondido, com os scripts e a memória dele (uns 200 MB), e cada volta somava outro.
+  'core/engine/engine.ts': [
+    [`const name = \`client \${this.#clients.length + 1}\``, `const name = \`client \${(this.connected = (this.connected ?? 0) + 1)}\``],
+    [
+      `this.clock.every(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME, () => client.tick())`,
+      `let stop
+    client.pace = (interval) => {
+      stop?.()
+      stop = this.clock.every(interval, () => client.tick(), true)
+    }
+    client.pace(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME)
+    client.leave = () => {
+      stop()
+      // O JavaScript de todos os processos vive num módulo só, que segura o de quem não se fecha.
+      for (const resource of client.resources) {
+        for (const runtime of resource.runtimes) {
+          if (runtime === resource.runtime) continue
+          client.pushCall(resource, runtime)
+          try {
+            runtime.close()
+          } finally {
+            client.popCall()
+          }
+        }
+      }
+      if (this.#clients.includes(client)) this.#clients.splice(this.#clients.indexOf(client), 1)
+    }
+    client.process = name`,
+    ],
+  ],
   // As resources do player só começam com a loading screen já à vista: elas ocupam o emulador inteiro por segundos.
   'core/engine/session.ts': [
+    // As funções do playerConnecting ficam no servidor para sempre, e cada uma segurava o player que saiu com a memória dele.
+    [
+      `      message: (message) => player.update({ message }),
+      card: (card) => player.update({ card }),
+      resolve: () => this.#allow(player, deferral),
+      reject: (message) => this.#reject(player, message),`,
+      `      message: (message) => who.deref()?.update({ message }),
+      card: (card) => who.deref()?.update({ card }),
+      resolve: () => this.#allow(who.deref()!, deferral),
+      reject: (message) => this.#reject(who.deref()!, message),`,
+    ],
+    [`    const deferral: Deferral = new Deferral(server, {`, `    const who = new WeakRef(player)\n    const deferral: Deferral = new Deferral(server, {`],
     [
       `      client.enqueue(() => {
         for (const resource of added) {`,
@@ -113,6 +180,15 @@ const FIXES = {
     ],
   ],
   'core/engine/resource.ts': [
+    // Carregar os scripts deixa muito lixo (o texto, o compilador, as tabelas de config relidas), e a memória do WebAssembly
+    // só cresce: limpo já, o espaço serve à próxima resource.
+    [
+      `      if (!loaded) this.manager.trace('citizen-scripting-core', \`Failed to load script \${path}.\\n\`)
+    }`,
+      `      if (!loaded) this.manager.trace('citizen-scripting-core', \`Failed to load script \${path}.\\n\`)
+    }
+    if (luaRuntime !== null && this.#runtime === luaRuntime) this.enter(() => luaRuntime.state.collectGarbage(), luaRuntime)`,
+    ],
     [
       `    for (const [path, data] of Object.entries(files)) {
       addFile(own, normalizePath(\`\${this.#root}/\${path}\`), data)
@@ -134,20 +210,31 @@ const FIXES = {
     ],
   ],
 }
+/** O texto de um arquivo do motor com as correções dele. */
+function fixed(code, path) {
+  for (const fixes of [FIXES, PROFILE_FIXES]) {
+    const file = Object.keys(fixes).find((name) => path.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
+    for (const [from, to] of fixes[file] ?? []) {
+      if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor: ${from.trim().split('\n')[0]}`)
+      code = code.replace(from, () => to)
+    }
+  }
+  return code
+}
 const fixes = {
   name: 'fxpilot-fixes',
   enforce: 'pre',
+  // O Lua do motor entra como texto, já pronto quando chega ao transform.
+  load(id) {
+    if (!id.replaceAll('\\', '/').includes('/sim/engine/src/') || !id.endsWith('.lua?raw')) return null
+    const path = id.slice(0, -'?raw'.length)
+    return `export default ${JSON.stringify(fixed(readFileSync(path, 'utf8').replaceAll('\r\n', '\n'), path))}`
+  },
   transform(code, id) {
     if (!id.replaceAll('\\', '/').includes('/sim/engine/src/')) return null
     // Quem usa o fxpilot não conhece o motor: nas mensagens e no banco, é o simulador. O crédito vai na licença.
     code = code.replaceAll('MariaDB-FiveRunner', 'MariaDB-fxpilot').replaceAll("'version_comment', 'FiveRunner'", "'version_comment', 'fxpilot'").replaceAll('FiveRunner', 'the emulator')
-    const file = Object.keys(FIXES).find((name) => id.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
-    if (file === undefined) return { code, map: null }
-    for (const [from, to] of FIXES[file]) {
-      if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor`)
-      code = code.replace(from, () => to)
-    }
-    return { code, map: null }
+    return { code: fixed(code, id), map: null }
   },
 }
 

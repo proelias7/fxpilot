@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Player, drawingFrame, endDrawing, sendDrawing, showDrawing } from "./api";
+import { DrawingView, drawingDelivered, drawingFrame, endDrawing, pasteInChat, sendDrawing, showDrawing } from "./api";
 import Balloon from "./Balloon";
-import { Point, Shape, Tool, fontSize, paint } from "./shapes";
+import { useDestinations } from "./Destination";
+import { Point, Shape, Tool, fontSize, paint, target } from "./shapes";
 
 const TOOLS: { id: Tool; label: string; key: string; icon: string }[] = [
   { id: "pen", label: "Pen", key: "1", icon: "M2.5 11.5c2-6 4-8 5-7s-3 6-1.5 7 3.5-3.5 4.5-3 0 3 3 2" },
@@ -32,18 +33,21 @@ const toBase64 = (blob: Blob) =>
     reader.readAsDataURL(blob);
   });
 
-const NOT_SENT = { sent: false, copied: false, sentTo: null };
+const chatText = (note: string, whose: string) =>
+  `${note || "Look at what I marked on the game screen."}\n\n[Sent from fxpilot: the image is my drawing over the game screen (${whose}). The marks are mine, not part of the game.]`;
 
-type Session = { player: Player; image: HTMLCanvasElement };
+const NOT_SENT = { sent: false, copied: false, sentTo: null, problem: null };
+
+type Session = { views: DrawingView[]; image: HTMLCanvasElement };
 
 /**
- * Conteúdo da janela "draw", que o backend põe exatamente por cima do game encaixado: mostra a imagem
- * congelada dele e deixa desenhar. Enviar entrega imagem e recado ao daemon, de onde o agente os lê.
+ * Conteúdo da janela "draw", que o backend põe exatamente por cima das telas do palco: mostra a imagem
+ * congelada delas e deixa desenhar em qualquer uma. Enviar entrega imagem e recado ao daemon, de onde o agente os lê.
  */
 export default function Draw() {
   const [session, setSession] = useState<Session | null>(null);
   useEffect(() => {
-    const off = listen<Player>("draw-started", async ({ payload: player }) => {
+    const off = listen<DrawingView[]>("draw-started", async ({ payload: views }) => {
       try {
         const buffer = await drawingFrame();
         const [width, height] = new Uint32Array(buffer, 0, 2);
@@ -51,7 +55,7 @@ export default function Draw() {
         image.width = width;
         image.height = height;
         image.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(buffer, 8), width, height), 0, 0);
-        setSession({ player, image });
+        setSession({ views, image });
       } catch {
         void endDrawing(NOT_SENT);
       }
@@ -63,7 +67,7 @@ export default function Draw() {
   return session && <Sheet {...session} />;
 }
 
-function Sheet({ player, image }: Session) {
+function Sheet({ views, image }: Session) {
   const [shapes, setShapes] = useState<Shape[]>([]);
   const [tool, setTool] = useState<Tool>("pen");
   const [color, setColor] = useState(COLORS[0].value);
@@ -73,6 +77,9 @@ function Sheet({ player, image }: Session) {
   const [atTop, setAtTop] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const destinations = useDestinations();
+  // O aviso some quando a pessoa corrige o que faltava.
+  useEffect(() => setError(null), [note, destinations.chosen?.id]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -129,16 +136,25 @@ function Sheet({ player, image }: Session) {
 
   const send = async () => {
     if (sending) return;
+    const drawn = withTyped(shapes);
+    // Sem pedido, o Claude que recebe adivinharia o que fazer; um texto escrito no desenho já é o pedido.
+    if (!note.trim() && !drawn.some((s) => s.tool === "text")) return setError("Not sent: write what you want Claude to do.");
+    const to = destinations.chosen;
+    if (!to) return setError("Not sent: choose which conversation gets it, next to your message.");
     setSending(true);
     setError(null);
-    const k = Math.min(1, MAX_SENT_WIDTH / image.width);
+    // Só a tela em que se desenhou; se foram várias, a imagem inteira, com o nome de cada jogador.
+    const { player, area, whole } = target(drawn, views, image);
+    const k = Math.min(1, MAX_SENT_WIDTH / area.width);
     const out = document.createElement("canvas");
-    out.width = Math.round(image.width * k);
-    out.height = Math.round(image.height * k);
+    out.width = Math.round(area.width * k);
+    out.height = Math.round(area.height * k);
     const ctx = out.getContext("2d")!;
     ctx.scale(k, k);
+    ctx.translate(-area.x, -area.y);
     ctx.drawImage(image, 0, 0);
-    for (const s of withTyped(shapes)) paint(ctx, s, image.width);
+    if (whole) for (const v of views) paint(ctx, { tool: "text", color: "#ffffff", points: [{ x: v.x + 12, y: v.y + 12 }], text: `Player ${v.player}` }, image.width);
+    for (const s of drawn) paint(ctx, s, image.width);
     commitText();
     // A cópia serve a qualquer chat; se o Windows a negar, o envio ao agente segue igual.
     const copied = await navigator.clipboard.write([new ClipboardItem({ "image/png": toBlob(out, "image/png") })]).then(
@@ -146,8 +162,24 @@ function Sheet({ player, image }: Session) {
       () => false,
     );
     try {
-      const { sent_to } = await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim());
-      await endDrawing({ sent: true, copied, sentTo: sent_to ?? null });
+      const { sent_to, path } = await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim(), to.kind === "chat" ? to.id : null);
+      let sentTo = sent_to ?? null;
+      let problem: string | null = null;
+      if (to.kind === "chat" && !sentTo) problem = `"${to.title}" did not answer`;
+      // Conversa na nuvem não tem como pedir o desenho ao daemon: vai pela janela do app.
+      if (to.kind === "window") {
+        const id = path.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
+        // Já conta como entregue: enquanto cola, a tool de outro agente o levaria.
+        await drawingDelivered(id, true).catch(() => undefined);
+        try {
+          if (!copied) throw new Error("Windows did not let fxpilot copy the image");
+          sentTo = await pasteInChat(to.id, to.title, [chatText(note.trim(), whole ? "all players on screen, each one labeled" : `player ${player}`)], true);
+        } catch (e) {
+          await drawingDelivered(id, false).catch(() => undefined);
+          problem = String((e as Error).message ?? e);
+        }
+      }
+      await endDrawing({ sent: true, copied, sentTo, problem });
     } catch (e) {
       setError(`Not sent: ${(e as Error).message ?? e}.${copied ? " The image is on your clipboard, so you can paste it in the chat." : ""}`);
       setSending(false);
@@ -156,7 +188,7 @@ function Sheet({ player, image }: Session) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
       if (e.key === "Escape") return cancel();
       if (inField) return;
       if (e.ctrlKey && e.key.toLowerCase() === "z") setShapes((old) => old.slice(0, -1));
@@ -210,6 +242,7 @@ function Sheet({ player, image }: Session) {
           barAtTop={atTop}
           away={stroke !== null}
           sending={sending}
+          destinations={destinations}
           note={note}
           onNote={setNote}
           onSend={() => void send()}

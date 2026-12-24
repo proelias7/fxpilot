@@ -5,11 +5,15 @@ import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/
 import { apply, fromEuler, headingOf, IDENTITY, toEuler } from '../engine/src/core/engine/world/rotation.ts'
 import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
+import { Attachments } from './game/attachments.ts'
 import { crouched, ragdolled } from './game/peds.ts'
 import { placeOfPart } from './game/vehicles.ts'
 import type { Motion, Posture } from './game/motion.ts'
-import { vehicleBox, vehicleModel } from './models.ts'
+import colours from './colours.json'
+import { vehicleBase, vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
+import { props } from './props.ts'
+import { type Outfits, outfitOf } from './outfits.ts'
 
 type Vec = readonly [number, number, number]
 
@@ -47,8 +51,10 @@ const BONES: Record<number, Vec> = {
   52301: [0.11, -0.02, -0.9], 14201: [-0.11, -0.02, -0.9], 20781: [0.12, 0.12, -0.96], 2108: [-0.12, 0.12, -0.96],
 }
 
+/** As cores de pintura do jogo, com os dados de https://github.com/DurtyFree/gta-v-data-dumps. */
+const rgbOf = (index: number) => [0, 2, 4].map((at) => Number.parseInt((colours[index] ?? colours[0]!).slice(at, at + 2), 16))
+
 const FEMALE = hashString('mp_f_freemode_01')
-const FREEMODE = new Set([hashString('mp_m_freemode_01'), FEMALE])
 
 /** O número do player emulado que é dono de um ped, e como ele está, pelo net id do client dele; sem ele, só o número do próprio client. */
 export type PlayerOf = (netId: number | undefined) => { readonly number: number; readonly posture?: Posture } | undefined
@@ -71,6 +77,8 @@ export class Scene {
   readonly #map: GameMap
   readonly #motion: Motion
   readonly #playerOf: PlayerOf
+  readonly #attachments: Attachments
+  readonly #outfits: Outfits
   readonly #links = new Map<Camera, Link>()
   readonly #game: Camera = { handle: 0, script: '', x: 0, y: 0, z: 0, rotation: IDENTITY, fov: DEFAULT_FOV }
   /** Para onde a câmera do jogo olha, em graus do mundo; sem valor, ela recomeça atrás do player. */
@@ -82,12 +90,14 @@ export class Scene {
   #below = 0
   #left = 0
 
-  constructor(client: ResourceManager, map: GameMap, motion: Motion, playerOf: PlayerOf) {
+  constructor(client: ResourceManager, map: GameMap, motion: Motion, playerOf: PlayerOf, outfits: Outfits) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
     this.#motion = motion
     this.#playerOf = playerOf
+    this.#attachments = new Attachments(client, boneOf)
+    this.#outfits = outfits
     this.#natives(client)
   }
 
@@ -118,9 +128,11 @@ export class Scene {
 
   /** Um frame de `seconds`: a câmera do jogo vai atrás do player, e as presas a alguém, atrás dele. */
   turn(seconds: number): void {
+    this.#attachments.turn()
     const { x, y, z, vehicle } = this.#world.playerPed
     const [sx, sy, sz] = this.#seen
     this.#seen = [x, y, z]
+    this.#outfits.wear(this.#playerOf(undefined)!.number, this.#world.playerPed.appearance, this.#client.time())
     // Depois da câmera de um script ou de um teleporte ela volta para trás do player.
     if (this.#world.cameras.rendered !== undefined || Math.hypot(x - sx, y - sy, z - sz) > JUMP) this.#heading = undefined
     // Dirigindo, ela acompanha a direção do carro.
@@ -148,7 +160,7 @@ export class Scene {
     const [bx, by, bz] = apply(rotation, 0, -back, 0)
     const free = this.#map.empty ? undefined : this.#map.ray([...target], [x + bx, y + by, target[2] + bz])
     const k = free === undefined ? 1 : Math.max(0.1, (free.distance - 0.2) / back)
-    const feet = z + (box ? box[2] : -PED_HEIGHT)
+    const feet = z + (vehicle ? (vehicleBase(vehicle.model) ?? -0.6) : -PED_HEIGHT)
     Object.assign(this.#game, { x: x + bx * k, y: y + by * k, z: Math.max(feet + 0.15, target[2] + bz * k), rotation })
   }
 
@@ -242,17 +254,26 @@ export class Scene {
       ...this.#place(entity),
       type: 'vehicle' as const,
       box: vehicleBox(entity.model) ?? [-1, -2.3, -0.6, 1, 2.3, 0.9],
+      base: vehicleBase(entity.model) ?? -0.6,
+      /** O modelo que uma resource traz, se dá para lê-lo. */
+      shape: props.boxOf(entity.model) === undefined ? '' : props.nameOf(entity.model),
       bike,
       /** Quem vai na moto, do piloto para trás. Num carro ninguém aparece: os vidros são escuros. */
       riders: bike ? [...entity.occupants].sort(([a], [b]) => a - b).map(([, ped]) => this.#ped(ped)) : [],
       paint: parts.customPrimary,
       colour: parts.primaryColour,
+      /** As cores dele, na ordem dos lugares que as partes do modelo citam, a partir do 1. */
+      coats: [
+        parts.customPrimary ?? rgbOf(parts.primaryColour), parts.customSecondary ?? rgbOf(parts.secondaryColour), rgbOf(parts.pearlescentColour),
+        rgbOf(parts.wheelColour), [255, 255, 255], rgbOf(parts.interiorColour), rgbOf(parts.dashboardColour),
+      ],
       doors: [...parts.openDoors],
     }
   }
 
   #ped(entity: ClientEntity) {
-    const { components, props } = entity.appearance
+    /** De qual player emulado é o ped: a roupa dele tem a cor do player até ele a trocar. */
+    const owner = entity === this.#world.playerPed || entity.type === NetObjType.player ? this.#playerOf(entity.owner) : undefined
     return {
       ...this.#place(entity),
       type: 'ped' as const,
@@ -260,20 +281,18 @@ export class Scene {
       ...this.#motion.step(entity),
       air: Math.round(this.#motion.air(entity) * 1000) / 1000,
       landing: Math.round(this.#motion.landing(entity) * 100) / 100,
-      low: crouched(entity) || (entity.type === NetObjType.player && entity.owner !== undefined && this.#playerOf(entity.owner)?.posture?.low === true),
+      low: crouched(entity) || owner?.posture?.low === true,
       female: entity.model === FEMALE,
-      freemode: FREEMODE.has(entity.model),
-      components: Object.fromEntries([...components].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
-      props: Object.fromEntries([...props].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
-      /** De qual player emulado é o ped, para a cor da roupa. */
-      player: entity === this.#world.playerPed || entity.type === NetObjType.player ? this.#playerOf(entity.owner)?.number : undefined,
+      player: owner?.number,
+      /** Qual roupa ele veste, para a cor dela: a de um player conta as que ele já trocou. */
+      outfit: owner === undefined ? hashString(`${entity.model} ${outfitOf(entity.appearance)}`) >>> 0 : this.#outfits.of(owner.number),
     }
   }
 
   /** A altura do chão que a câmera vê: a embaixo de quem está em cena, ou do player se ele está por perto. */
   #floor(camera: Camera, first: ClientEntity | undefined): number {
     const under = (entity: ClientEntity) =>
-      entityTypeOf(entity.type) === EntityType.ped ? this.#motion.place(entity)[2] - PED_HEIGHT - this.#motion.air(entity) : entity.z + (vehicleBox(entity.model)?.[2] ?? -0.6)
+      entityTypeOf(entity.type) === EntityType.ped ? this.#motion.place(entity)[2] - PED_HEIGHT - this.#motion.air(entity) : entity.z + (vehicleBase(entity.model) ?? -0.6)
     if (first !== undefined) return under(first)
     const ped = this.#world.playerPed
     if (Math.hypot(ped.x - camera.x, ped.y - camera.y) < 400) return under(ped.vehicle ?? ped)
