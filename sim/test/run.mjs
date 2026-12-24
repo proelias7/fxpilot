@@ -194,6 +194,8 @@ const fails = async (name, args, part) => {
 const created = async () => (await call('env_status')).sim.start.created.sort()
 await test('na partida, só o que tem definição é criado; o palpite fica pendente', async () => {
   equal(await created(), ['adiada', 'loja', 'loja_log'])
+  // O .js de uma pasta de interface não fala com o banco.
+  equal(await entry('so_na_interface'), undefined)
   const before = await entry('skins_timed_grants')
   equal([before.status, before.origin, before.guess, before.used_by[0].resource, before.used_by[0].file, before.queries.length, 'rows' in before], ['pending', 'guess', true, 'faltando', 'server.lua', 4, false])
   if (!before.create.includes('`skin_ref` VARCHAR(255)')) throw new Error(before.create)

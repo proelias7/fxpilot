@@ -22,6 +22,8 @@ const HARMLESS = new Set([1050, 1060, 1061, 1062, 1091])
 /** Um script maior que isto é pacote minificado, não o que alguém escreveu. */
 const MAX_SCRIPT = 1024 * 1024
 const SKIPPED = new Set(['node_modules', '.git', 'stream'])
+/** O .js de uma pasta de interface roda na NUI, não no banco: o pacote do oxmysql cita `users`. */
+const INTERFACE = /(^|[\\/])(web|ui|nui|html)[\\/]/i
 const DEFINES = /\b(CREATE\s+(?:OR\s+REPLACE\s+)?TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+(?:`?\w+`?\.)?`?([\w$]+)/gi
 
 export interface Resource {
@@ -489,6 +491,7 @@ export class Tables {
         sql.push(...sqlFile(resource, root, path))
         continue
       }
+      if (/\.js$/i.test(path) && INTERFACE.test(relative(root, path))) continue
       let source: string
       try {
         if (statSync(path).size > MAX_SCRIPT) continue
