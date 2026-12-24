@@ -54,14 +54,21 @@ async function enter(player: number): Promise<unknown> {
   const opening: Promise<Screen>[] = []
   try {
     await simulator.connect(player, (client) => {
-      opening.push(Screen.open(simulator, client, devtools, { browser, profile: join(settings.work, `browser-${player}`) }))
+      const screen = Screen.open(simulator, client, devtools, { browser, profile: join(settings.work, `browser-${player}`) })
+      // Pode falhar antes de o player terminar de entrar: sem quem a ouça, a falha derrubaria o simulador.
+      screen.catch(() => {})
+      opening.push(screen)
     })
   } catch (error) {
     // Quem não entrou não fica com o navegador aberto.
     await opening[0]?.then((screen) => screen.close(), () => {})
     throw error
   }
-  const screen = await opening[0]!
+  const screen = await opening[0]!.catch((error: unknown) => {
+    // Sem tela não há player: a próxima tentativa começa do zero.
+    simulator.disconnect(player)
+    throw error
+  })
   screens.set(player, screen)
   await screen.ready()
   return { ok: true, ms: Math.round(performance.now() - started) }
