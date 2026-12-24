@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Player, drawingFrame, endDrawing, sendDrawing, showDrawing } from "./api";
+import { Player, drawingFrame, endDrawing, drawingDelivered, pasteInChat, sendDrawing, showDrawing } from "./api";
 import Balloon from "./Balloon";
 import { Point, Shape, Tool, fontSize, paint } from "./shapes";
 
@@ -32,7 +32,10 @@ const toBase64 = (blob: Blob) =>
     reader.readAsDataURL(blob);
   });
 
-const NOT_SENT = { sent: false, copied: false, sentTo: null };
+const chatText = (note: string, player: number) =>
+  `${note || "Look at what I marked on the game screen."}\n\n[Sent from fxpilot: the image is my drawing over the game screen (player ${player}). The marks are mine, not part of the game.]`;
+
+const NOT_SENT = { sent: false, copied: false, sentTo: null, problem: null };
 
 type Session = { player: Player; image: HTMLCanvasElement };
 
@@ -146,8 +149,20 @@ function Sheet({ player, image }: Session) {
       () => false,
     );
     try {
-      const { sent_to } = await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim());
-      await endDrawing({ sent: true, copied, sentTo: sent_to ?? null });
+      const { sent_to, path } = await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim());
+      let sentTo = sent_to ?? null;
+      let problem: string | null = null;
+      // Nenhuma conversa desta máquina o pegou (a da nuvem não tem como pedir): vai pela janela do app.
+      if (!sentTo && copied) {
+        try {
+          sentTo = await pasteInChat(chatText(note.trim(), player));
+          const id = path.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
+          await drawingDelivered(id).catch(() => undefined);
+        } catch (e) {
+          problem = String((e as Error).message ?? e);
+        }
+      }
+      await endDrawing({ sent: true, copied, sentTo, problem });
     } catch (e) {
       setError(`Not sent: ${(e as Error).message ?? e}.${copied ? " The image is on your clipboard, so you can paste it in the chat." : ""}`);
       setSending(false);
