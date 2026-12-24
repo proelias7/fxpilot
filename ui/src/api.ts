@@ -94,9 +94,9 @@ export type SimScreen = { x: number; y: number; z: number; heading: number; map:
 /** null = o jogador ainda não entrou. Enquanto alguém pergunta, a tela desenha o mundo ao vivo. */
 export const getSimScreen = (player: Player) => call<SimScreen | null>(`/sim/screen?player=${player}`);
 /** Os limites de quadros por segundo da tela em que se joga. */
-export const FPS = [60, 100, 200] as const;
+export const FPS = [30, 60] as const;
 export type Fps = (typeof FPS)[number];
-/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8; `fps` é o limite da tela com o teclado; `textures`, se os mapas das resources vêm com elas. */
+/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8; `fps` é o limite da tela; `textures`, se os mapas das resources vêm com elas. */
 export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true; fps?: Fps; textures?: boolean }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
 
 /** O que o fxpilot inteiro gasta: ele, o emulador e os navegadores das janelas. `cpu` é da máquina toda, em %. */

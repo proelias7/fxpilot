@@ -25,13 +25,10 @@ const TURN = 0.2
 /** Até onde o meio da vista vai ao arrastar: a ilha e Cayo Perico. */
 const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 }
 /**
- * Quadros por segundo com alguém olhando. A tela que está com o teclado vai até o limite que a janela escolheu, e o jogo
- * dela junto. Sem ninguém o mundo não é desenhado, e as NUIs vão a 30, que é o que as animações delas precisam para
- * durar o mesmo tempo.
+ * Quadros por segundo com alguém olhando, enquanto a janela não escolhe 30 ou 60. O jogo de cada player vai no mesmo limite.
+ * Sem ninguém o mundo não é desenhado, e as NUIs vão a 30, que é o que as animações delas precisam para durar o mesmo tempo.
  */
 const [SEEN, UNSEEN] = [60, 30]
-/** Quanto antes da hora, em ms, um quadro é pedido (browser.ts): ele sai na próxima vez que o monitor atualiza. */
-const EARLY = 4
 /** Quantos quadros o mundo fica parado até ser lido menos vezes. */
 const STILL = 60
 
@@ -303,24 +300,18 @@ function paint(shot) {
   canvas.classList.toggle('still', filmed && !world.scene.game)
 }
 
-/** Quantos quadros por segundo quem joga pediu, e os de agora. */
+/** O limite de quadros por segundo que a janela escolheu. */
 let limit = SEEN
-let pace = SEEN
 
 function setPace() {
-  const fps = !watched ? UNSEEN : document.hasFocus() ? limit : Math.min(limit, SEEN)
-  window.__pace = 1000 / fps - EARLY
-  // Sem ninguém olhando, o jogo segue no ritmo de sempre.
-  if (pace !== (pace = Math.max(SEEN, fps))) tell({ type: 'pace', fps: pace })
+  window.__pace = 1000 / (watched ? limit : UNSEEN)
 }
 
 async function watch(on) {
   if (watched === on) return
   watched = on
   setPace()
-  for (let frame = 0; watched; frame++) {
-    // Quando o teclado sai do iframe de uma NUI, a página não recebe evento nenhum.
-    if (frame % 30 === 0) setPace()
+  while (watched) {
     // A vez do próximo já conta enquanto o mundo vem do emulador: um depois do outro, eles não passariam de 60.
     const next = nextFrame()
     if (covered()) await wait(100)
@@ -343,7 +334,10 @@ async function watch(on) {
 /** Uma escolha dos botões da janela. */
 function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent, fps, textures }) {
   if (fps > 0) {
-    limit = fps
+    // Uma janela mais antiga ainda pede 100 ou 200.
+    fps = fps > 30 ? 60 : 30
+    // Sem ninguém olhando, só o desenho cai: o jogo segue no limite escolhido.
+    if (limit !== (limit = fps)) tell({ type: 'pace', fps })
     return setPace()
   }
   if (textures !== undefined) {

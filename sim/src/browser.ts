@@ -22,6 +22,7 @@ import { gameKey } from './keys.ts'
 import { reader } from './aside.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
 import { props as models } from './props.ts'
+import { turns } from './turns.ts'
 import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
 
 /** As resources cuja NUI carregou calada na tela de algum player (root.js). */
@@ -60,21 +61,8 @@ const FRAME_SCRIPT = `(() => {
   // página raiz abre a vez de todas juntas, a cada __pace ms (root.js); o quadro em si continua sendo o do navegador.
   const native = window.requestAnimationFrame.bind(window)
   if (window === window.top) {
-    window.__pace = 29
-    const waiting = new Set()
-    let last = 0
-    let timer
-    const open = () => {
-      timer = undefined
-      native(() => { last = performance.now() })
-      const all = [...waiting]
-      waiting.clear()
-      for (const go of all) go()
-    }
-    window.__turn = (go) => {
-      waiting.add(go)
-      timer ??= setTimeout(open, last + window.__pace - performance.now())
-    }
+    window.__pace = 1000 / 30
+    window.__turn = (${turns})(window, native)
   }
   let turn
   try {
@@ -440,7 +428,7 @@ export class Screen {
     this.#stir()
     if (told.type === 'view') this.#view = told.view
     else if (told.type === 'silent') this.#silent(told.name)
-    else if (told.type === 'pace') this.#simulator.pace(this.#client, Math.max(20, Math.min(240, told.fps)))
+    else if (told.type === 'pace') this.#simulator.pace(this.#client, Math.max(30, Math.min(60, told.fps)))
     else if (told.type === 'covered') this.#covered()
     else if (told.type === 'command') void this.#simulator.typed(this.#client, told.line).then((lines) => this.#tell({ type: 'said', lines }))
     else if (told.type === 'look') this.#client.body.scene.look(told.right, told.down, told.zoom)
