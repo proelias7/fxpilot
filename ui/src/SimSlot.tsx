@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { drawWorld, wholeCity } from "../../sim/src/page/plan.js";
-import { cityTile } from "./cityMap";
+import { cityTile, forgetWanted } from "./cityMap";
 import { Player, World, getSimWorld, joinSim } from "./api";
 
-/** Pixels por metro ao entrar: dá para reconhecer as ruas em volta. */
-const START = 1.2;
-/** De mais perto que isso o desenho da cidade é só borrão; com a colisão do lugar, há o que ver de perto. */
-const CLOSEST = 2.5;
+/** Pixels por metro ao entrar: o tamanho real do desenho da cidade no nível mais detalhado, onde ele é nítido. */
+const START = 0.66;
+/** Mais perto que o dobro disso o desenho vira borrão; com a colisão do lugar, há o que ver de perto. */
+const CLOSEST = 1.3;
 const CLOSEST_WITH_MAP = 40;
 /** Até onde o meio da planta pode ir ao arrastar: a ilha e Cayo Perico. */
 const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 };
@@ -86,7 +86,9 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
     const k = window.devicePixelRatio;
     canvas.width = size.width * k;
     canvas.height = size.height * k;
-    if (world) drawWorld(canvas.getContext("2d")!, world, scale * k, (!follow && center) || world, (zoom, x, y) => cityTile(zoom, x, y, () => setTiles((n) => n + 1)), k);
+    if (!world) return;
+    forgetWanted();
+    drawWorld(canvas.getContext("2d")!, world, scale * k, (!follow && center) || world, (zoom, x, y) => cityTile(zoom, x, y, () => setTiles((n) => n + 1)), k);
   }, [world, scale, center, follow, size, tiles]);
 
   const showCity = () => {
@@ -99,7 +101,7 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
   const toggleFollow = () => {
     setFollow(!follow);
     // Voltando da cidade inteira, o jogador seria só um ponto.
-    if (!follow && scale < 0.4) setWanted(START);
+    if (!follow && scale < 0.3) setWanted(START);
   };
 
   const drag = (event: React.PointerEvent) => {

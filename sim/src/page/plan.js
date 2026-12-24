@@ -26,6 +26,7 @@ function drawCity(g, tile, X, Y, scale) {
   const count = 2 ** zoom
   const left = (i) => Math.round(X(((i / count) * CITY.tile - CITY.x) / CITY.perX))
   const top = (i) => Math.round(Y((CITY.y - (i / count) * CITY.tile) / CITY.perY))
+  g.imageSmoothingQuality = 'high'
   g.fillStyle = CITY.sea
   g.fillRect(0, 0, width, height)
   for (let y = 0; y < count; y++) {
