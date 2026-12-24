@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, openActions, setSimView, undockScreen } from "./api";
+import { Icon, Tool } from "./Icon";
 
 /** O maior 16:9 que cabe na área, em pixels da tela. */
 function rectOf(area: HTMLElement): Rect {
@@ -112,11 +113,30 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
 
   return (
     <section className="slot sim-slot" aria-label={`Player ${player}`} data-player={player} data-docked={screen ? "" : undefined} data-playing={screen?.playing || undefined}>
-      <header className="slot-bar sim-bar">
-        <span className="slot-name">Player {player}</span>
-        {screen?.loading && <span className="sim-coords">Loading the server…</span>}
+      <header className="bar">
+        <span className="slot-name" title={`Player ${player}`}>
+          <Icon name="player" />
+          {player}
+        </span>
+        {screen?.loading && (
+          <span className="sim-loading">
+            <span className="spinner" />
+            Loading…
+          </span>
+        )}
         {screen && !screen.loading && (
-          <span className="sim-place">
+          <>
+            {hosted !== null && (
+              <span
+                className="sim-keys"
+                role="img"
+                data-on={screen.playing || undefined}
+                aria-label={screen.playing ? "Keyboard on" : "Keyboard off"}
+                title={screen.playing ? "Keyboard on: what you type goes to this player. F8 opens the console" : "Keyboard off: click the view to play"}
+              >
+                <Icon name="keyboard" />
+              </span>
+            )}
             <span className="sim-coords" title={`Player position (x, y, z, heading): ${place}`}>
               {place}
             </span>
@@ -126,30 +146,29 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
                 role="img"
                 aria-label="No collision here"
                 title="No collision here: no resource brings a readable map for this place, so walls and floors are unknown"
-              />
+              >
+                <Icon name="warning" />
+              </span>
             )}
-          </span>
-        )}
-        {screen && !screen.loading && hosted !== null && (
-          <span className="sim-keys" data-on={screen.playing || undefined}>
-            {screen.playing ? "Keyboard on, F8 opens the console" : "Click the view to play"}
-          </span>
+          </>
         )}
         <span className="sim-tools">
           {picker}
-          <span role="group" aria-label="View">
-            <button aria-pressed={interfaces} onClick={() => choose({ interfaces: !interfaces })} disabled={!screen} title="Show the script interfaces over the view">
-              Interfaces
-            </button>
-            <button aria-pressed={follow} onClick={() => choose({ follow: true })} disabled={!screen} title="See the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer">
-              Camera
-            </button>
-            <button aria-pressed={!follow} onClick={() => choose({ follow: false })} disabled={!screen} title="See the player from above, on the map. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too">
-              Map
-            </button>
-            <button onClick={() => choose({ city: true })} disabled={!screen} title="Show the whole map">
-              City
-            </button>
+          <span className="tools" role="group" aria-label="View">
+            <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer" pressed={follow} disabled={!screen} onClick={() => choose({ follow: true })}>
+              <Icon name="camera" />
+            </Tool>
+            <Tool label="Map" hint="the player from above. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too" pressed={!follow} disabled={!screen} onClick={() => choose({ follow: false })}>
+              <Icon name="map" />
+            </Tool>
+            <Tool label="City" hint="the whole map" disabled={!screen} onClick={() => choose({ city: true })}>
+              <Icon name="fit" />
+            </Tool>
+          </span>
+          <span className="tools">
+            <Tool label="Interfaces" hint="show the script interfaces over the view" pressed={interfaces} disabled={!screen} onClick={() => choose({ interfaces: !interfaces })}>
+              <Icon name="layers" />
+            </Tool>
           </span>
         </span>
       </header>
@@ -157,7 +176,7 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
         {screen === null && (
           <div className="stage-empty">
             <h2>{up ? `Player ${player} is not in the emulator` : "Emulator stopped"}</h2>
-            <p>Your scripts run here without FiveM, on a copy of your database. The agent starts it when a test needs it.</p>
+            <p>Your scripts run here without FiveM, on a copy of your database.</p>
             <button className="btn primary" onClick={join} disabled={joining}>
               {joining ? "Joining…" : `Join as player ${player}`}
             </button>

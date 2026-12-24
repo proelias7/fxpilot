@@ -1,6 +1,6 @@
 /* Mesmo design system da página do fxpilot (docs/index.html): fundo tinta, linhas brancas finas,
-   um só acento laranja, Nunito e Geist Mono, cantos arredondados e botões em pílula.
-   Verde e vermelho só para estado. */
+   um só acento laranja, Nunito e Geist Mono. Cara de editor: painéis encostados, separados por uma linha,
+   e barras de ícones com o nome na dica. Verde e vermelho só para estado. */
 :root {
   --ground: #0d0f14;
   --panel: #131821;
@@ -21,6 +21,7 @@
   --warning: #f0d28f;
   --error-ground: rgba(255, 123, 138, 0.12);
   --radius: 14px;
+  --bar: 32px; /* altura das barras no topo dos painéis */
 
   --ui: "Nunito", "Segoe UI", system-ui, sans-serif;
   --mono: "Geist Mono", "Cascadia Mono", Consolas, monospace;
@@ -73,22 +74,19 @@ input {
   display: flex;
   flex: 0 0 auto; /* a altura vem da divisória (App.tsx) */
   min-height: 0;
-  gap: 8px;
-  padding: 8px 8px 0;
 }
 
 /* Logs recolhidos: o palco ganha a altura toda e o game encaixado cresce junto. */
 .workspace[data-full] {
   flex: 1 1 auto;
-  padding-bottom: 8px;
 }
 
-/* Divisória arrastável entre o preview e o console; ocupa o vão entre os dois. */
+/* Divisória arrastável entre o preview e o console: uma linha, com folga em volta para o ponteiro. A janela do game
+   cobre o que passar para dentro do palco, então a folga é da própria divisória. */
 .splitter {
   display: grid;
-  place-items: center;
-  flex: 0 0 10px;
-  margin: 0 8px;
+  align-items: center;
+  flex: 0 0 7px;
   cursor: row-resize;
   touch-action: none;
   user-select: none;
@@ -96,17 +94,15 @@ input {
 
 .splitter::before {
   content: "";
-  width: 44px;
-  height: 3px;
-  border-radius: 999px;
+  height: 1px;
   background: var(--line-2);
-  transition: width 150ms, background-color 150ms;
+  transition: height 150ms, background-color 150ms;
 }
 
 .splitter:hover::before,
 .splitter:active::before,
 .splitter:focus-visible::before {
-  width: 88px;
+  height: 3px;
   background: var(--accent);
 }
 
@@ -117,131 +113,183 @@ input {
 .side {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  flex: 0 0 210px;
+  flex: 0 0 196px;
   min-height: 0;
-  overflow: auto;
-}
-
-/* Emulator ou Game: metade da lateral cada. */
-.modes {
-  display: flex;
-  flex: none;
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
   background: var(--panel);
+  border-right: 1px solid var(--line-2);
 }
 
-.modes button {
-  display: inline-flex;
-  flex: 1;
+/* Barra no topo de cada painel; lado a lado, formam uma linha só. */
+.bar {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
+  flex: none;
+  height: var(--bar);
+  padding: 0 4px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line-2);
+}
+
+.icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+/* Botão de barra: só o ícone. */
+.tool {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: 5px;
   background: none;
   color: var(--muted);
+  font-size: 12px;
   font-weight: 700;
-  line-height: 26px;
   cursor: pointer;
 }
 
-.modes button:hover:not(:disabled) {
+.tool:hover:not(:disabled) {
+  background: var(--line);
   color: var(--text);
 }
 
-.modes button[aria-pressed="true"] {
+.tool:active:not(:disabled) {
+  background: var(--line-2);
+}
+
+.tool[aria-pressed="true"] {
   background: rgba(247, 129, 53, 0.14);
   color: var(--accent-hi);
 }
 
+.tools {
+  display: flex;
+  gap: 1px;
+}
+
+/* Emulator ou Game: o que está em uso tem nome, o outro só o ícone. */
+.modes {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+}
+
+.modes button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.modes button:hover:not(:disabled) {
+  background: var(--line);
+  color: var(--text);
+}
+
+.modes button[aria-pressed="true"] {
+  padding-right: 8px;
+  background: none;
+  color: var(--accent-hi);
+}
+
 .modes .dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
   width: 6px;
   height: 6px;
+  border-radius: 50%;
   background: var(--up);
 }
 
 .procs {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex: 1;
+  min-height: 0;
   margin: 0;
-  padding: 0;
+  padding: 4px 0;
+  overflow: auto;
   list-style: none;
 }
 
 .proc {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 9px 8px 9px 13px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--panel);
+  height: 30px;
+  padding: 0 4px 0 9px;
 }
 
-.proc-text {
+.proc:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.proc-id {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   flex: 1;
+  gap: 9px;
   min-width: 0;
+  color: var(--muted);
 }
 
-.dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--down);
-}
-
-.proc[data-state="up"] .dot {
-  background: var(--up);
+.proc[data-up] .proc-id {
+  color: var(--text);
 }
 
 .proc-name {
-  font-weight: 700;
-}
-
-.proc-state {
-  color: var(--muted);
-  font: 11px/1.4 var(--mono);
   overflow: hidden;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.proc-actions {
-  display: flex;
+/* Cada jogador tem a cor dele, a mesma das abas de log. */
+[data-player="1"] {
+  --who: var(--player1);
 }
 
-.side-actions {
+[data-player="2"] {
+  --who: var(--player2);
+}
+
+.proc-icon {
+  position: relative;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
 }
 
-.side-actions .btn {
-  min-width: 0;
-  padding-inline: 8px;
+.proc[data-up] .proc-icon {
+  color: var(--who, var(--text));
 }
 
-/* Botão "Banco de Dados": linha inteira, com ícone. */
-.side-actions .wide {
-  grid-column: 1 / -1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+/* Rodando: o ponto verde no canto do ícone. */
+.proc[data-up] .proc-icon::after {
+  content: "";
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--up);
+  border-radius: 50%;
+  background: var(--up);
+  box-shadow: 0 0 0 1.5px var(--panel);
 }
 
-.side-actions .wide svg {
-  width: 15px;
-  height: 15px;
+.proc[data-external] .proc-icon::after {
+  background: var(--panel);
 }
 
 .btn[aria-pressed="true"] {
@@ -287,7 +335,7 @@ input {
   height: 32px;
   padding: 0 14px;
   border: 1px solid var(--line-2);
-  border-radius: 999px;
+  border-radius: 7px;
   background: transparent;
   font-weight: 600;
   cursor: pointer;
@@ -357,8 +405,9 @@ button:disabled {
 
 .slots {
   display: flex;
-  gap: 8px;
+  gap: 1px;
   height: 100%;
+  background: var(--line-2);
 }
 
 /* O game encaixa em 16:9, centralizado na área do lugar. */
@@ -368,29 +417,27 @@ button:disabled {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border: 1px solid transparent;
   background: #090b0f;
   overflow: hidden;
+}
+
+/* A barra vai até a borda, em linha com a da lateral. */
+.slot > .bar {
+  margin: -1px -1px 0;
 }
 
 .slot[data-docked] {
   border-color: var(--brand);
 }
 
-.slot-bar {
+.slot-name {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 28px;
+  gap: 4px;
   flex: none;
-  padding: 0 10px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-}
-
-.slot-name {
+  padding: 0 6px;
+  color: var(--who);
   font-weight: 700;
 }
 
@@ -402,33 +449,12 @@ button:disabled {
   overflow: auto;
 }
 
-.slot-tools {
-  display: flex;
-  gap: 6px;
-}
-
-.slot-tools .link[aria-pressed="true"] {
-  color: var(--accent);
-  text-decoration: none;
-}
-
-/* Cada jogador do emulador tem a cor dele, a mesma das abas de log. */
 .sim-slot {
   container-type: inline-size;
-  --who: var(--player1);
-}
-
-.sim-slot[data-player="2"] {
-  --who: var(--player2);
-}
-
-.sim-slot .slot-name {
-  flex: none;
-  color: var(--who);
 }
 
 .sim-slot[data-docked] {
-  border-color: var(--line-2);
+  border-color: transparent;
 }
 
 /* O teclado está com ele. */
@@ -436,113 +462,74 @@ button:disabled {
   border-color: var(--who);
 }
 
-.sim-slot[data-playing] .slot-bar {
-  background: color-mix(in srgb, var(--who) 16%, var(--panel));
+.sim-slot[data-playing] .bar {
+  background: color-mix(in srgb, var(--who) 14%, var(--panel));
+  border-bottom-color: var(--who);
 }
 
-.sim-slot .sim-keys[data-on] {
-  color: var(--who);
-}
-
-/* Tudo do emulador numa linha fina: nada pode ficar por cima da janela dele. */
-.sim-bar {
-  height: 24px;
-  gap: 12px;
-  font-size: 12px;
-}
-
-.sim-place {
-  flex: 1;
-  min-width: 0;
+.sim-loading {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  padding: 0 6px;
+  color: var(--muted);
+}
+
+.sim-loading .spinner,
+.tool .spinner {
+  width: 12px;
+  height: 12px;
 }
 
 .sim-coords {
+  min-width: 0;
+  padding: 0 6px;
   overflow: hidden;
   color: var(--muted);
-  font: 11px/1 var(--mono);
-  line-height: 16px;
+  font: 11px/16px var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
   user-select: text;
 }
 
-/* A área em volta é maior que o ponto, para a dica ser fácil de achar. */
+.sim-keys,
 .sim-unknown {
+  display: grid;
+  place-items: center;
   flex: none;
-  width: 14px;
-  height: 14px;
-  background: radial-gradient(circle, var(--accent) 2.5px, transparent 3px);
+  width: 24px;
+  height: 24px;
 }
 
 .sim-keys {
-  flex: none;
-  color: var(--muted);
+  color: var(--down);
 }
 
 .sim-keys[data-on] {
-  color: var(--accent);
+  color: var(--who);
 }
 
-.sim-tools,
-.sim-tools > span {
-  display: flex;
+.sim-unknown {
+  color: var(--accent);
 }
 
 .sim-tools {
+  display: flex;
   flex: none;
-  gap: 8px;
-  margin: 0 -6px 0 auto;
+  margin-left: auto;
 }
 
-.sim-tools button {
-  height: 23px;
-  padding: 0 6px;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.sim-tools button:hover:not(:disabled) {
-  color: var(--text);
-}
-
-.sim-tools button[aria-pressed="true"] {
-  color: var(--accent);
-}
-
-.sim-tools button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.sim-tools button:focus-visible {
-  outline-offset: -2px;
-  border-radius: 4px;
+/* Uma linha entre os grupos de botões. */
+.sim-tools > .tools + .tools {
+  margin-left: 5px;
+  padding-left: 5px;
+  border-left: 1px solid var(--line-2);
 }
 
 /* Lado a lado numa janela estreita, os botões vêm antes do resto. */
-@container (max-width: 620px) {
-  .sim-place,
-  .sim-keys:not([data-on]) {
+@container (max-width: 480px) {
+  .sim-coords {
     display: none;
-  }
-}
-
-@container (max-width: 420px) {
-  .sim-keys {
-    display: none;
-  }
-
-  .sim-tools {
-    gap: 4px;
-  }
-
-  .sim-tools button {
-    padding: 0 3px;
   }
 }
 
@@ -869,15 +856,13 @@ html[data-view] #root {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  margin: 0 8px 8px;
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
   overflow: hidden;
 }
 
 .logs[data-collapsed] {
   flex: 0 0 auto;
+  border-top: 1px solid var(--line-2);
 }
 
 .logs[data-collapsed] .logs-bar {
@@ -966,10 +951,10 @@ html[data-view] #root {
 .filter {
   flex: 1;
   min-width: 90px;
-  height: 26px;
-  padding: 0 12px;
+  height: 24px;
+  padding: 0 8px;
   border: 1px solid var(--line-2);
-  border-radius: 999px;
+  border-radius: 5px;
   background: var(--ground);
 }
 

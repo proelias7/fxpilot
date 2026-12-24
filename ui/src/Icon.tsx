@@ -1,0 +1,66 @@
+import { ReactNode } from "react";
+
+// Traço de 1.3 numa grade de 16, como os ícones por cima do game (GameActions.tsx).
+const ICONS = {
+  start: <path d="M5 3.5v9l7.5-4.5z" fill="currentColor" />,
+  stop: <path d="M4.5 4.5h7v7h-7z" fill="currentColor" />,
+  restart: <path d="M12.5 8a4.5 4.5 0 1 1-1.4-3.25M12.5 3v2.5H10" />,
+  emulator: <path d="M4.5 4.5h7v7h-7zM6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14" />,
+  game: (
+    <>
+      <path d="M5 4.5h6a3.5 3.5 0 0 1 3.4 4.3l-.6 2.6a1.6 1.6 0 0 1-2.8.6L9.8 10.5H6.2L5 12a1.6 1.6 0 0 1-2.8-.6l-.6-2.6A3.5 3.5 0 0 1 5 4.5z" />
+      <path d="M5 6.6v2M4 7.6h2M10.8 7.2h.01M11.9 8.4h.01" />
+    </>
+  ),
+  server: <path d="M3.5 3h9a1 1 0 0 1 1 1v3h-11V4a1 1 0 0 1 1-1zM2.5 9h11v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM5 5h.01M5 11h.01M8 5h3M8 11h3" />,
+  database: (
+    <>
+      <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
+      <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
+    </>
+  ),
+  table: <path d="M2.5 3.5h11v9h-11zM2.5 6.5h11M6.5 6.5v6M2.5 9.5h11" />,
+  player: (
+    <>
+      <circle cx="8" cy="5" r="2.5" />
+      <path d="M3 13.5c.4-2.8 2.4-4.2 5-4.2s4.6 1.4 5 4.2z" />
+    </>
+  ),
+  split: <path d="M2.5 3.5h11v9h-11zM8 3.5v9" />,
+  keyboard: <path d="M2.5 4.5h11a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM4.2 7h.01M6.7 7h.01M9.3 7h.01M11.8 7h.01M5.5 9.3h5" />,
+  layers: <path d="M8 2l5.8 3L8 8 2.2 5zM2.2 8L8 11l5.8-3M2.2 11L8 14l5.8-3" />,
+  camera: <path d="M2.5 4.5h6a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM9.5 7.3l4.5-2.3v6L9.5 8.7" />,
+  map: <path d="M2 4l4-1.5L10 4l4-1.5V12l-4 1.5L6 12l-4 1.5zM6 2.5V12M10 4v9.5" />,
+  fit: <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />,
+  warning: <path d="M8 2.5l6 10.7H2zM8 6.7v3M8 11.4h.01" />,
+  detach: <path d="M9.5 2.5h4v4M13.5 2.5L8 8M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />,
+} satisfies Record<string, ReactNode>;
+
+export type IconName = keyof typeof ICONS;
+
+export function Icon({ name }: { name: IconName }) {
+  return (
+    <svg className="icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+      {ICONS[name]}
+    </svg>
+  );
+}
+
+type ToolProps = {
+  /** O nome do botão: sem texto à vista, ele abre a dica e é o que o leitor de tela diz. */
+  label: string;
+  hint?: string;
+  pressed?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+};
+
+/** Botão de barra de ferramentas: só o ícone, com o nome na dica. */
+export function Tool({ label, hint, pressed, disabled, onClick, children }: ToolProps) {
+  return (
+    <button className="tool" aria-label={label} aria-pressed={pressed} title={hint ? `${label}: ${hint}` : label} disabled={disabled} onClick={onClick}>
+      {children}
+    </button>
+  );
+}

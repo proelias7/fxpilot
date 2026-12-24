@@ -358,7 +358,7 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 ## Emulator and Game modes
 
-fxpilot has two modes. The agent picks one by context and prefers Emulator; the window follows its choice, and you can switch at the top of the sidebar. Switching starts and stops nothing.
+fxpilot has two modes. The agent picks one by context and prefers Emulator; the window follows its choice, and you can switch at the top of the sidebar. The buttons of the window are icons: point at one to see its name. Switching starts and stops nothing.
 
 | Mode | `env` | What runs | Use it for |
 |---|---|---|---|

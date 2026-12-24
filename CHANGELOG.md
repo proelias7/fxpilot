@@ -37,6 +37,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Alterado
 
+- Interface: aparência de editor. A lateral virou uma lista fina de ícones com o estado no próprio ícone, os botões de iniciar, reiniciar e parar tudo foram para a barra do topo, e o cabeçalho do preview troca os textos por ícones. O nome e a explicação de cada um aparecem ao passar o mouse. O banco abre pelo ícone de tabela na linha Database, com ele rodando.
 - Interface: Control e Draw saíram da lateral e viraram ícones transparentes por cima do jogo encaixado, no canto superior esquerdo. Com o Control ativo, eles dão lugar por alguns segundos ao lembrete de como sair (Ctrl+Alt) e não recebem o mouse; no Draw, não aparecem na imagem.
 - As tools sem `env` agora agem no emulador (`"sim"`); para o FiveM, o servidor e o banco de verdade, passe `env: "game"`.
 - As descrições das tools e as instruções do MCP mandam abrir servidor e FiveM só pelo fxpilot (nunca `FiveM.exe`, `fivem://` ou o `.bat`) e conferir `interface`.

@@ -1,21 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
 import GameSlot from "./GameSlot";
+import { Icon, IconName, Tool } from "./Icon";
 import SimSlot from "./SimSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
 import UpdateBar from "./Update";
 
-const PROCS: { id: Proc; label: string }[] = [
-  { id: "db", label: "Database" },
-  { id: "server", label: "Server" },
-  { id: "client", label: "FiveM" },
-  { id: "client2", label: "FiveM, player 2" },
+const PROCS: { id: Proc; label: string; icon: IconName; player?: Player }[] = [
+  { id: "db", label: "Database", icon: "database" },
+  { id: "server", label: "Server", icon: "server" },
+  { id: "client", label: "FiveM", icon: "game", player: 1 },
+  { id: "client2", label: "FiveM 2", icon: "game", player: 2 },
 ];
 
-const MODES: { id: Mode; label: string; title: string }[] = [
-  { id: "emulator", label: "Emulator", title: "An emulated server runs your scripts, without FiveM" },
-  { id: "game", label: "Game", title: "The real database, server and FiveM" },
+const MODES: { id: Mode; label: string; icon: IconName; title: string }[] = [
+  { id: "emulator", label: "Emulator", icon: "emulator", title: "An emulated server runs your scripts, without FiveM" },
+  { id: "game", label: "Game", icon: "game", title: "The real database, server and FiveM" },
 ];
 
 const SOURCES: { id: Source; label: string; empty: string }[] = [
@@ -41,10 +42,10 @@ const EMPTY_SIM: Record<Source, string> = {
 
 /** De quem são as telas no palco do emulador. */
 type SimPlayers = "1" | "2" | "both";
-const SIM_PLAYERS: { id: SimPlayers; label: string; title: string; players: Player[] }[] = [
-  { id: "1", label: "P1", title: "Show player 1", players: [1] },
-  { id: "2", label: "P2", title: "Show player 2", players: [2] },
-  { id: "both", label: "P1 + P2", title: "Show both players side by side", players: [1, 2] },
+const SIM_PLAYERS: { id: SimPlayers; label: string; players: Player[] }[] = [
+  { id: "1", label: "Show player 1", players: [1] },
+  { id: "2", label: "Show player 2", players: [2] },
+  { id: "both", label: "Show both players side by side", players: [1, 2] },
 ];
 
 // O jogador 2 é opcional: "Start all" e "Restart all" cuidam só do ambiente principal.
@@ -86,42 +87,43 @@ function Line({ raw }: { raw: string }) {
   );
 }
 
-const ICONS: Record<Action, string> = {
-  start: "M5 3.5v9l7.5-4.5z",
-  stop: "M4.5 4.5h7v7h-7z",
-  restart: "M12.5 8a4.5 4.5 0 1 1-1.4-3.25M12.5 3v2.5H10",
-};
 const ACTION_LABEL: Record<Action, string> = { start: "Start", stop: "Stop", restart: "Restart" };
 
-function ActionButton({ action, name, busy, onRun }: { action: Action; name: string; busy: boolean; onRun: () => void }) {
-  return (
-    <button className="icon-btn" disabled={busy} onClick={onRun} title={`${ACTION_LABEL[action]} ${name}`} aria-label={`${ACTION_LABEL[action]} ${name}`}>
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d={ICONS[action]} fill={action === "restart" ? "none" : "currentColor"} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </button>
-  );
-}
+type RowProps = {
+  label: string;
+  icon: IconName;
+  player?: Player;
+  /** Sem ele, o daemon ainda não disse nada. */
+  state?: string;
+  up: boolean;
+  /** Iniciado por fora do fxpilot: o ponto de estado fica vazado. */
+  external?: boolean;
+  busy: boolean;
+  startDisabled?: boolean;
+  onRun: (action: Action) => void;
+  /** Botões a mais, antes dos de iniciar e parar. */
+  children?: ReactNode;
+};
 
-/** Uma linha da lateral. Sem `state`, o daemon ainda não disse nada. */
-function ProcRow({ label, state, up, offline, busy, startDisabled, onRun }: { label: string; state?: string; up: boolean; offline: boolean; busy: boolean; startDisabled?: boolean; onRun: (action: Action) => void }) {
+/** Uma linha da lateral: o estado está no ícone, e por extenso na dica. */
+function ProcRow({ label, icon, player, state = "unknown", up, external, busy, startDisabled, onRun, children }: RowProps) {
+  const action = (a: Action, disabled = busy) => (
+    <Tool label={`${ACTION_LABEL[a]} ${label}`} disabled={disabled} onClick={() => onRun(a)}>
+      <Icon name={a} />
+    </Tool>
+  );
   return (
-    <li className="proc" data-state={!state ? "unknown" : up ? "up" : "down"}>
-      <span className="dot" aria-hidden="true" />
-      <span className="proc-text">
+    <li className="proc" data-up={up || undefined} data-external={external || undefined} data-player={player}>
+      <span className="proc-id" title={`${label}: ${state}`}>
+        <span className="proc-icon">
+          <Icon name={icon} />
+        </span>
         <span className="proc-name">{label}</span>
-        <span className="proc-state">{state ?? (offline ? "unknown" : "…")}</span>
+        <span className="sr-only">{state}</span>
       </span>
-      <span className="proc-actions">
-        {up ? (
-          <>
-            <ActionButton action="restart" name={label} busy={busy} onRun={() => onRun("restart")} />
-            <ActionButton action="stop" name={label} busy={busy} onRun={() => onRun("stop")} />
-          </>
-        ) : (
-          <ActionButton action="start" name={label} busy={busy || !state || !!startDisabled} onRun={() => onRun("start")} />
-        )}
-      </span>
+      {children}
+      {up && action("restart")}
+      {up ? action("stop") : action("start", busy || state === "unknown" || !!startDisabled)}
     </li>
   );
 }
@@ -397,54 +399,55 @@ export default function App() {
         style={logsOpen ? { flexBasis: `clamp(${SPLIT_MIN_PX}px, ${split}%, calc(100% - ${SPLIT_MIN_PX}px))` } : undefined}
       >
         <aside className="side" aria-label="Processes">
-          <div className="modes" role="group" aria-label="Mode">
-            {MODES.map((m) => {
-              // O que ficou rodando no outro modo não pode sumir de vista.
-              const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
-              return (
-                <button key={m.id} aria-pressed={mode === m.id} disabled={!known} onClick={() => switchMode(m.id)} title={left ? `${m.title}. Still running` : m.title}>
-                  {m.label}
-                  {left && <span className="dot" role="img" aria-label="Still running" />}
-                </button>
-              );
-            })}
-          </div>
+          <header className="bar">
+            <div className="modes" role="group" aria-label="Mode">
+              {MODES.map((m) => {
+                // O que ficou rodando no outro modo não pode sumir de vista.
+                const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
+                return (
+                  <button key={m.id} aria-pressed={mode === m.id} aria-label={left ? `${m.label}, still running` : m.label} disabled={!known} onClick={() => switchMode(m.id)} title={`${m.label}: ${m.title}${left ? ". Still running" : ""}`}>
+                    <Icon name={m.icon} />
+                    {m.id === mode && m.label}
+                    {left && <span className="dot" />}
+                  </button>
+                );
+              })}
+            </div>
+            <Tool label={busy ? "Please wait" : everyUp ? "Restart all" : "Start all"} disabled={busy !== null || !known} onClick={() => (emulated ? runSim : run)("all", everyUp ? "restart" : "start")}>
+              {busy ? <span className="spinner" /> : <Icon name={everyUp ? "restart" : "start"} />}
+            </Tool>
+            <Tool label="Stop all" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => (emulated ? runSim : run)("all", "stop")}>
+              <Icon name="stop" />
+            </Tool>
+          </header>
           <ul className="procs">
             {emulated ? (
               <>
-                <ProcRow label="Server" state={!known ? undefined : simUp ? "emulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
+                <ProcRow label="Server" icon="server" state={!known ? undefined : simUp ? "emulated" : "stopped"} up={simUp} busy={busy !== null} onRun={(a) => runSim("server", a)} />
                 {([1, 2] as const).map((n) => (
-                  <ProcRow key={n} label={`Player ${n}`} state={!known ? undefined : inSim(n) ? "inside" : "stopped"} up={inSim(n)} offline={!!offline} busy={busy !== null} onRun={(a) => runSim(n, a)} />
+                  <ProcRow key={n} label={`Player ${n}`} icon="player" player={n} state={!known ? undefined : inSim(n) ? "inside" : "stopped"} up={inSim(n)} busy={busy !== null} onRun={(a) => runSim(n, a)} />
                 ))}
               </>
             ) : (
-              PROCS.map(({ id, label }) => {
+              PROCS.map(({ id, label, icon, player }) => {
                 const p = known?.[id];
                 // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
-                const state = p && (!p.running ? "stopped" : p.owned || !["db", "server"].includes(id) ? "running" : "running, external");
+                const external = !!p?.running && !p.owned && ["db", "server"].includes(id);
+                const state = p && (!p.running ? "stopped" : external ? "running, started outside fxpilot" : "running");
                 // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
                 const waitsPlayer1 = id === "client2" && !player1Up;
-                return <ProcRow key={id} label={label} state={state} up={p?.running ?? false} offline={!!offline} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)} />;
+                return (
+                  <ProcRow key={id} label={label} icon={icon} player={player} state={state} up={p?.running ?? false} external={external} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)}>
+                    {id === "db" && p?.running && (
+                      <Tool label="Open database" hint="HeidiSQL, already connected to the server database" onClick={openEditor}>
+                        <Icon name="table" />
+                      </Tool>
+                    )}
+                  </ProcRow>
+                );
               })
             )}
           </ul>
-          <div className="side-actions">
-            <button className="btn" disabled={busy !== null || !known} onClick={() => (emulated ? runSim : run)("all", everyUp ? "restart" : "start")}>
-              {busy ? "Please wait…" : everyUp ? "Restart all" : "Start all"}
-            </button>
-            <button className="btn" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => (emulated ? runSim : run)("all", "stop")}>
-              Stop all
-            </button>
-            {!emulated && (
-              <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
-                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
-                  <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
-                  <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
-                </svg>
-                Database
-              </button>
-            )}
-          </div>
         </aside>
 
         <main className="stage">
@@ -458,11 +461,11 @@ export default function App() {
                   onNotice={onNotice}
                   picker={
                     i === 0 && (
-                      <span role="group" aria-label="Players on screen">
+                      <span className="tools" role="group" aria-label="Players on screen">
                         {SIM_PLAYERS.map((v) => (
-                          <button key={v.id} aria-pressed={simPlayers === v.id} title={v.title} onClick={() => setSimPlayers(v.id)}>
-                            {v.label}
-                          </button>
+                          <Tool key={v.id} label={v.label} pressed={simPlayers === v.id} onClick={() => setSimPlayers(v.id)}>
+                            {v.id === "both" ? <Icon name="split" /> : v.id}
+                          </Tool>
                         ))}
                       </span>
                     )

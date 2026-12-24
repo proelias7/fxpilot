@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ClientState, Player, dockGame, inTauri, openActions, previewGame, undockGame } from "./api";
+import { Icon, Tool } from "./Icon";
 
 type Props = {
   player: Player;
@@ -127,14 +128,27 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
   };
 
   return (
-    <section className="slot" aria-label={`Player ${player}`} data-docked={docked || previewing ? "" : undefined}>
+    <section className="slot" aria-label={`Player ${player}`} data-player={player} data-docked={docked || previewing ? "" : undefined}>
       {(named || previewing) && (
-        <header className="slot-bar">
-          <span className="slot-name">{named ? `Player ${player}` : "Loading"}</span>
+        <header className="bar">
+          {named && (
+            <span className="slot-name" title={`Player ${player}`}>
+              <Icon name="player" />
+              {player}
+            </span>
+          )}
           {previewing && (
-            <button className="link" onClick={release} title="Moves FiveM back to its own window so you can use its menu">
-              Show game window
-            </button>
+            <>
+              <span className="sim-loading">
+                <span className="spinner" />
+                Loading…
+              </span>
+              <span className="sim-tools">
+                <Tool label="Show game window" hint="moves FiveM back to its own window so you can use its menu" onClick={release}>
+                  <Icon name="detach" />
+                </Tool>
+              </span>
+            </>
           )}
         </header>
       )}
