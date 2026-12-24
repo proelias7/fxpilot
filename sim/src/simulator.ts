@@ -20,6 +20,7 @@ import { Database, readable } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap } from './geometry/map.ts'
 import { carryColors, type Entry, Log } from './log.ts'
+import { Tables } from './tables.ts'
 import { ServerNatives } from './game/server.ts'
 import { learnWeapons } from './game/weapons.ts'
 import { learnVehicles, ModelNames } from './models.ts'
@@ -59,6 +60,8 @@ export interface SimulatorOptions {
   readonly seed: string | undefined
   /** Por que o banco simulado está sem a cópia do real. */
   readonly seedProblem: string | undefined
+  /** Cria, só na memória, as tabelas que os scripts usam e o banco não tem. */
+  readonly createTables: boolean
   /** Os do player de verdade, para o simulado achar os personagens dele no banco. Vazio: um player novo. */
   readonly identifiers: readonly string[]
   readonly map: boolean
@@ -110,10 +113,11 @@ export class Simulator {
   readonly engine: Engine
   readonly map: GameMap
   readonly database: Database
+  readonly tables: Tables
   readonly serverLog: Log
   /** O que o simulador finge: natives que não fazem nada aqui e o que elas devolvem. */
   readonly notes: Log
-  readonly started: { resources: number; ms: number; seedErrors: string[] } = { resources: 0, ms: 0, seedErrors: [] }
+  readonly started: { resources: number; ms: number; seedErrors: string[]; readonly created: string[] }
   readonly #options: SimulatorOptions
   readonly #files: ServerFiles
   readonly #clients = new Map<number, Client>()
@@ -135,6 +139,17 @@ export class Simulator {
     this.engine = engine
     this.map = map
     this.database = parts.database
+    const tables = parts.tables
+    this.tables = tables
+    this.started = {
+      resources: 0,
+      ms: 0,
+      seedErrors: [],
+      // Um getter: o env_status vê também o que for criado depois da partida.
+      get created() {
+        return tables.created
+      },
+    }
     this.serverLog = parts.serverLog
     this.notes = parts.notes
     this.#clientLogs = parts.clientLogs
@@ -162,6 +177,18 @@ export class Simulator {
       return promise
     }
     const database = new Database()
+    let running: Simulator | undefined
+    const tables = new Tables(
+      database,
+      options.createTables,
+      options.dir,
+      () => (running === undefined ? [] : running.#started(true)),
+      (text) => {
+        serverLog.push({ channel: 'emulador', text })
+        // O agente não lê daqui o console do servidor: a linha vai também para o log do emulador.
+        notes.push({ channel: 'emulador', text })
+      },
+    )
     /** Endereços que os scripts já tentaram: cada um é avisado uma vez. */
     const blocked = new Set<string>()
     const seedErrors: string[] = []
@@ -202,13 +229,16 @@ export class Simulator {
           track(
             open(connection).then((client) => {
               database.opened(client)
-              if (options.seed === undefined) return client
+              if (options.seed === undefined) return tables.wrap(client)
               seedErrors.push(...client.seed([{ path: 'seed', sql: readable(readFileSync(options.seed, 'utf8')) }]))
               notes.push({
                 channel: 'server oxmysql',
-                text: "the database is a copy of the real one, so the .sql files of the resources did not run: a table or column missing here is missing there too. To try one of those files, run it with db_query.",
+                text: options.createTables
+                  ? "the database is a copy of the real one, so the .sql files of the resources did not run. A table missing there is created here only, and listed by db_tables; a column missing here is missing there too. To try one of those files, run it with db_query."
+                  : "the database is a copy of the real one, so the .sql files of the resources did not run: a table or column missing here is missing there too. To try one of those files, run it with db_query.",
               })
-              return Object.assign(client, { seeded: true })
+              Object.assign(client, { seeded: true })
+              return tables.wrap(client)
             }),
           ),
       },
@@ -217,9 +247,10 @@ export class Simulator {
     const simulator = new Simulator(
       engine,
       new GameMap(),
-      { database, serverLog, notes, clientLogs, pending, files },
+      { database, tables, serverLog, notes, clientLogs, pending, files },
       options,
     )
+    running = simulator
     simulator.#survive(() => {
       server.scanResources()
       server.addResource('agent_bridge', { files: options.bridge })
@@ -240,6 +271,7 @@ export class Simulator {
     const folders = simulator.#started().map(({ path }) => path)
     learnVehicles(folders)
     learnWeapons(folders)
+    simulator.#survey(false)
     simulator.started.seedErrors.push(...seedErrors)
     simulator.started.resources = simulator.#started().length
     simulator.started.ms = Math.round(performance.now() - begin)
@@ -252,10 +284,10 @@ export class Simulator {
     return this.#clients
   }
 
-  /** Resources no ar, com a pasta delas no disco. */
-  #started(): { name: string; path: string }[] {
+  /** Resources no ar (e, com `starting`, as que estão subindo), com a pasta delas no disco. */
+  #started(starting = false): { name: string; path: string }[] {
     return [...this.engine.server.resources]
-      .filter(({ state }) => state === 'started')
+      .filter(({ state }) => state === 'started' || (starting && state === 'starting'))
       .map(({ name, path }) => ({ name, path: join(this.#options.dir, normalizePath(path)) }))
   }
 
@@ -308,14 +340,16 @@ export class Simulator {
   async command(line: string): Promise<string> {
     const from = this.serverLog.cursor
     const { server } = this.engine
+    const [name, target] = line.trim().split(/\s+/)
+    const reloads = /^(refresh|ensure|restart|start)$/i.test(name ?? '')
     this.#survive(() => {
-      const [name, target] = line.trim().split(/\s+/)
-      if (/^(refresh|ensure|restart|start)$/i.test(name ?? '')) this.#reload(target?.replaceAll('"', ''))
+      if (reloads) this.#reload(target?.replaceAll('"', ''))
       server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
     })
     const until = this.engine.clock.now + 50
     this.#touch()
     while (this.engine.clock.now < until && this.crash === undefined && !this.#stopped) await sleep(1)
+    if (reloads) this.#survey(true)
     this.serverLog.flush()
     return this.serverLog.since(from).lines.join('\n')
   }
@@ -324,8 +358,18 @@ export class Simulator {
   #reload(name: string | undefined): void {
     const { server } = this.engine
     const resource = name === undefined ? undefined : server.getResource(name)
+    this.tables.forget(resource === undefined ? undefined : join(this.#options.dir, normalizePath(resource.path)))
     const changed = this.#files.changed(resource === undefined ? '' : normalizePath(resource.path))
     if (server.files instanceof MemoryFileSystem) for (const path of changed) server.files.refresh(path)
+  }
+
+  /** Uma falha aqui é do emulador, e não pode impedir o servidor de subir. */
+  #survey(reloaded: boolean): void {
+    try {
+      this.tables.survey(reloaded)
+    } catch (error) {
+      this.serverLog.push({ channel: 'emulador', text: `^1não conferi as tabelas que faltam: ${error instanceof Error ? error.message : String(error)}` })
+    }
   }
 
   /** Um pedido da NUI de um client. */
@@ -426,6 +470,7 @@ export class Simulator {
 
 interface Parts {
   readonly database: Database
+  readonly tables: Tables
   readonly serverLog: Log
   readonly notes: Log
   readonly clientLogs: Map<string, Log>
