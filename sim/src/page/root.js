@@ -415,11 +415,12 @@ function show(fps) {
   }))
 }
 
-// O mouse preso na tela, como no jogo: um clique o prende, ele gira a câmera sem botão apertado, e os botões são só do jogo.
+// O mouse preso na tela, como no jogo: ele gira a câmera sem botão apertado, e os botões são só do jogo. Como no modo Game,
+// só o ícone Control o prende (ui/src/GameActions.tsx): um clique na tela é só um clique.
 /** Quem testa quer o mouse preso, mesmo que agora uma interface, o console ou o mapa o tenha soltado por um tempo. */
 let wanted = false
-/** Um pedido ao navegador está no ar, ou ele não deixa prender o mouse: aí vale arrastar. */
-let [asking, refused] = [false, false]
+/** Um pedido ao navegador está no ar. */
+let asking = false
 /** Antes desta hora não adianta pedir de novo: `Infinity` espera uma tecla ou um clique, sem os quais o navegador o nega. */
 let again = 0
 /** Uma interface está com o cursor (SetNuiFocus). */
@@ -430,6 +431,8 @@ const ours = () => watched && world !== undefined && !onMap() && !typing() && !p
 
 /** Prende ou solta o mouse, conforme o que está na tela. */
 async function hold() {
+  control.hidden = !watched || locked() || onMap() || covered()
+  control.ariaPressed = String(wanted)
   if (locked() && !ours()) return letGo()
   if (!wanted || locked() || asking || performance.now() < again || !ours()) return
   asking = true
@@ -444,7 +447,8 @@ async function hold() {
     console.debug(error)
     const active = navigator.userActivation.isActive
     again = active ? performance.now() + 250 : Infinity
-    refused = active && error.name !== 'SecurityError'
+    // Este navegador não prende o mouse: o ícone continua lá, solto.
+    if (active && error.name !== 'SecurityError') wanted = false
   } finally {
     asking = false
   }
@@ -461,6 +465,7 @@ let leaving = false
 function release() {
   wanted = false
   if (locked()) letGo()
+  void hold()
 }
 
 /** Uma interface ganhou ou perdeu o cursor. */
@@ -469,14 +474,24 @@ function shared(on) {
   void hold()
 }
 
-const hint = document.querySelector('#hint')
+const [control, hint] = ['#control', '#hint'].map((id) => document.querySelector(id))
+// O teclado fica com quem estava, o jogo ou uma interface: com ele no ícone, o espaço de pular o apertaria.
+control.addEventListener('mousedown', (event) => event.preventDefault())
+control.addEventListener('click', () => {
+  // Com uma interface aberta, ele desiste de ter o mouse de volta quando ela fechar.
+  if (wanted && !ours()) return release()
+  wanted = true
+  again = 0
+  void hold()
+})
 document.addEventListener('pointerlockchange', () => {
   document.body.classList.toggle('locked', locked())
   if (locked()) {
-    leaving = refused = false
+    leaving = false
+    control.hidden = true
     clearTimeout(hint.timer)
     hint.hidden = false
-    hint.timer = setTimeout(() => (hint.hidden = true), 3500)
+    hint.timer = setTimeout(() => (hint.hidden = true), 5000)
     if (!ours()) letGo()
     return
   }
@@ -531,12 +546,6 @@ const holding = new Map()
 canvas.addEventListener('mousedown', ({ button, clientX, clientY }) => {
   const code = BUTTONS[button]
   if (code === undefined || onMap()) return
-  // O clique que prende o mouse é só para isso: ninguém quer atirar ao voltar para o jogo.
-  if (!locked() && !refused && ours()) {
-    wanted = true
-    again = 0
-    return void hold()
-  }
   const held = { clientX, clientY, sent: false }
   held.send = () => {
     clearTimeout(held.timer)
