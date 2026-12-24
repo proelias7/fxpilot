@@ -1,11 +1,15 @@
-import type { DatabaseClient, DatabaseConnection } from '../engine/src/core/db/client.ts'
+import type { DatabaseClient, DatabaseConnection, StatementResult } from '../engine/src/core/db/client.ts'
 
 const MAX_ROWS = 500
 
+type Value = string | Uint8Array | null
+
+/** Uma tabela guardada: os valores são o texto do protocolo, que volta ao banco como estava, e não o que um script leria. */
 interface Table {
   readonly name: string
   readonly create: string
-  readonly rows: readonly Record<string, unknown>[]
+  readonly columns: readonly string[]
+  readonly rows: readonly (readonly Value[])[]
 }
 
 const quoted = (name: string) => `\`${name.replaceAll('`', '``')}\``
@@ -60,7 +64,14 @@ export class Database {
       )
       return names.map((table): Table => {
         const created = (connection.query(`SHOW CREATE TABLE ${quoted(table)}`) as Record<string, string>[])[0]!
-        return { name: table, create: created['Create Table']!, rows: connection.query(`SELECT * FROM ${quoted(table)}`) as Record<string, unknown>[] }
+        const { columns, rows } = connection.statement(`SELECT * FROM ${quoted(table)}`, []) as Extract<StatementResult, { rows: unknown }>
+        const bytes = columns.map(({ binary }) => binary)
+        return {
+          name: table,
+          create: created['Create Table']!,
+          columns: columns.map((column) => column.name),
+          rows: bytes.includes(true) ? rows.map((row) => row.map((value, i) => (bytes[i] && value !== null ? Uint8Array.from(value, (char) => char.charCodeAt(0)) : value))) : rows,
+        }
       })
     })
     this.#snapshots.set(name, tables)
@@ -73,16 +84,11 @@ export class Database {
     this.#with((connection) => {
       connection.query('SET FOREIGN_KEY_CHECKS = 0')
       try {
-        for (const { name: table, create, rows } of tables) {
+        for (const { name: table, create, columns, rows } of tables) {
           connection.query(`DROP TABLE IF EXISTS ${quoted(table)}`)
           connection.query(create)
-          for (const row of rows) {
-            const columns = Object.keys(row)
-            connection.query(
-              `INSERT INTO ${quoted(table)} (${columns.map(quoted).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
-              Object.values(row),
-            )
-          }
+          const insert = `INSERT INTO ${quoted(table)} (${columns.map(quoted).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`
+          for (const row of rows) connection.execute(insert, row)
         }
       } finally {
         connection.query('SET FOREIGN_KEY_CHECKS = 1')
