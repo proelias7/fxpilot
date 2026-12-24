@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { joaat } from '../src/geometry/meta.ts'
 import { boxYbn, ymap } from './meta.ts'
 import { boxYdr } from './ydr.ts'
 import { ytd } from './ytd.mjs'
@@ -31,14 +32,23 @@ writeFileSync(mapFile, mapa([3000, 3005, 10]))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ydr'), boxYdr([-20, -20, -1], [20, 20, 0], 0x07e0))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ybn'), boxYbn([2980, 2980, 9], [3020, 3020, 10]))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/caixa_vermelha.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
-// Um pacote de armas que o server.cfg não sobe: o segundo fuzil é o que os scripts dão.
-mkdirSync(join(dir, 'server/resources/[demo]/pacote/meta/armas'), { recursive: true })
-writeFileSync(join(dir, 'server/resources/[demo]/pacote/fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\n-- data_file 'WEAPONINFO_FILE' 'meta/velho.meta'\ndata_file 'WEAPONINFO_FILE' 'meta/**/*_armas.meta'\ndata_file('WEAPONCOMPONENTSINFO_FILE')('meta/pentes.meta')\n")
+// Um pacote de armas que o server.cfg não sobe: só vale depois do ensure, e o que ele troca na pistola some com o stop.
+mkdirSync(join(dir, 'server/resources/[demo]/arsenal/meta/armas'), { recursive: true })
+writeFileSync(join(dir, 'server/resources/[demo]/arsenal/fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\n-- data_file 'WEAPONINFO_FILE' 'meta/velho.meta'\ndata_file 'WEAPONINFO_FILE' 'meta/**/*_armas.meta'\ndata_file('WEAPONCOMPONENTSINFO_FILE')('meta/pentes.meta')\n")
 const fuzil = (name, damage) => `<Item type="CWeaponInfo"><Name>${name}</Name><DamageType>BULLET</DamageType><FireType>INSTANT_HIT</FireType><Group>GROUP_RIFLE</Group><AmmoInfo ref="AMMO_RIFLE" /><ClipSize value="40" /><Damage value="${damage}" /><TimeBetweenShots value="0.1" /><WeaponRange value="120" /></Item>`
-writeFileSync(join(dir, 'server/resources/[demo]/pacote/meta/armas/novas_armas.meta'), fuzil('WEAPON_FUZILAZUL', 11) + fuzil('WEAPON_FUZILROSA', 21) + fuzil('WEAPON_PISTOL', 1))
-writeFileSync(join(dir, 'server/resources/[demo]/pacote/meta/velho.meta'), fuzil('WEAPON_FUZILVELHO', 31))
-writeFileSync(join(dir, 'server/resources/[demo]/pacote/meta/pentes.meta'), '<Item type="CWeaponComponentClipInfo"><Name>COMPONENT_FUZILROSA_CLIP_02</Name><ClipSize value="90" /></Item>')
+writeFileSync(join(dir, 'server/resources/[demo]/arsenal/meta/armas/novas_armas.meta'), fuzil('WEAPON_FUZILAZUL', 11) + fuzil('WEAPON_FUZILROSA', 21) + fuzil('WEAPON_PISTOL', 1))
+writeFileSync(join(dir, 'server/resources/[demo]/arsenal/meta/velho.meta'), fuzil('WEAPON_FUZILVELHO', 31))
+writeFileSync(join(dir, 'server/resources/[demo]/arsenal/meta/pentes.meta'), '<Item type="CWeaponComponentClipInfo"><Name>COMPONENT_FUZILROSA_CLIP_02</Name><ClipSize value="90" /></Item>')
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/parede.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
+// Um pacote que o server.cfg não sobe: uma caixa, um chão de mapa, um veículo e uma arma, que só entram no jogo com ensure.
+const pack = join(dir, 'server/resources/[demo]/pacote')
+mkdirSync(join(pack, 'stream'), { recursive: true })
+writeFileSync(join(pack, 'fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\n")
+writeFileSync(join(pack, 'vehicles.meta'), '<CVehicleModelInfo__InitDataList><InitDatas><Item><modelName>carrinho</modelName><gameName>CARRINHO</gameName><type>VEHICLE_TYPE_CAR</type><vehicleClass>VC_SUPER</vehicleClass></Item></InitDatas></CVehicleModelInfo__InitDataList>')
+writeFileSync(join(pack, 'weapons.meta'), '<Item type="CWeaponInfo"><Name>WEAPON_PACOTE</Name><Group>GROUP_PISTOL</Group><ClipSize value="7" /></Item>')
+writeFileSync(join(pack, 'stream/caixote.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
+writeFileSync(join(pack, 'stream/tapume.ymap'), ymap([{ model: 'tapume', at: [4000, 4005, 10], reach: 200 }]))
+writeFileSync(join(pack, 'stream/tapume.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
@@ -137,9 +147,15 @@ const BANNED = /fiverunner|simulad|simulator|emulad|emulator|emulated/i
 const saldo = async () => (await call('db_query', { sql: "SELECT saldo FROM contas WHERE nome = 'Agente'" })).rows[0].saldo
 
 let failed = 0
+/** SIM_ONLY=trecho roda, depois da entrada, só os testes com ele no nome. */
+const only = process.env.SIM_ONLY
+let inside = false
 async function test(name, body) {
+  if (only && inside && !name.includes(only)) return
+  if (name.startsWith('game_connect')) inside = true
   const start = performance.now()
   try {
+    if (only && inside && name.includes(only)) page ??= await open()
     await body()
     console.log(`ok     ${name} (${Math.round(performance.now() - start)} ms)`)
   } catch (error) {
@@ -913,6 +929,44 @@ await test('as construções de um mapa aparecem com o modelo, escondem o que es
   equal([behind, front, ped, marker !== 'azul'], ['vermelho', 'vermelho', 'mundo', true])
   await lua('_G.Marca = false for _, e in ipairs(_G.Coisas) do DeleteEntity(e) end SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) Wait(300)')
 })
+await test('o que uma resource traz só entra no jogo com ela iniciada, e sai quando ela para, sem sair do servidor', async () => {
+  const points = await lua(`
+    SetEntityCoords(PlayerPedId(), 4000.0, 4000.0, 10.0) SetEntityHeading(PlayerPedId(), 0.0) SetGameplayCamRelativeHeading(0.0) FreezeEntityPosition(PlayerPedId(), true)
+    RequestModel('caixote') while not HasModelLoaded('caixote') do Wait(0) end
+    _G.Caixote = CreateObject(GetHashKey('caixote'), 3998.0, 4003.0, 10.0, false, false, false) FreezeEntityPosition(_G.Caixote, true)
+    Wait(500)
+    local out = {}
+    for _, p in ipairs({ { 3998.0, 4002.0, 11.0 }, { 4001.5, 4004.7, 12.0 } }) do
+      local _, x, y = GetScreenCoordFromWorldCoord(p[1], p[2], p[3]) out[#out + 1] = { x, y }
+    end
+    return out`)
+  const known = () => lua(`return { IsModelInCdimage('caixote'), GetVehicleModelNumberOfSeats('carrinho'), GetVehicleClassFromName('carrinho'), not not IsWeaponValid('WEAPON_PACOTE'), GetWeaponClipSize('WEAPON_PACOTE') }`)
+  const held = () => page.evaluate(`import('./props.js').then(({ holding }) => holding())`)
+  const out = async (name) => {
+    const [box, wall] = await colors(name, ...points)
+    equal([box !== 'vermelho', wall !== 'azul'], [true, true])
+    equal((await known()).slice(1), [0, 0, false, 0])
+  }
+  await out('pacote-parado')
+  await call('server_command', { command: 'ensure pacote' })
+  await lua('Wait(500)')
+  equal(await colors('pacote-iniciado', ...points), ['vermelho', 'azul'])
+  equal((await known()).slice(1), [4, 7, true, 7])
+  const loaded = await held()
+  equal(['caixote', 'tapume'].map((name) => loaded.some((model) => model.startsWith(`${joaat(name)}-`))), [true, true])
+  await call('server_command', { command: 'stop pacote' })
+  await lua('Wait(500)')
+  await out('pacote-parado-de-novo')
+  await new Promise((done) => setTimeout(done, 3000))
+  const left = await held()
+  equal(['caixote', 'tapume'].map((name) => left.some((model) => model.startsWith(`${joaat(name)}-`) && !model.endsWith('-0'))), [false, false])
+  // Um script também liga e desliga resources.
+  await run({ do: 'lua', side: 'server', code: "StartResource('pacote') Wait(500)" })
+  equal((await known()).slice(1), [4, 7, true, 7])
+  await run({ do: 'lua', side: 'server', code: "StopResource('pacote') Wait(500)" })
+  await out('pacote-parado-por-script')
+  await lua('DeleteEntity(_G.Caixote) FreezeEntityPosition(PlayerPedId(), false) SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) Wait(300)')
+})
 await test('as peças de um objeto sem modelo que se encostam viram uma caixa só', async () => {
   const box = (x, z, half, model) => ({ m: [1, 0, 0, 0, 1, 0, 0, 0, 1], corners: [[x - half, -half, z], [x + half, half, z + 1]], low: [x - half, -half, z], high: [x + half, half, z + 1], reach: half * 2, model })
   const groups = (boxes) => page.evaluate(`import('./scene.js').then(({ grouped }) => grouped(${JSON.stringify(boxes)}).map(({ models }) => models))`)
@@ -1448,15 +1502,25 @@ await test('o tiro de um player tira a vida do outro conforme onde pega, e os sc
   await lua('NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) ClearPedTasksImmediately(PlayerPedId())', { player: 2 })
   equal((await health())[0], 200)
 })
-await test('a arma de um pacote que o servidor não subiu atira e fere com os números dela', async () => {
-  const size = await lua('return { GetWeaponClipSize(`WEAPON_FUZILROSA`), GetWeaponClipSize(`WEAPON_FUZILAZUL`), GetWeaponComponentClipSize(`COMPONENT_FUZILROSA_CLIP_02`), GetWeaponClipSize(`WEAPON_PISTOL`), IsWeaponValid(`WEAPON_FUZILVELHO`) and 1 or 0 }')
-  equal(size, [40, 40, 90, 12, 0])
-  await lua('SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)', { player: 2 })
-  const [clip, total] = await lua(`GiveWeaponToPed(PlayerPedId(), \`WEAPON_FUZILROSA\`, 100, false, true) Wait(100)
-    local ped for _, id in ipairs(GetActivePlayers()) do if id ~= PlayerId() then ped = GetPlayerPed(id) end end
-    local at = GetEntityCoords(ped) SetPedShootsAtCoord(PlayerPedId(), at.x, at.y, at.z + 0.3, true) Wait(700)
-    local _, clip = GetAmmoInClip(PlayerPedId(), \`WEAPON_FUZILROSA\`) return { clip, GetAmmoInPedWeapon(PlayerPedId(), \`WEAPON_FUZILROSA\`) }`)
-  equal([clip, total, await lua('return GetEntityHealth(PlayerPedId())', { player: 2 })], [39, 99, 179])
+await test('as armas de um pacote só valem com ele iniciado: atiram e ferem com os números dele, e saem no stop', async () => {
+  const sizes = () => lua('return { GetWeaponClipSize(`WEAPON_FUZILROSA`), GetWeaponClipSize(`WEAPON_FUZILAZUL`), GetWeaponComponentClipSize(`COMPONENT_FUZILROSA_CLIP_02`), GetWeaponClipSize(`WEAPON_PISTOL`), IsWeaponValid(`WEAPON_FUZILVELHO`) and 1 or 0 }')
+  const shoot = async (weapon) => {
+    await lua('SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)', { player: 2 })
+    const left = await lua(`GiveWeaponToPed(PlayerPedId(), \`${weapon}\`, 100, false, true) SetPedAmmo(PlayerPedId(), \`${weapon}\`, 100) Wait(100)
+      local ped for _, id in ipairs(GetActivePlayers()) do if id ~= PlayerId() then ped = GetPlayerPed(id) end end
+      local at = GetEntityCoords(ped) SetPedShootsAtCoord(PlayerPedId(), at.x, at.y, at.z + 0.3, true) Wait(700)
+      local _, clip = GetAmmoInClip(PlayerPedId(), \`${weapon}\`) return { clip, GetAmmoInPedWeapon(PlayerPedId(), \`${weapon}\`) }`)
+    return [...left, await lua('return GetEntityHealth(PlayerPedId())', { player: 2 })]
+  }
+  equal(await sizes(), [0, 0, 0, 12, 0])
+  const pistol = await shoot('WEAPON_PISTOL')
+  await call('server_command', { command: 'ensure arsenal' })
+  equal(await sizes(), [40, 40, 90, 40, 0])
+  equal(await shoot('WEAPON_FUZILROSA'), [39, 99, 179])
+  equal((await shoot('WEAPON_PISTOL'))[2], 199)
+  await call('server_command', { command: 'stop arsenal' })
+  equal(await sizes(), [0, 0, 0, 12, 0])
+  equal((await shoot('WEAPON_PISTOL'))[2], pistol[2])
   await lua('RemoveWeaponFromPed(PlayerPedId(), `WEAPON_FUZILROSA`) SetCurrentPedWeapon(PlayerPedId(), `WEAPON_PISTOL`, true)')
   await lua('SetEntityHealth(PlayerPedId(), 200)', { player: 2 })
 })

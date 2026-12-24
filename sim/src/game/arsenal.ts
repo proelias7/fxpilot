@@ -5,6 +5,7 @@ import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
 import type { PedWeapon } from '../../engine/src/core/engine/world/weapons.ts'
 import { hashString } from '../../engine/src/core/natives/index.ts'
 import clips from '../clips.json'
+import { PerFolder } from '../folders.ts'
 import { walk } from '../models.ts'
 import table from '../weapons.json'
 
@@ -64,126 +65,115 @@ for (const [name, row] of Object.entries(table as unknown as Record<string, Row>
 /** Quantas balas cabem em cada componente que é um pente. */
 const CLIPS = new Map(Object.entries(clips).map(([name, size]) => [hash(name), size]))
 
-/** As armas das resources paradas, que só se leem quando alguém as usa: o arquivo e o pedaço dele em que cada uma está. */
-const SHELF = new Map<number, readonly [path: string, from: number, to: number | undefined]>()
+/** As do jogo com o que as resources iniciadas acrescentam e trocam. */
+let arsenal: ReadonlyMap<number, Weapon> = WEAPONS
+let sizes: ReadonlyMap<number, number> = CLIPS
 
-export function weaponOf(weapon: number): Weapon | undefined {
-  const id = weapon >>> 0
-  const stored = SHELF.get(id)
-  if (stored !== undefined) {
-    SHELF.delete(id)
-    const [path, from, to] = stored
-    learnWeapon(readFileSync(path, 'latin1').slice(from, to), false)
-  }
-  return WEAPONS.get(id)
-}
-export const clipOfComponent = (component: number): number => CLIPS.get(component >>> 0) ?? 0
+export const weaponOf = (weapon: number): Weapon | undefined => arsenal.get(weapon >>> 0)
+export const clipOfComponent = (component: number): number => sizes.get(component >>> 0) ?? 0
 
 const FIRES: Record<string, Fire> = { INSTANT_HIT: 'hit', DELAYED_HIT: 'hit', MELEE: 'melee', PROJECTILE: 'throw', VOLUMETRIC_PARTICLE: 'spray' }
 /** Os números que um meta pode trocar, e o nome de cada um lá. */
-const FIELDS: Partial<Record<keyof Stats, string>> = {
+const FIELDS: Partial<Record<keyof Weapon, string>> = {
   damage: 'Damage', range: 'WeaponRange', bullets: 'BulletsInBatch', head: 'NetworkHeadShotPlayerDamageModifier', npcHead: 'HeadShotDamageModifierPlayer', headRange: 'MaxHeadShotDistancePlayer',
-  limb: 'NetworkHitLimbsDamageModifier', near: 'DamageFallOffRangeMin', far: 'DamageFallOffRangeMax', fade: 'DamageFallOffModifier', spread: 'BatchSpread', fov: 'CameraFov',
+  limb: 'NetworkHitLimbsDamageModifier', near: 'DamageFallOffRangeMin', far: 'DamageFallOffRangeMax', fade: 'DamageFallOffModifier', spread: 'BatchSpread', fov: 'CameraFov', clip: 'ClipSize',
 }
 
-const manifestOf = (folder: string): string => {
-  try {
-    return readFileSync(join(folder, 'fxmanifest.lua'), 'latin1')
-  } catch {
-    // Uma resource antiga, com __resource.lua.
-    return ''
-  }
+/** O que os metas de uma resource dizem: de cada arma só o que está escrito nela, e o tamanho dos pentes. */
+interface Pack {
+  readonly weapons: (readonly [id: number, said: Partial<Weapon>, declared: boolean])[]
+  readonly clips: Map<number, number>
 }
 
-/** Lê dos metas que as resources declaram as armas que elas acrescentam, e os números que elas trocam nas do jogo. */
-export function learnWeapons(folders: readonly string[], stopped: readonly string[] = []): void {
-  for (const folder of folders) {
-    // Sem declarar, valem só as armas novas dela.
-    const declared = /WEAPON(INFO_FILE|COMPONENTSINFO)/.test(manifestOf(folder))
-    walk(folder, (path, file) => {
-      if (!/weapon[^/\\]*\.meta$/i.test(file)) return
-      const meta = readFileSync(path, 'latin1')
-      learnClips(meta)
-      for (const item of meta.split(/<Item type="CWeaponInfo">/i).slice(1)) learnWeapon(item, declared)
-    })
-  }
-  SHELF.clear()
-  for (const folder of stopped) shelve(folder)
-}
-
-/**
- * Guarda onde estão as armas novas de uma resource parada. O servidor de testes costuma deixar de fora o pacote de armas,
- * que é pesado, e os scripts dão as armas dele mesmo assim. São dezenas de MB: só o que o manifest declara, e só o nome.
- */
-function shelve(folder: string): void {
-  for (const [, kind, file] of manifestOf(folder).matchAll(/^\s*data_file\s*\(?\s*['"](WEAPONINFO_FILE\w*|WEAPONCOMPONENTSINFO_FILE)['"][\s()]*['"]([^'"]+)['"]/gim)) {
-    for (const path of declaredFiles(folder, file!)) {
-      let meta: string
-      try {
-        meta = readFileSync(path, 'latin1')
-      } catch {
-        continue
-      }
-      if (/COMPONENTS/i.test(kind!)) {
-        learnClips(meta)
-        continue
-      }
-      const items = [...meta.matchAll(/<Item type="CWeaponInfo">\s*<Name>\s*(\w+)/gi)]
-      for (const [i, item] of items.entries()) {
-        const id = hash(item[1]!.toUpperCase())
-        if (!WEAPONS.has(id)) SHELF.set(id, [path, item.index, items[i + 1]?.index])
-      }
+/** Os metas de armas de uma resource: os que o manifest declara, como no jogo; sem nenhum, os que têm nome de um. */
+export const weaponMetas = new PerFolder((folder): Pack => {
+  const pack: Pack = { weapons: [], clips: new Map() }
+  const read = (path: string, declared: boolean) => {
+    let meta: string
+    try {
+      meta = readFileSync(path, 'latin1')
+    } catch {
+      // Um data_file de um arquivo que não existe.
+      return
+    }
+    for (const item of meta.split(/<Item type="CWeaponComponentClipInfo">/i).slice(1)) {
+      const name = /<Name>\s*(\w+)/i.exec(item)?.[1]
+      const size = Number(/<ClipSize value="(\d+)/i.exec(item)?.[1] ?? 0)
+      if (name !== undefined && size > 0) pack.clips.set(hash(name), size)
+    }
+    for (const item of meta.split(/<Item type="CWeaponInfo">/i).slice(1)) {
+      const name = textOf(item, 'Name')?.toUpperCase() ?? ''
+      if (/^(WEAPON|GADGET)_/.test(name)) pack.weapons.push([hash(name), saidOf(item), declared])
     }
   }
-}
+  const declared = declaredFiles(folder)
+  for (const path of declared) read(path, true)
+  if (declared.length === 0) walk(folder, (path, file) => /weapon[^/\\]*\.meta$/i.test(file) && read(path, false))
+  return pack
+})
 
-/** Os arquivos de um caminho do manifest, que pode ter curingas. */
-function declaredFiles(folder: string, file: string): string[] {
-  if (!file.includes('*')) return [join(folder, file)]
-  const parts = file.split(/(\*\*\/|\*)/).map((part) => (part === '**/' ? '(?:.*/)?' : part === '*' ? '[^/]*' : part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')))
-  const glob = new RegExp(`^${parts.join('')}$`, 'i')
+/** Os arquivos de armas e de componentes que o manifest de uma resource declara, que podem ter curingas. */
+function declaredFiles(folder: string): string[] {
+  let manifest: string
+  try {
+    manifest = readFileSync(join(folder, 'fxmanifest.lua'), 'latin1')
+  } catch {
+    // Uma resource antiga, com __resource.lua.
+    return []
+  }
   const found: string[] = []
-  walk(folder, (path) => {
-    if (glob.test(relative(folder, path).replaceAll('\\', '/'))) found.push(path)
-  })
+  for (const [, file] of manifest.matchAll(/^\s*data_file\s*\(?\s*['"](?:WEAPONINFO_FILE\w*|WEAPONCOMPONENTSINFO_FILE)['"][\s()]*['"]([^'"]+)['"]/gim)) {
+    if (!file!.includes('*')) {
+      found.push(join(folder, file!))
+      continue
+    }
+    const parts = file!.split(/(\*\*\/|\*)/).map((part) => (part === '**/' ? '(?:.*/)?' : part === '*' ? '[^/]*' : part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')))
+    const glob = new RegExp(`^${parts.join('')}$`, 'i')
+    walk(folder, (path) => {
+      if (glob.test(relative(folder, path).replaceAll('\\', '/'))) found.push(path)
+    })
+  }
   return found
 }
 
-function learnClips(meta: string): void {
-  for (const item of meta.split(/<Item type="CWeaponComponentClipInfo">/i).slice(1)) {
-    const name = /<Name>\s*(\w+)/i.exec(item)?.[1]
-    const size = Number(/<ClipSize value="(\d+)/i.exec(item)?.[1] ?? 0)
-    if (name !== undefined && size > 0) CLIPS.set(hash(name), size)
-  }
-}
+const textOf = (item: string, key: string) => new RegExp(`<${key}\\b[^>]*?(?:ref="([^"]*)"|>\\s*([^<\\s]*))`, 'i').exec(item)?.slice(1).find(Boolean)
 
-function learnWeapon(item: string, declared: boolean): void {
-  const text = (key: string) => new RegExp(`<${key}\\b[^>]*?(?:ref="([^"]*)"|>\\s*([^<\\s]*))`, 'i').exec(item)?.slice(1).find(Boolean)
+function saidOf(item: string): Partial<Weapon> {
+  const text = (key: string) => textOf(item, key)
   const number = (key: string) => {
     const value = new RegExp(`<${key} value="([^"]+)`, 'i').exec(item)?.[1]
     return value === undefined || !Number.isFinite(Number(value)) ? undefined : Number(value)
   }
-  const name = text('Name')?.toUpperCase() ?? ''
-  if (!/^(WEAPON|GADGET)_/.test(name)) return
-  const old = WEAPONS.get(hash(name))
-  if (old !== undefined && !declared) return
-  const stats = Object.fromEntries(Object.entries(FIELDS).flatMap(([key, field]) => (number(field) === undefined ? [] : [[key, number(field)]])))
   const pause = number('TimeBetweenShots')
   const components = [...item.matchAll(/<Name>\s*(COMPONENT_\w+)/gi)].map(([, component]) => component!)
-  WEAPONS.set(hash(name), {
-    ...NOTHING,
-    most: 250,
-    ...old,
-    ...stats,
-    ...(pause === undefined ? {} : { pause: Math.round(pause * 1000) }),
-    fire: FIRES[text('FireType')?.toUpperCase() ?? ''] ?? old?.fire ?? '',
-    group: text('Group') ?? old?.group ?? '',
-    model: text('Model') ?? old?.model ?? '',
-    ammo: (text('AmmoInfo') ?? old?.ammo ?? '').replace(/^NULL$/i, ''),
-    kind: text('DamageType')?.toUpperCase() ?? old?.kind ?? '',
-    clip: number('ClipSize') ?? old?.clip ?? 0,
-    components: components.length > 0 ? components : (old?.components ?? []),
-  })
+  const said: { [K in keyof Weapon]?: Weapon[K] | undefined } = {
+    ...Object.fromEntries(Object.entries(FIELDS).map(([key, field]) => [key, number(field)])),
+    pause: pause === undefined ? undefined : Math.round(pause * 1000),
+    fire: FIRES[text('FireType')?.toUpperCase() ?? ''],
+    group: text('Group'),
+    model: text('Model'),
+    ammo: text('AmmoInfo')?.replace(/^NULL$/i, ''),
+    kind: text('DamageType')?.toUpperCase(),
+    components: components.length > 0 ? components : undefined,
+  }
+  return Object.fromEntries(Object.entries(said).filter(([, value]) => value !== undefined))
+}
+
+/**
+ * Passam a valer as armas do jogo e as das resources destas pastas, as iniciadas. Um meta que o manifest declara também
+ * troca os números de uma arma que já existe; um que não, só acrescenta.
+ */
+export function learnWeapons(folders: readonly string[]): void {
+  const all = new Map(WEAPONS)
+  const packs = weaponMetas.of(folders)
+  for (const pack of packs) {
+    for (const [id, said, declared] of pack.weapons) {
+      const old = all.get(id)
+      if (old === undefined || declared) all.set(id, { ...NOTHING, group: '', model: '', ammo: '', kind: '', clip: 0, most: 250, components: [], ...old, ...said })
+    }
+  }
+  arsenal = all
+  sizes = new Map([...CLIPS, ...packs.flatMap(({ clips }) => [...clips])])
 }
 
 /** Quantas balas há no pente de cada arma de um ped; sem valor, ele está cheio. */

@@ -1018,6 +1018,7 @@ export function describeWorld(
     scene: scene.describe(),
     built: map.stamp,
     ...combat.describe(),
+    stock: props.stamp,
     feet: cm(floor),
   }
 }

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { merged, PerFolder } from './folders.ts'
 import { cornersOf, type Texture, texturesOf } from './geometry/drawable.ts'
 import { type Archetype, joaat, readYtyp } from './geometry/meta.ts'
 import { Rsc } from './geometry/rsc.ts'
@@ -23,26 +24,28 @@ interface Index {
  * quando uma tela as pede, noutra thread (Reader, em sim/src/aside.ts), e quem as guarda é ela.
  */
 export class Props {
-  #folders: () => readonly string[] = () => []
-  #index: Index | undefined
+  /** Muda quando muda o que as resources trazem: a tela larga o que ninguém mais mostra (props.js). */
+  stamp = 0
+  readonly #folders = new PerFolder(indexOf)
+  #index: Index = { files: { ydr: new Map(), ydd: new Map(), yft: new Map(), ytd: new Map() }, archetypes: new Map() }
   readonly #boxes = new Map<number, Box | undefined>()
   readonly #stamps = new Map<number, string>()
   readonly #sizes = new Map<string, readonly [width: number, height: number] | undefined>()
 
-  /** De onde vêm as pastas das resources, das que mandam mais para as que mandam menos. */
-  learn(folders: () => readonly string[]): void {
-    this.#folders = folders
-    this.forget()
-    // Já: procurar no meio do jogo pararia todos os players por um instante.
-    this.#files()
-  }
-
-  /** Os arquivos ou as resources mudaram: procura tudo de novo quando alguém perguntar. */
-  forget(): void {
-    this.#index = undefined
+  /** Passa a valer o que as resources destas pastas trazem; do que está em duas vale o da primeira. */
+  learn(folders: readonly string[]): void {
+    const found = this.#folders.of(folders)
+    const files = (extension: Extension) => merged(found.map((index) => index.files[extension]))
+    this.#index = { files: { ydr: files('ydr'), ydd: files('ydd'), yft: files('yft'), ytd: files('ytd') }, archetypes: merged(found.map(({ archetypes }) => archetypes)) }
+    this.stamp++
     this.#boxes.clear()
     this.#stamps.clear()
     this.#sizes.clear()
+  }
+
+  /** Os arquivos de uma pasta, ou de todas, mudaram: o próximo learn os procura de novo. */
+  forget(folder?: string): void {
+    this.#folders.forget(folder)
   }
 
   /** A caixa do modelo, ou undefined se ele é do jogo base ou se o arquivo dele não dá para ler. */
@@ -57,7 +60,7 @@ export class Props {
     const name = model >>> 0
     let stamp = this.#stamps.get(name)
     if (stamp === undefined) {
-      const { files, archetypes } = this.#files()
+      const { files, archetypes } = this.#index
       const { textures = 0, dictionary = 0 } = archetypes.get(name) ?? {}
       const from = [files.ydr.get(name), files.yft.get(name), files.ydd.get(dictionary), files.ytd.get(textures)]
       const times = from.map((file) => (file === undefined ? 0 : timeOf(file)))
@@ -69,7 +72,7 @@ export class Props {
   /** O que ler para a forma do modelo (readShape, em sim/src/shapes.ts). */
   shapeOrder(model: number): ShapeOrder {
     const name = model >>> 0
-    const { files, archetypes } = this.#files()
+    const { files, archetypes } = this.#index
     const { textures = 0, dictionary = 0 } = archetypes.get(name) ?? {}
     const file = files.ytd.get(textures)
     return { ...this.#modelled(name), dicts: [name, textures, dictionary], own: `model-${this.nameOf(model)}`, ytd: file && `ytd-${textures}-${timeOf(file).toString(36)}` }
@@ -80,18 +83,18 @@ export class Props {
     const [from, name] = key.split('-', 2) as [string, string]
     const texture = key.slice(key.indexOf('/') + 1)
     if (from === 'model') return { ...this.#modelled(Number(name)), texture }
-    const file = this.#files().files.ytd.get(Number(name))
+    const file = this.#index.files.ytd.get(Number(name))
     return file === undefined ? undefined : { file, texture }
   }
 
   /** Se uma resource traz o .ytd `dict`. */
   brings(dict: string): boolean {
-    return this.#files().files.ytd.has(joaat(dict.toLowerCase()))
+    return this.#index.files.ytd.has(joaat(dict.toLowerCase()))
   }
 
   /** Uma textura do .ytd `dict` de uma resource, para DrawSprite e afins. */
   textureOf(dict: string, name: string): Texture | undefined {
-    const file = this.#files().files.ytd.get(joaat(dict.toLowerCase()))
+    const file = this.#index.files.ytd.get(joaat(dict.toLowerCase()))
     return file === undefined ? undefined : attempt(() => texturesOf(new Rsc(readFileSync(file)), 0, new Set([name.toLowerCase()]), ON_SCREEN))?.[0]
   }
 
@@ -107,35 +110,33 @@ export class Props {
 
   #measure(name: number): Box | undefined {
     const found = attempt(() => modelIn(this.#modelled(name), (file) => new Rsc(readFileSync(file))))
-    const archetype = this.#files().archetypes.get(name)
+    const archetype = this.#index.archetypes.get(name)
     const [min, max] = found !== undefined ? cornersOf(found.rsc, found.at) : archetype !== undefined ? [archetype.min, archetype.max] : []
     if (min === undefined || max === undefined || ![...min, ...max].every(Number.isFinite) || min.some((value, axis) => value > max[axis]!)) return undefined
     return [...min, ...max]
   }
 
   #modelled(name: number): Modelled {
-    const { files, archetypes } = this.#files()
+    const { files, archetypes } = this.#index
     const from = (['ydr', 'yft', 'ydd'] as const).map((extension) => [extension, files[extension].get(extension === 'ydd' ? (archetypes.get(name)?.dictionary ?? 0) : name)] as const)
     return { name, files: from.filter((entry): entry is readonly ['ydr' | 'yft' | 'ydd', string] => entry[1] !== undefined) }
-  }
-
-  #files(): Index {
-    if (this.#index !== undefined) return this.#index
-    const files: Index['files'] = { ydr: new Map(), ydd: new Map(), yft: new Map(), ytd: new Map() }
-    const archetypes = new Map<number, Archetype>()
-    for (const folder of new Set(this.#folders())) {
-      for (const [file, name, extension] of streamed(join(folder, 'stream'))) {
-        // De dois com o mesmo nome vale o primeiro.
-        if (extension !== 'ytyp') {
-          if (!files[extension].has(joaat(name))) files[extension].set(joaat(name), file)
-        } else for (const archetype of attempt(() => readYtyp(new Rsc(readFileSync(file)))) ?? []) if (!archetypes.has(archetype.name)) archetypes.set(archetype.name, archetype)
-      }
-    }
-    return (this.#index = { files, archetypes })
   }
 }
 
 export const props = new Props()
+
+/** O que a pasta stream de uma resource traz. */
+function indexOf(folder: string): Index {
+  const files: Index['files'] = { ydr: new Map(), ydd: new Map(), yft: new Map(), ytd: new Map() }
+  const archetypes = new Map<number, Archetype>()
+  for (const [file, name, extension] of streamed(join(folder, 'stream'))) {
+    // De dois com o mesmo nome vale o primeiro.
+    if (extension !== 'ytyp') {
+      if (!files[extension].has(joaat(name))) files[extension].set(joaat(name), file)
+    } else for (const archetype of attempt(() => readYtyp(new Rsc(readFileSync(file)))) ?? []) if (!archetypes.has(archetype.name)) archetypes.set(archetype.name, archetype)
+  }
+  return { files, archetypes }
+}
 
 function* streamed(folder: string): Generator<[file: string, name: string, extension: Extension | 'ytyp']> {
   for (const entry of attempt(() => readdirSync(folder, { withFileTypes: true })) ?? []) {
