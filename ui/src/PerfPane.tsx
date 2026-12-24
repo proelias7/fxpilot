@@ -1,5 +1,5 @@
 import { ReactNode, memo, useCallback, useEffect, useState } from "react";
-import { Perf, PerfProblem, PerfResource, getPerf, resetPerf } from "./api";
+import { Perf, PerfProblem, PerfResource, PerfTotal, getPerf, resetPerf } from "./api";
 import { Icon, Tool } from "./Icon";
 
 /** O relatório do emulador, relido enquanto `on`: mais vezes com a aba à vista. A função zera as medidas. */
@@ -134,16 +134,28 @@ const SIDES: { id: Side; label: string; title: string }[] = [
   { id: "client", label: "Client", title: "What the scripts cost in the game of each player" },
 ];
 
-const COLUMNS: { key: keyof PerfResource; label: string; title: string }[] = [
+type Metric = Exclude<keyof PerfResource, "resource" | "side" | "ms_by_player">;
+const COLUMNS: { key: Metric; label: string; title: string }[] = [
   { key: "ms", label: "ms", title: "Time per frame (client) or tick (server) in the emulator. Not the resmon of FiveM: use it to compare resources" },
+  { key: "share", label: "Time %", title: "Its part of the time of all scripts on this side" },
+  { key: "inclusive_ms", label: "Inclusive", title: "The ms with what it calls in other resources, such as exports" },
   { key: "peak_ms", label: "Peak", title: "The longest a single run took, in ms" },
-  { key: "memory_mb", label: "MB", title: "Lua memory" },
+  { key: "memory_mb", label: "MB", title: "Memory of its scripts, Lua and JavaScript" },
+  { key: "threads", label: "Threads", title: "Threads that keep running" },
   { key: "natives_per_tick", label: "Natives", title: "Native calls per frame (client) or tick (server)" },
   { key: "events_per_s", label: "Events/s", title: "Events it triggers per second" },
   { key: "queries_per_s", label: "Queries/s", title: "Database queries per second" },
 ];
 
-function Costs({ rows }: { rows: PerfResource[] }) {
+/** Um número da tabela; o que não aconteceu fica vazio. */
+const cell = (key: Metric, value: number) => (key === "ms" || key === "inclusive_ms" ? value.toFixed(2) : value || "–");
+/** Com mais de um jogador, o ms de cada um. */
+const perPlayer = ({ ms_by_player: each }: PerfResource) => {
+  const players = Object.entries(each ?? {});
+  return players.length > 1 ? players.map(([n, ms]) => `Player ${n}: ${ms.toFixed(2)} ms`).join("\n") : undefined;
+};
+
+function Costs({ rows, totals }: { rows: PerfResource[]; totals: PerfTotal[] }) {
   const most = Math.max(0, ...rows.map(({ ms }) => ms));
   return (
     <table className="perf-table">
@@ -158,14 +170,24 @@ function Costs({ rows }: { rows: PerfResource[] }) {
         </tr>
       </thead>
       <tbody>
+        {totals.map((total) => (
+          <tr key={`total ${total.player ?? ""}`} className="perf-total">
+            <th scope="row">{totals.length > 1 ? `All, player ${total.player}` : "All"}</th>
+            {COLUMNS.map(({ key }) => (
+              <td key={key} data-column={key}>
+                {key === "ms" || key === "memory_mb" ? cell(key, total[key]) : ""}
+              </td>
+            ))}
+          </tr>
+        ))}
         {rows.map((row) => (
           <tr key={row.resource}>
             <th scope="row" title={row.resource}>
               {row.resource}
             </th>
             {COLUMNS.map(({ key }) => (
-              <td key={key} data-column={key} style={key === "ms" ? { ["--part" as string]: most ? (row.ms / most) * 100 : 0 } : undefined}>
-                {key === "ms" ? row.ms.toFixed(2) : row[key] || "–"}
+              <td key={key} data-column={key} title={key === "ms" ? perPlayer(row) : undefined} style={key === "ms" ? { ["--part" as string]: most ? (row.ms / most) * 100 : 0 } : undefined}>
+                {cell(key, row[key])}
               </td>
             ))}
           </tr>
@@ -231,7 +253,8 @@ const Report = memo(function Report({ perf, side, needle, minor, onMinor, onNoti
       </div>
       {rows.length > 0 && (
         <div className="perf-costs">
-          <Costs rows={rows} />
+          <Costs rows={rows} totals={needle ? [] : perf.totals.filter((total) => total.side === side)} />
+          <p className="perf-note">Streaming memory is not measured here. See it with resmon in the Game mode.</p>
         </div>
       )}
     </div>

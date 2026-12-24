@@ -50,7 +50,7 @@ const contextOf = ({ kind, name }: Summary) => (kind === 'event' ? `evento ${nam
 
 type Found = Omit<Problem, 'resource' | 'side' | 'players' | 'code' | 'path' | 'file' | 'line'> & { readonly place: Place | undefined }
 
-function problemsOf({ sites, ticks }: Reading['resources'][number], reading: Reading, source: Source): Found[] {
+function problemsOf({ sites, ticks }: Reading['resources'][number], reading: Reading, source: Source, total: number): Found[] {
   const { side, frame } = reading
   const found: Found[] = []
   for (const site of sites) {
@@ -161,7 +161,7 @@ function problemsOf({ sites, ticks }: Reading['resources'][number], reading: Rea
   }
 
   const ms = sites.reduce((sum, site) => sum + site.ms, 0) / ticks
-  const share = reading.ms === 0 ? 0 : Math.min(1, (ms * reading.ticks) / reading.ms)
+  const share = total === 0 ? 0 : Math.min(1, ms / total)
   const top = [...sites].filter(({ place }) => place !== undefined).sort((a, b) => b.ms - a.ms)[0]
   if (ms >= 0.1 && share >= 0.15 && top !== undefined) {
     found.push({
@@ -230,12 +230,16 @@ export interface Side {
 export function performanceReport(sides: readonly Side[], source: Source, only?: string) {
   const problems = new Map<string, Problem>()
   const table = new Map<string, Row>()
+  const totals: Total[] = []
   for (const { reading, player } of sides) {
     const { side, frame } = reading
-    for (const resource of reading.resources) {
-      const { name, memory, floors, sites, ticks } = resource
-      if (OURS.has(name) || ticks === 0 || (only !== undefined && name !== only)) continue
-      const found = ticks * frame < 2000 ? [] : problemsOf(resource, reading, source)
+    const theirs = reading.resources.filter(({ name, ticks }) => !OURS.has(name) && ticks > 0)
+    const total = theirs.reduce((sum, { sites, ticks }) => sum + sites.reduce((ms, site) => ms + site.ms, 0) / ticks, 0)
+    totals.push({ side, ...(player === undefined ? {} : { player }), resources: theirs.length, ms: round(total, 3), memory_mb: round(theirs.reduce((sum, { memory }) => sum + memory, 0) / 1048576, 1) })
+    for (const resource of theirs) {
+      const { name, memory, floors, sites, ticks, inclusive } = resource
+      if (only !== undefined && name !== only) continue
+      const found = ticks * frame < 2000 ? [] : problemsOf(resource, reading, source, total)
       const leak = leaking(sites, floors)
       if (leak !== undefined) found.push(leak)
       for (const { place, ...rest } of found) {
@@ -262,10 +266,13 @@ export function performanceReport(sides: readonly Side[], source: Source, only?:
       }
       const seconds = (ticks * frame) / 1000
       const sum = (of: (site: Summary) => number) => sites.reduce((total, site) => total + of(site), 0)
+      const ms = sum((site) => site.ms) / ticks
       const row: Row = {
         resource: name,
         side,
-        ms: round(sum(({ ms }) => ms) / ticks, 3),
+        ms: round(ms, 3),
+        share: total === 0 ? 0 : round((ms / total) * 100, 1),
+        inclusive_ms: round(Math.max(ms, inclusive / ticks), 3),
         peak_ms: round(Math.max(0, ...sites.map(({ peak }) => peak)), 1),
         memory_mb: round(memory / 1048576, 1),
         threads: sites.filter(({ kind, turns }) => kind === 'thread' && turns > 1).length,
@@ -276,7 +283,9 @@ export function performanceReport(sides: readonly Side[], source: Source, only?:
       const key = `${side}|${name}`
       const old = table.get(key)
       // Com mais de um player, o client onde ela custa mais.
-      if (old === undefined || old.ms < row.ms) table.set(key, row)
+      const worst = old === undefined || old.ms < row.ms ? row : old
+      const each = player === undefined ? undefined : { ...old?.ms_by_player, [player]: row.ms }
+      table.set(key, each === undefined ? worst : { ...worst, ms_by_player: each })
     }
   }
   const measured = Math.max(0, ...sides.map(({ reading }) => (reading.ticks * reading.frame) / 1000))
@@ -284,15 +293,31 @@ export function performanceReport(sides: readonly Side[], source: Source, only?:
   return {
     seconds: Math.round(measured),
     warming: sides.reduce((sum, { reading }) => sum + reading.warming, 0),
+    totals,
     problems: list,
     resources: [...table.values()].sort((a, b) => b.ms - a.ms),
   }
+}
+
+/** Tudo o que roda no servidor, ou no client de um player. */
+interface Total {
+  readonly side: 'client' | 'server'
+  readonly player?: number
+  readonly resources: number
+  readonly ms: number
+  readonly memory_mb: number
 }
 
 interface Row {
   readonly resource: string
   readonly side: 'client' | 'server'
   readonly ms: number
+  /** Quanto isso é do tempo de todos os scripts deste lado, em %. */
+  readonly share: number
+  /** O ms com o que ela chamou em outras resources. */
+  readonly inclusive_ms: number
+  /** Num client, o ms em cada player; os outros números são do player em que ela custa mais. */
+  readonly ms_by_player?: Readonly<Record<number, number>>
   readonly peak_ms: number
   readonly memory_mb: number
   readonly threads: number
@@ -302,16 +327,22 @@ interface Row {
 }
 
 /** O mesmo, no tamanho que o agente lê: o que pesa e o que fazer, sem a cauda. */
-export function forAgent(report: ReturnType<typeof performanceReport>, only: string | undefined) {
-  const { problems, resources, seconds, warming } = report
-  const shown = only === undefined ? problems.filter(({ severity }) => severity !== 'low').slice(0, 40) : problems
-  const rows = only === undefined ? resources.slice(0, 15) : resources
+export function forAgent(report: ReturnType<typeof performanceReport>, only: string | undefined, { all = false, side = undefined as string | undefined } = {}) {
+  const { seconds, warming } = report
+  const mine = (of: { side: string }) => side === undefined || of.side === side
+  const [problems, resources, totals] = [report.problems.filter(mine), report.resources.filter(mine), report.totals.filter(mine)]
+  const brief = only === undefined && !all
+  const shown = brief ? problems.filter(({ severity }) => severity !== 'low').slice(0, 40) : problems
+  const rows = brief ? resources.slice(0, 15) : resources
   return {
     seconds,
     ...(warming > 0 ? { warming: `${warming} resource(s) acabaram de subir e entram na conta em até 10 s` } : {}),
     problems: shown.map(({ data: _data, code, ...problem }) => ({ ...problem, ...(code === undefined ? {} : { code }) })),
-    ...(problems.length > shown.length ? { more: `outros ${problems.length - shown.length} mais leves: passe resource para vê-los` } : {}),
+    ...(problems.length > shown.length ? { more: `outros ${problems.length - shown.length} mais leves: passe resource ou all para vê-los` } : {}),
+    totals,
     resources: rows,
+    ...(resources.length > rows.length ? { more_resources: `outras ${resources.length - rows.length} mais baratas: passe all para vê-las` } : {}),
+    not_measured: 'memória de streaming (modelos e texturas): só o jogo tem, no resmon',
     note:
       seconds < 20
         ? `só ${seconds} s medidos: deixe o jogo rodar (uns 30 s, usando o que quer medir) e leia de novo`
