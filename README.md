@@ -394,7 +394,7 @@ What it does:
 - Skips waiting: while a call waits on the game (`Wait`, `go_to`, `wait_until`) and nothing else is going on, its clock runs as fast as the machine allows.
 - Keeps the database in memory, starting from a copy of the real one made at every start. The real database is only read; if it is stopped, fxpilot starts it for the copy and stops it again. The copy stays in `.sim/database.sql`, next to `fxpilot.toml`, and holds the same data as your database, so do not share it. To always start from the same data, point `sim.seed` at a `db_snapshot`. Your server folder is only read.
 
-What it does not do: the base map of GTA V, physics, traffic, animations and 3D images. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and say so in the client log. Check the work in the real game before calling it done.
+What it does not do: the base map of GTA V, physics, traffic, animations and 3D images. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and are listed in the `simulator` log. Check the work in the real game before calling it done.
 
 It needs Node 22 or newer. The optional `[sim]` section of `fxpilot.toml` is described in `fxpilot.example.toml`.
 
