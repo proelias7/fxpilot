@@ -30,6 +30,11 @@ const silent = new Set<string>()
 const [WHOLE, BARE] = [200, 125]
 /** Sem a janela do fxpilot perguntando pela tela por este tempo, a página para de desenhar o mundo. */
 export const UNWATCHED = 3000
+/**
+ * Depois de uma carga grande (a entrada, um mapa), o navegador guarda para si a memória que as páginas largaram. A limpeza a
+ * devolve, mas para a tela por uns 100 ms: ela espera este tempo em ms sem ninguém usar a tela, e só se repete bem depois.
+ */
+const [QUIET, AGAIN] = [10_000, 300_000]
 
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
@@ -238,6 +243,8 @@ export class Screen {
   /** A janela tem o teclado: quem testa está jogando nela. */
   #playing = false
   #watched: NodeJS.Timeout | undefined
+  /** A próxima limpeza da memória das páginas. */
+  #cleaning: NodeJS.Timeout | undefined
   /** As NUIs que já chamaram os scripts. */
   readonly #heardFrom = new Set<string>()
   /** Teclas do jogo que estão seguradas. */
@@ -347,6 +354,18 @@ export class Screen {
     await this.#call('Fetch.enable', { patterns: hosts.map((urlPattern) => ({ urlPattern })) })
   }
 
+  /** Alguém usou a tela: a limpeza espera ela ficar quieta. */
+  #stir(after = QUIET): void {
+    clearTimeout(this.#cleaning)
+    if (this.#closing) return
+    this.#cleaning = setTimeout(() => {
+      // Andando com a tecla segurada nenhuma tecla nova chega.
+      if (this.#held.size > 0) return this.#stir()
+      void this.#call('HeapProfiler.collectGarbage').catch(() => {})
+      this.#stir(AGAIN)
+    }, after).unref()
+  }
+
   /** Uma NUI que carregou calada: a dos próximos players só carrega quando for usada, até a resource reiniciar. */
   #silent(name: string): void {
     const resource = [...this.#simulator.engine.server.resources].find((resource) => resource.name === name)
@@ -411,6 +430,7 @@ export class Screen {
   /** O que uma página contou: uma tecla, onde está o mouse, para onde ele girou a câmera ou como ficou a vista. */
   #heard(told: Told): void {
     const nui = this.#client.manager.nui!
+    this.#stir()
     if (told.type === 'view') this.#view = told.view
     else if (told.type === 'silent') this.#silent(told.name)
     else if (told.type === 'pace') this.#simulator.pace(this.#client, Math.max(20, Math.min(240, told.fps)))
@@ -454,6 +474,7 @@ export class Screen {
   async close(): Promise<void> {
     this.#closing = true
     clearTimeout(this.#watched)
+    clearTimeout(this.#cleaning)
     this.#socket.close()
     await this.#page.close()
   }
