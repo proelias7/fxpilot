@@ -1018,6 +1018,25 @@ await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', a
   await second.press('Control', 'ControlLeft', 17)
   second.close()
 })
+await test('dois players perto pisam no mesmo chão em todas as telas, e quem está noutro andar fica nele', async () => {
+  const put = async (one, two) => {
+    await lua(`SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, ${one}, false, false, false)`)
+    await lua(`SetEntityCoordsNoOffset(PlayerPedId(), 701.5, 500.0, ${two}, false, false, false)`, { player: 2 })
+    await pause(1200)
+    return [await lua('return GetEntityCoords(PlayerPedId()).z'), await lua('return GetEntityCoords(PlayerPedId()).z', { player: 2 })].map((z) => Math.round(z * 100) / 100)
+  }
+  // As alturas que os scripts do ecco deram aos dois no mesmo lugar.
+  equal(await put('11.5', '11.88'), [11.5, 11.5])
+  const second = await open(2)
+  for (const view of [page, second]) {
+    const { floor, actors } = (await view.world()).scene
+    const feet = actors.filter(({ type }) => type === 'ped').map(({ z, air }) => Math.abs(z - 1 - floor) < 0.03 && air === 0)
+    equal(feet, [true, true])
+  }
+  second.close()
+  equal(await put('11.9', '11.5'), [11.5, 11.5])
+  equal(await put('11.5', '15.0'), [11.5, 15])
+})
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })
   const far = (await page.world()).entities.filter((entity) => entity.x > 2900)
