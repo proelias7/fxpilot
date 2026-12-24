@@ -5,11 +5,13 @@ use crate::proc::NoWindow;
 use anyhow::{Context, Result, bail};
 use mysql_async::prelude::Queryable;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::process::Command;
 
 const MAX_ROWS: usize = 500;
+/// Maior banco que o simulador copia: o Node lê o arquivo inteiro num texto, que não passa de 512 MB.
+const MAX_COPY: u64 = 300 * 1024 * 1024;
 
 pub struct Db {
     cfg: Arc<Config>,
@@ -92,6 +94,32 @@ impl Db {
     /// Salva o banco inteiro em snapshots/<nome>.sql.
     pub async fn snapshot(&self, name: &str) -> Result<Value> {
         let path = self.snapshot_path(name)?;
+        self.dump(&path).await?;
+        Ok(json!({ "ok": true, "snapshot": name, "bytes": std::fs::metadata(&path)?.len() }))
+    }
+
+    /// Cópia do banco para o simulador. A anterior só sai quando a nova está inteira.
+    pub async fn copy_to(&self, path: &Path) -> Result<()> {
+        let size = self.query("SELECT CAST(COALESCE(SUM(data_length), 0) AS UNSIGNED) AS bytes FROM information_schema.tables WHERE table_schema = DATABASE()").await?;
+        let bytes = size["rows"][0]["bytes"].as_u64().unwrap_or(0);
+        if bytes > MAX_COPY {
+            bail!(
+                "ele tem {} MB e o simulador guarda o banco na memória; faça um snapshot menor e aponte-o em sim.seed",
+                bytes / 1024 / 1024
+            );
+        }
+        std::fs::create_dir_all(path.parent().context("caminho sem pasta")?)?;
+        let partial = path.with_extension("partial");
+        let done = self.dump(&partial).await;
+        if done.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+        done?;
+        std::fs::rename(&partial, path)?;
+        Ok(())
+    }
+
+    async fn dump(&self, path: &Path) -> Result<()> {
         let (mut cmd, database) = self.tool(&["mariadb-dump.exe", "mysqldump.exe"])?;
         let out = cmd
             .args(["--single-transaction", "--routines", "--triggers"])
@@ -102,7 +130,7 @@ impl Db {
         if !out.status.success() {
             bail!("mysqldump falhou: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
-        Ok(json!({ "ok": true, "snapshot": name, "bytes": std::fs::metadata(&path)?.len() }))
+        Ok(())
     }
 
     /// Restaura snapshots/<nome>.sql por cima do banco atual.

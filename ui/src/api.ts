@@ -48,8 +48,10 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
 export type ProcState = { running: boolean; owned: boolean };
 export type ClientState = ProcState & { loaded?: boolean };
 /** `client2` (segunda instância do FiveM) falta em daemon antigo. */
-export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] } };
-export type Proc = keyof Status;
+export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] }; mode?: Mode };
+/** Headless: o simulador. Game: o banco, o servidor e o FiveM de verdade. */
+export type Mode = "headless" | "game";
+export type Proc = Exclude<keyof Status, "mode">;
 export type Player = 1 | 2;
 export type Target = Proc | "all";
 export type Action = "start" | "stop" | "restart";
@@ -74,7 +76,11 @@ export async function getMapTile(zoom: number, x: number, y: number): Promise<Im
   return createImageBitmap(await res.blob());
 }
 
+/** Põe o jogador no servidor simulado, subindo-o se preciso. */
 export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
+export const leaveSim = (player: Player) => call<{ ok: boolean }>(`/sim/disconnect?player=${player}`, "POST");
+
+export const setMode = (mode: Mode) => call<{ mode: Mode }>(`/mode/${mode}`, "POST");
 
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
 

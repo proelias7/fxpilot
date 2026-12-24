@@ -2,14 +2,16 @@
 //! aparece como "externo": dá para parar, mas o log só existe para o que o fxpilot iniciou.
 
 use crate::config::Config;
+use crate::db::Db;
 use crate::logbuf::{LogBuf, clean};
 use crate::mariadb;
 use crate::players::Player;
 use crate::proc::NoWindow;
-use crate::sim::Simulator;
+use crate::sim::{Seed, Simulator};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::Write;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -25,6 +27,7 @@ pub struct Supervisor {
     server: Mutex<Option<Child>>,
     pub server_log: Arc<StdMutex<LogBuf>>,
     pub sim: Simulator,
+    sim_starting: Mutex<()>,
 }
 
 pub async fn port_open(addr: &str) -> bool {
@@ -86,6 +89,7 @@ impl Supervisor {
     pub fn new(cfg: Arc<Config>) -> Self {
         Self {
             sim: Simulator::new(cfg.clone()),
+            sim_starting: Mutex::new(()),
             cfg,
             db: Mutex::new(None),
             server: Mutex::new(None),
@@ -173,6 +177,59 @@ impl Supervisor {
             bail!("o processo do banco não saiu em 40 s depois de fechar a porta {addr}");
         }
         Ok("banco parado")
+    }
+
+    /// Sobe o simulador com uma cópia nova do banco real.
+    pub async fn start_sim(&self) -> Result<String> {
+        // Um pedido por vez: dois ao mesmo tempo fariam a cópia duas vezes e um pararia o banco do outro.
+        let _starting = self.sim_starting.lock().await;
+        if port_open(&self.cfg.sim.listen).await {
+            return self.sim.start(Seed::default()).await;
+        }
+        self.sim.start(self.seed().await?).await
+    }
+
+    /// O que enche o banco simulado: o snapshot de `sim.seed` ou, sem ele, uma cópia do banco real, que só é
+    /// lido. Falta de banco não impede o simulador de subir: o motivo vai em `problem`.
+    async fn seed(&self) -> Result<Seed> {
+        if let Some(name) = &self.cfg.sim.seed {
+            let path = self.cfg.dir.join("snapshots").join(format!("{name}.sql"));
+            if !path.exists() {
+                bail!("sim.seed: o snapshot '{name}' não existe; crie-o com db_snapshot (env \"game\") ou tire sim.seed do fxpilot.toml");
+            }
+            return Ok(Seed { path: Some(path), problem: None });
+        }
+        let copy = self.cfg.dir.join(".sim").join("database.sql");
+        Ok(match self.copy_db(&copy).await {
+            Ok(()) => Seed { path: Some(copy), problem: None },
+            // Com o banco fora do ar, a cópia da última vez ainda serve.
+            Err(e) if copy.exists() => {
+                eprintln!("fxpilot: usando a cópia anterior do banco no simulador: {e:#}");
+                Seed { path: Some(copy), problem: None }
+            }
+            Err(e) => Seed {
+                path: None,
+                problem: Some(format!(
+                    "não copiei o banco real ({e:#}). Confira a seção [db] do fxpilot.toml e se env_control (db, start) funciona, e reinicie o simulador"
+                )),
+            },
+        })
+    }
+
+    /// Copia o banco real para `path`. Se ele estiver parado, sobe só para isto e para em seguida.
+    async fn copy_db(&self, path: &Path) -> Result<()> {
+        let stopped = !port_open(&self.db_addr()?).await;
+        if stopped {
+            if self.cfg.db.embedded && !mariadb::data_dir(&self.cfg).join("mysql").exists() {
+                bail!("o banco embutido ainda não foi criado");
+            }
+            self.start_db().await?;
+        }
+        let copied = Db::new(self.cfg.clone()).copy_to(path).await;
+        if stopped && let Err(e) = self.stop_db().await {
+            eprintln!("fxpilot: o banco subiu para a cópia do simulador e não parou: {e:#}");
+        }
+        copied
     }
 
     async fn start_server(&self) -> Result<&'static str> {
@@ -292,7 +349,7 @@ impl Supervisor {
                 done.push(self.sim.stop().await?.into());
             }
             if start {
-                done.push(self.sim.start().await?);
+                done.push(self.start_sim().await?);
             }
             return Ok(json!({ "done": done, "status": { "sim": self.sim.status().await } }));
         }

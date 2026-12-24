@@ -6,6 +6,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Modos Headless e Game. No Headless, a lateral mostra só Server (o servidor simulado) e Simulator (o player dentro dele); no Game, o banco, o servidor e o FiveM de verdade. O agente escolhe o modo e a janela acompanha (`mode` no `/status`, rota `POST /mode/{headless|game}`); trocar não inicia nem para nada.
+- Simulador: a cada início copia o banco real sozinho, só lendo, sem precisar de `sim.seed`. Se o banco estiver parado, sobe só para a cópia. Quando não há cópia, o erro de quem não entra diz por que e o que fazer.
 - Simulador: todas as tools de jogo, NUI, servidor, log e banco aceitam `env: "sim"` e agem num servidor simulado que roda as resources do disco sem FiveM, FXServer nem MariaDB. NUIs num navegador de verdade sem janela, dois players, banco em memória (com `sim.seed` para partir de um snapshot), relógio que corre enquanto a chamada espera o jogo, colisão lida dos mapas das resources (`.ybn` e `.ymap`) e planta 2D ao vivo na janela do fxpilot (linha "Simulator" e um lugar no palco; sobre o mapa desenhado de Los Santos, baixado no primeiro uso para `~/.fxpilot/map`; rotas `GET /sim/world`, `POST /sim/connect` e `GET /map/{zoom}/{x}/{y}` do daemon). O console da janela mostra os logs do simulador e manda os comandos para ele; com o servidor de verdade também rodando, um seletor "Real / Simulator" diz de quem é (`env=sim` em `/logs`, `/command` e `/client-command`). `env_control` e `env_status` ganham `sim`. Precisa do Node 22. O motor é o FiveRunner (MIT).
 - Tool `coords_check`: diz se uma coordenada está livre, na parede, dentro de um sólido, enterrada ou no ar, pela colisão dos mapas das resources, com a altura do chão e a posição livre mais próxima. Onde não há mapa que dê para ler, responde `unknown`, nunca livre.
 - Player 2 para testar multiplayer (experimental): um segundo FiveM no mesmo PC (`FiveM.exe -cl2`). Todas as tools de client aceitam `player` (1 ou 2), cada passo do `game_run` também, e `env_control`/`env_status` ganham `client2`. O player 2 só abre com o player 1 já aberto; o DevTools dele fica em `[::1]` (ou `client.devtools2`). A API do daemon ganha `client2` no `/status`, `/logs/client2`, `/logs/nui2` e `/client-command?player=2`.
@@ -24,6 +26,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Alterado
 
+- As tools sem `env` agora agem no simulador (`"sim"`); para o FiveM, o servidor e o banco de verdade, passe `env: "game"`.
 - As descrições das tools e as instruções do MCP mandam abrir servidor e FiveM só pelo fxpilot (nunca `FiveM.exe`, `fivem://` ou o `.bat`) e conferir `interface`.
 - Interface: o game aparece no palco desde o menu e o carregamento, por uma miniatura ao vivo do Windows, com a janela dele atrás do fxpilot; o encaixe de verdade continua só depois de entrar no servidor, porque antes disso trava o carregamento. "Show game window" devolve a janela para usar o menu do FiveM.
 - Interface: o FiveM não aparece mais como "external" (ele sempre abre pelo shell do Windows, mesmo quando é o fxpilot que o abre).

@@ -29,11 +29,19 @@ const START: Duration = Duration::from_secs(280);
 #[derive(Deserialize, JsonSchema, Default, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Env {
-    /// O FiveM e o FXServer de verdade.
-    #[default]
+    /// O FiveM, o FXServer e o banco de verdade.
     Game,
     /// O simulador, sem abrir o jogo.
+    #[default]
     Sim,
+}
+
+/// O que enche o banco simulado.
+#[derive(Default)]
+pub struct Seed {
+    pub path: Option<PathBuf>,
+    /// Por que não há cópia, e o que fazer; vai no erro de quem não consegue entrar.
+    pub problem: Option<String>,
 }
 
 /// Os arquivos embutidos por build.rs.
@@ -115,26 +123,21 @@ impl Simulator {
         self.bridge()?.sim("connect", &json!({ "player": player.number() })).await
     }
 
-    fn settings(&self) -> Result<Value> {
+    pub async fn disconnect(&self, player: Player) -> Result<Value> {
+        self.bridge()?.sim("disconnect", &json!({ "player": player.number() })).await
+    }
+
+    fn settings(&self, seed: &Seed) -> Result<Value> {
         let cfg = &self.cfg;
         let bridge: Map<String, Value> = FILES.iter().map(|(name, text)| (name.to_string(), json!(text))).collect();
-        let seed = match &cfg.sim.seed {
-            Some(name) => {
-                let path = cfg.dir.join("snapshots").join(format!("{name}.sql"));
-                if !path.exists() {
-                    bail!("sim.seed: o snapshot '{name}' não existe; crie-o com db_snapshot");
-                }
-                Some(path)
-            }
-            None => None,
-        };
         Ok(json!({
             "dir": cfg.server.dir,
             "cfg": cfg.server.cfg,
             "args": cfg.server.args,
             "only": cfg.sim.resources,
             "http": cfg.sim.http,
-            "seed": seed,
+            "seed": seed.path,
+            "seedProblem": seed.problem,
             "map": cfg.sim.map,
             "bridge": bridge,
             "token": cfg.token()?,
@@ -145,7 +148,7 @@ impl Simulator {
         }))
     }
 
-    pub async fn start(&self) -> Result<String> {
+    pub async fn start(&self, seed: Seed) -> Result<String> {
         let mut guard = self.child.lock().await;
         if port_open(&self.cfg.sim.listen).await {
             return Ok("o simulador já estava rodando".into());
@@ -167,7 +170,7 @@ impl Simulator {
             .with_context(|| {
                 format!("não rodei {}: o simulador precisa do Node 22 ou mais novo (sim.node)", self.cfg.sim.node.display())
             })?;
-        child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings()?).as_bytes()).await?;
+        child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings(&seed)?).as_bytes()).await?;
         let mut line = String::new();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let read = timeout(START, out.read_line(&mut line)).await;
@@ -182,7 +185,8 @@ impl Simulator {
             );
         };
         *guard = Some(child);
-        Ok(format!("simulador iniciado: {} resources em {} ms", ready["resources"], ready["ms"]))
+        let database = seed.problem.map(|p| format!("; banco simulado vazio: {p}")).unwrap_or_default();
+        Ok(format!("simulador iniciado: {} resources em {} ms{database}", ready["resources"], ready["ms"]))
     }
 
     pub async fn stop(&self) -> Result<&'static str> {
@@ -223,9 +227,9 @@ mod tests {
     }
 
     #[test]
-    fn env_padrao_e_o_jogo() {
-        assert_eq!(serde_json::from_value::<Env>(json!("sim")).unwrap(), Env::Sim);
-        assert_eq!(Env::default(), Env::Game);
+    fn env_padrao_e_o_simulador() {
+        assert_eq!(serde_json::from_value::<Env>(json!("game")).unwrap(), Env::Game);
+        assert_eq!(Env::default(), Env::Sim);
         assert!(serde_json::from_value::<Env>(json!("simulado")).is_err());
     }
 }

@@ -54,6 +54,8 @@ export interface SimulatorOptions {
   readonly http: boolean
   /** Dump SQL que enche o banco na partida. */
   readonly seed: string | undefined
+  /** Por que o banco simulado está sem a cópia do real. */
+  readonly seedProblem: string | undefined
   readonly map: boolean
   /** Arquivos da resource agent_bridge, por nome. */
   readonly bridge: Readonly<Record<string, string>>
@@ -232,7 +234,8 @@ export class Simulator {
       this.#clients.delete(number)
       if (player.state === 'connecting' && this.crash === undefined) this.#survive(() => player.quit('Exiting'))
       const reason = this.crash ?? player.rejection ?? player.message ?? `ficou em "${player.state}"`
-      throw new Error(`o player ${number} não entrou no servidor simulado: ${reason}`)
+      const database = this.#options.seedProblem === undefined ? '' : `. O banco simulado está vazio: ${this.#options.seedProblem}`
+      throw new Error(`o player ${number} não entrou no servidor simulado: ${reason}${database}`)
     }
     return client
   }
