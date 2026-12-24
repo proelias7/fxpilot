@@ -39,11 +39,14 @@ export class Piece {
   readonly max: Vec3
   /** Quando foi visitada pela última vez. */
   used = 0
+  /** A câmera mostra os modelos de verdade no lugar dela. */
+  readonly dressed: boolean
   readonly #read: () => Float32Array
   #grid: Grid | undefined
 
   /** `read` lê os triângulos, em coordenadas do mundo. */
-  constructor({ min, max }: Extent, read: () => Float32Array) {
+  constructor({ min, max }: Extent, read: () => Float32Array, dressed = false) {
+    this.dressed = dressed
     this.min = min
     this.max = max
     this.#read = read

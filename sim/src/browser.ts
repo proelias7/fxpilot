@@ -1,4 +1,5 @@
 import type { NuiFrame, NuiResponse } from '../engine/src/core/engine/index.ts'
+import built from './page/built.js?raw'
 import duis from './page/duis.js?raw'
 import figure from './page/figure.js?raw'
 import page from './page/game.html?raw'
@@ -30,7 +31,7 @@ const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
 const JSON_TYPE = [{ name: 'Content-Type', value: 'application/json' }]
 const SCRIPTS: Record<string, string> = {
-  'duis.js': duis, 'figure.js': figure, 'ground.js': ground, 'hud.js': hud, 'icons.js': icons, 'markers.js': markers, 'pictures.js': pictures, 'plan.js': plan, 'planes.js': planes, 'props.js': props, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles,
+  'built.js': built, 'duis.js': duis, 'figure.js': figure, 'ground.js': ground, 'hud.js': hud, 'icons.js': icons, 'markers.js': markers, 'pictures.js': pictures, 'plan.js': plan, 'planes.js': planes, 'props.js': props, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles,
 }
 
 /** O que o CEF do FiveM dá às páginas, e o que o simulador precisa saber de cada uma: o teclado e o mouse chegam direto a elas. */
@@ -513,6 +514,14 @@ export class Screen {
       if (file.startsWith('prop/')) {
         const shape = models.shapeOf(Number.parseInt(file.slice(5), 10))
         return void (await fulfill(shape === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], shape ?? ''))
+      }
+      if (file.startsWith('paint/')) {
+        const paint = models.paintOf(decodeURIComponent(file.slice(6)))
+        return void (await fulfill(paint === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], paint ?? ''))
+      }
+      if (file === 'built.json') {
+        const [x, y, z, margin] = ['x', 'y', 'z', 'margin'].map((name) => Number(url.searchParams.get(name)))
+        return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#simulator.around(x!, y!, z!, margin!))))
       }
       if (file === 'radar-mask') {
         const { mask } = this.#client.body.radar

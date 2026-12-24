@@ -21,7 +21,7 @@ import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
 import { aside, type Portable } from './aside.ts'
 import { Database } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
-import { GameMap } from './geometry/map.ts'
+import { GameMap, hasMaps } from './geometry/map.ts'
 import { findMask } from './geometry/textures.ts'
 import { carryColors, type Entry, Log } from './log.ts'
 import { props } from './props.ts'
@@ -54,6 +54,8 @@ const BURST = 8
 const QUIET = { walk: 0, wait: 400 } as const
 /** Tempo do servidor antes de o primeiro player entrar: os scripts usam os primeiros frames para se registrar. */
 const STARTUP = 1000
+/** Quanto tempo real um `refresh` espera pelos mapas lidos de novo antes de responder. */
+const MAPS = 8000
 
 /** Quanto tempo do servidor um player espera na fila antes de a conexão ser dada como presa. */
 const MAX_JOIN = 180_000
@@ -319,12 +321,7 @@ export class Simulator {
       run('ensure agent_bridge')
       server.endInitialConfiguration()
     })
-    if (options.map) {
-      simulator.mapped = aside('map', { resources: simulator.#started(), root: join(options.dir, 'resources') }).then(
-        (index) => simulator.map.fill(index),
-        (error: Error) => notes.push({ channel: 'map', text: `the maps of the resources were not read: ${error.message}` }),
-      )
-    }
+    simulator.#readMaps()
     while (engine.clock.now < STARTUP && simulator.crash === undefined) {
       await Promise.allSettled([...pending])
       simulator.#survive(() => engine.advance(50))
@@ -460,6 +457,11 @@ export class Simulator {
     this.#touch()
     while (this.engine.clock.now < until && this.crash === undefined && !this.#stopped) await sleep(1)
     if (reloads) this.#survey(true)
+    // Um mapa salvo por cima, ligado ou desligado vale para quem já está no servidor.
+    if (/^(refresh|ensure|restart|start|stop)$/i.test(name ?? '') && this.#mapsOf(target?.replaceAll('"', ''))) {
+      this.#readMaps()
+      await Promise.race([this.mapped, sleep(MAPS)])
+    }
     this.serverLog.flush()
     return this.serverLog.since(from).lines.join('\n')
   }
@@ -531,6 +533,29 @@ export class Simulator {
   /** Os nomes dos modelos que os scripts citam, lidos na primeira vez que alguém pergunta. */
   get #names(): ModelNames {
     return (this.#models ??= new ModelNames(this.#started().map(({ path }) => path)))
+  }
+
+  /** Se uma resource, ou alguma de todas, traz mapas. */
+  #mapsOf(name: string | undefined): boolean {
+    const resource = name === undefined ? undefined : this.engine.server.getResource(name)
+    return (name === undefined ? this.#started() : resource === undefined ? [] : this.#placed([resource])).some(({ path }) => hasMaps(path))
+  }
+
+  /** Lê os mapas das resources que estão rodando, noutra thread. Enquanto isso vale o que já se sabia. */
+  #readMaps(): void {
+    if (!this.#options.map) return
+    const resources = this.#started()
+    this.mapped = this.mapped
+      .then(() => aside('map', { resources, root: join(this.#options.dir, 'resources') }))
+      .then(
+        (index) => this.map.fill(index),
+        (error: Error) => void this.notes.push({ channel: 'map', text: `the maps of the resources were not read: ${error.message}` }),
+      )
+  }
+
+  /** As peças de mapa perto de um lugar, para uma tela desenhar. */
+  around(x: number, y: number, z: number, margin: number) {
+    return this.map.around(x, y, z, margin).map(({ model, ...piece }) => ({ shape: props.nameOf(model), ...piece }))
   }
 
   /** O mundo de um client agora, para a tela dele. */

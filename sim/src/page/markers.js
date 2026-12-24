@@ -160,7 +160,7 @@ export const moves = ({ bob, spin }) => bob === true || spin === true
  * @param {{ camera: { x: number, y: number, z: number }, floor: number, zoom: number, see: (x: number, y: number, z: number) => Point, put: (seen: Point) => [number, number],
  *   lens: (seen: Point) => Point, nearest: number,
  *   arrived: () => void }} view `zoom` são pixels da tela por metro a um metro da câmera, e `arrived` avisa que uma textura chegou
- * @returns {{ far: number, draw: () => void }[]}
+ * @returns {{ far: number, near: number, draw: () => void }[]} `near` é a distância do ponto mais perto da câmera
  */
 export function markerLayers(g, markers, { camera, floor, zoom, see, put, lens, nearest, arrived }) {
   const now = performance.now() / 1000
@@ -209,12 +209,13 @@ export function markerLayers(g, markers, { camera, floor, zoom, see, put, lens, 
     // O tamanho é o diâmetro, menos no da esfera, em que é o raio.
     const reach = Math.max(w, l, h) * (type === 28 ? 1 : 0.75)
     const [right, up, far] = see(x, y, z)
+    const add = (...parts) => layers.push(...parts.map((part) => ({ ...part, near: far - reach })))
     if (color[3] === 0 || far + reach < nearest || far - reach > SIGHT) continue
     // Fora da tela, para os lados ou para cima; bem de perto não dá para dizer.
     const pixels = zoom / Math.max(far, nearest)
     if (far > reach * 2 && ((Math.abs(right) - reach * 1.5) * pixels > width / 2 || (Math.abs(up) - reach * 1.5) * pixels > height / 2)) continue
     if (type === 28) {
-      layers.push({ far: far - reach, draw: () => sphere(g, marker, see(x, y, z), camera, put) })
+      add({ far: far - reach, draw: () => sphere(g, marker, see(x, y, z), camera, put) })
       continue
     }
     const at = placed(marker, camera, now)
@@ -227,7 +228,7 @@ export function markerLayers(g, markers, { camera, floor, zoom, see, put, lens, 
             if (seen.every((p) => p[2] >= nearest)) showDui(g, marker.image, seen.map(lens), [[0, 0], [1, 0], [0, 1]], color[3] / 255, [[0, 0], [1, 0], [1, 1], [0, 1]])
           }
         : () => picture(g, image, marker, at, see, put, nearest)
-      layers.push({ far: h === 0 && Math.abs(z - floor) < 0.5 ? SIGHT + far : far, draw })
+      add({ far: h === 0 && Math.abs(z - floor) < 0.5 ? SIGHT + far : far, draw })
       continue
     }
     const solid = SOLID[type]
@@ -247,22 +248,22 @@ export function markerLayers(g, markers, { camera, floor, zoom, see, put, lens, 
         fill(facing(walls, front), color, front || fades ? 1 : 0.8, fades ? 0.5 : 0.9, shades && [...ends.map(put), shades])
       }
       const side = Math.max(w, l) / 2
-      layers.push({ far: far + side, draw: paint(false) }, { far: far - side, draw: paint(true) })
+      add({ far: far + side, draw: paint(false) }, { far: far - side, draw: paint(true) })
       // A tampa do cone, que é o lado de cima.
-      if (!fades) layers.push({ far: far - side * 0.9, draw: () => camera.z > high[0][2] && fill([high], color, 0.9, 0.9) })
+      if (!fades) add({ far: far - side * 0.9, draw: () => camera.z > high[0][2] && fill([high], color, 0.9, 0.9) })
       continue
     }
     const lying = LYING[type]
     if (lying) {
       // Rente ao chão, fica debaixo de quem pisa nele.
       const low = Math.abs(z - floor) < 0.5
-      layers.push({ far: low ? SIGHT + far : far, draw: () => fill(lying.map((points) => points.map(([a, b]) => at(a * w, b * l, 0))), color) })
+      add({ far: low ? SIGHT + far : far, draw: () => fill(lying.map((points) => points.map(([a, b]) => at(a * w, b * l, 0))), color) })
       continue
     }
     const shape = STANDING[type] ?? STANDING[2]
     const thick = (THICK[type] ?? 0) * l
     const sheet = (b) => shape.map((points) => points.map(([a, c]) => at(a * w, b, c * h)))
-    layers.push({
+    add({
       far,
       draw: () => {
         if (thick === 0) return fill(sheet(0), color)

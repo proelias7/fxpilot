@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { boxYbn, ymap } from './meta.ts'
 import { boxYdr } from './ydr.ts'
 import { ytd } from './ytd.mjs'
 
@@ -23,6 +24,14 @@ writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/recorte.ytd'), yt
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/maquina.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0x001f))
 // Uma luz pendurada: a base dela fica bem acima da origem.
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/luz.ydr'), boxYdr([-0.3, -0.3, 0.43], [0.3, 0.3, 0.6], 0x001f))
+// Um mapa longe de tudo: um chão verde de 40 m, com colisão, e uma parede azul em cima dele.
+const mapa = (...walls) => ymap([{ model: 'laje', at: [3000, 3000, 10], reach: 200 }, ...walls.map((at) => ({ model: 'parede', at, reach: 200 }))])
+const mapFile = join(dir, 'server/resources/[demo]/painel/stream/predio.ymap')
+writeFileSync(mapFile, mapa([3000, 3005, 10]))
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ydr'), boxYdr([-20, -20, -1], [20, 20, 0], 0x07e0))
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ybn'), boxYbn([2980, 2980, 9], [3020, 3020, 10]))
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/caixa_vermelha.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/parede.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
@@ -768,6 +777,37 @@ await test('AddReplaceTexture troca a textura de um modelo por uma página ou po
   await lua('Wait(500)')
   equal(await colors('maquina-trocada', ...points), ['vermelho', 'vermelho', 'vermelho', 'vermelho', 'mundo', 'mundo'])
   await lua('DeleteEntity(_G.Maquina) DestroyDui(_G.Dui) _G.Dui = nil')
+})
+await test('as construções de um mapa aparecem com o modelo, escondem o que está atrás delas, e o arquivo salvo por cima vale na hora', async () => {
+  const points = await lua(`
+    SetEntityCoords(PlayerPedId(), 3000.0, 3000.0, 10.0) SetEntityHeading(PlayerPedId(), 0.0) SetGameplayCamRelativeHeading(0.0)
+    RequestModel('caixa_vermelha') RequestModel('a_m_y_business_01') while not (HasModelLoaded('caixa_vermelha') and HasModelLoaded('a_m_y_business_01')) do Wait(0) end
+    -- Uma caixa vermelha atrás da parede e outra na frente dela, e um ped atrás.
+    _G.Coisas = {
+      CreateObject(GetHashKey('caixa_vermelha'), 3002.0, 3009.0, 10.0, false, false, false),
+      CreateObject(GetHashKey('caixa_vermelha'), 2998.0, 3003.0, 10.0, false, false, false),
+      CreatePed(4, 'a_m_y_business_01', 3001.2, 3006.5, 10.0, 0.0, false, false),
+    }
+    _G.Marca = true
+    CreateThread(function() while _G.Marca do
+      DrawMarker(1, 3005.0, 3009.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 3.0, 255, 0, 0, 255, false, false, 2, false, nil, nil, false)
+      Wait(0)
+    end end)
+    Wait(500)
+    local out = {}
+    for _, p in ipairs({ { 3002.6, 3008.0, 11.0 }, { 2998.0, 3002.0, 11.0 }, { 3001.2, 3006.5, 11.2 }, { 3005.0, 3009.0, 11.5 }, { 3000.0, 3004.7, 13.0 }, { 3001.5, 3001.0, 10.0 } }) do
+      local _, x, y = GetScreenCoordFromWorldCoord(p[1], p[2], p[3]) out[#out + 1] = { x, y }
+    end
+    return out`)
+  equal(await colors('predio', ...points), ['azul', 'vermelho', 'azul', 'azul', 'azul', 'verde'])
+  equal(await lua('return GetEntityCoords(PlayerPedId()).z'), 11)
+  // A parede muda de lugar no arquivo: aparece o que estava atrás dela.
+  writeFileSync(mapFile, mapa([3015, 3005, 10]))
+  await call('server_command', { command: 'refresh' })
+  await lua('Wait(500)')
+  const [behind, front, ped, marker] = await colors('predio-sem-parede', ...points)
+  equal([behind, front, ped, marker !== 'azul'], ['vermelho', 'vermelho', 'mundo', true])
+  await lua('_G.Marca = false for _, e in ipairs(_G.Coisas) do DeleteEntity(e) end SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) Wait(300)')
 })
 await test('as peças de um objeto sem modelo que se encostam viram uma caixa só', async () => {
   const box = (x, z, half, model) => ({ m: [1, 0, 0, 0, 1, 0, 0, 0, 1], corners: [[x - half, -half, z], [x + half, half, z + 1]], low: [x - half, -half, z], high: [x + half, half, z + 1], reach: half * 2, model })

@@ -1,10 +1,10 @@
-// Os objetos dos scripts com a forma e as texturas do modelo que a resource traz (sim/src/props.ts), pela placa de vídeo.
-// Ela desenha numa tela à parte, que scene.js põe por cima do que está mais longe.
+// Os objetos dos scripts e as peças dos mapas com a forma e as texturas do modelo que a resource traz (sim/src/props.ts),
+// pela placa de vídeo. Ela desenha numa tela à parte, que scene.js põe por cima do que está mais longe.
 import { isDui } from './duis.js'
 import { pictureOf } from './pictures.js'
 import { planesOf } from './planes.js'
 
-/** Quantos bytes de modelos ficam na placa: passando disto, saem os que não aparecem há mais tempo. */
+/** Quantos bytes de modelos de objetos ficam na placa: passando disto, saem os que não aparecem há mais tempo. Os dos mapas têm o limite deles (built.js). */
 const BUDGET = 48 * 1024 * 1024
 /** Sem nenhum objeto à vista por este tempo, em ms, a tela à parte encolhe e devolve a memória. */
 const IDLE = 10_000
@@ -54,18 +54,49 @@ void main() {
   color = vec4(min(base.rgb * light, 1.0) * a, a);
 }`
 
+/** Só a profundidade: `DEEP` a passa para a tela, e com `limit` pinta o que está mais perto que ele. */
+const COVER = `#version 300 es
+void main() {
+  gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);
+}`
+const DEEP = `#version 300 es
+precision highp float;
+uniform highp sampler2D depth;
+uniform float limit;
+out vec4 color;
+void main() {
+  float far = texelFetch(depth, ivec2(gl_FragCoord.xy), 0).r;
+  if (far >= limit) discard;
+  gl_FragDepth = far;
+  color = vec4(1.0);
+}`
+
+/** Quantos arquivos são pedidos de cada vez: ler um para o jogo por um instante. */
+const LANES = 4
+
 /** Quantas imagens dos scripts ficam na placa. */
 const KEPT = 32
 
-/** @typedef {{ model: string, state: 'loading' | 'ready' | 'missing', dicts: number[], parts: any[], textures: WebGLTexture[], bytes: number, used: number, planes?: Promise<void> }} Shape */
+/** Uma textura na placa. As de um .ytd servem a vários modelos, e saem com o último deles.
+ * @typedef {{ key?: string, texture?: WebGLTexture, bytes: number, users: number }} Paint */
+/** `kept` diz que é de uma peça de mapa à vista, e não conta no limite dos objetos.
+ * @typedef {{ model: string, state: 'loading' | 'ready' | 'missing', dicts: number[], parts: any[], paints: Paint[], bytes: number, used: number, kept: boolean, planes?: Promise<void> }} Shape */
 /** Uma textura que um script trocou (AddReplaceTexture): o .ytd ou o modelo dela, o nome, e a imagem que entrou no lugar.
  * @typedef {{ dict: number, name: string, image: string }} Swap */
 /** @type {Map<string, Shape>} */
 const shapes = new Map()
+/** @type {Map<string, Paint>} */
+const paints = new Map()
 /** @type {WebGL2RenderingContext | null | undefined} */
 let gl
+let program
 let uniforms
 let formats
+let anisotropy
+/** Quem passa a profundidade das peças de mapa para a tela, e onde ela fica. */
+let cover
+/** @type {{ texture: WebGLTexture, frame: WebGLFramebuffer, width: number, height: number } | undefined} */
+let deep
 let sheet
 /** As imagens dos scripts que estão na placa. @type {Map<string, { image: ImageBitmap, texture: WebGLTexture }>} */
 const uploaded = new Map()
@@ -78,28 +109,37 @@ function start() {
   // A placa pode sumir (driver que reinicia): tudo é pedido de novo.
   sheet.addEventListener('webglcontextlost', () => {
     gl = undefined
+    deep = undefined
     shapes.clear()
+    paints.clear()
     uploaded.clear()
   })
   const context = sheet.getContext('webgl2', { antialias: true, alpha: true })
   if (context === null) return null
-  const program = context.createProgram()
-  for (const [type, source] of [[context.VERTEX_SHADER, VERTEX], [context.FRAGMENT_SHADER, FRAGMENT]]) {
-    const shader = context.createShader(type)
-    context.shaderSource(shader, source)
-    context.compileShader(shader)
-    context.attachShader(program, shader)
+  const linked = (vertex, fragment, names) => {
+    const program = context.createProgram()
+    for (const [type, source] of [[context.VERTEX_SHADER, vertex], [context.FRAGMENT_SHADER, fragment]]) {
+      const shader = context.createShader(type)
+      context.shaderSource(shader, source)
+      context.compileShader(shader)
+      context.attachShader(program, shader)
+    }
+    context.linkProgram(program)
+    if (!context.getProgramParameter(program, context.LINK_STATUS)) throw new Error(context.getProgramInfoLog(program))
+    return { program, uniforms: Object.fromEntries(names.map((name) => [name, context.getUniformLocation(program, name)])) }
   }
-  context.linkProgram(program)
-  if (!context.getProgramParameter(program, context.LINK_STATUS)) {
-    console.error(context.getProgramInfoLog(program))
+  try {
+    ;({ program, uniforms } = linked(VERTEX, FRAGMENT, ['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha']))
+    cover = linked(COVER, DEEP, ['limit'])
+  } catch (error) {
+    console.error(error)
     return null
   }
   context.useProgram(program)
-  uniforms = Object.fromEntries(['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha'].map((name) => [name, context.getUniformLocation(program, name)]))
   const s3tc = context.getExtension('WEBGL_compressed_texture_s3tc')
   const bptc = context.getExtension('EXT_texture_compression_bptc')
   formats = { dxt1: s3tc?.COMPRESSED_RGBA_S3TC_DXT1_EXT, dxt3: s3tc?.COMPRESSED_RGBA_S3TC_DXT3_EXT, dxt5: s3tc?.COMPRESSED_RGBA_S3TC_DXT5_EXT, bc7: bptc?.COMPRESSED_RGBA_BPTC_UNORM_EXT }
+  anisotropy = context.getExtension('EXT_texture_filter_anisotropic')
   context.enable(context.DEPTH_TEST)
   context.blendFunc(context.ONE, context.ONE_MINUS_SRC_ALPHA)
   return context
@@ -111,12 +151,44 @@ export function shapeOf(model, arrived) {
   if (gl === null || !model) return undefined
   let shape = shapes.get(model)
   if (shape === undefined) {
-    shape = { model, state: 'loading', dicts: [], parts: [], textures: [], bytes: 0, used: performance.now() }
+    shape = { model, state: 'loading', dicts: [], parts: [], paints: [], bytes: 0, used: performance.now(), kept: false }
     shapes.set(model, shape)
-    void fetchShape(model, shape).then(arrived)
+    void fetchShape(model, shape, arrived).then(arrived)
   }
   shape.used = performance.now()
   return shape.state === 'ready' ? shape : undefined
+}
+
+/** O que uma forma ocupa na placa, com as texturas que só ela usa, ou undefined enquanto não chegou. */
+export function weightOf(model) {
+  const shape = shapes.get(model)
+  return shape === undefined || shape.state === 'loading' ? undefined : shape.bytes + shape.paints.reduce((sum, { bytes, users }) => sum + bytes / users, 0)
+}
+
+/** Quais formas são de peças de mapa à vista; as que deixam de ser saem quando faltar lugar. */
+export function keepShapes(models) {
+  for (const [model, shape] of shapes) shape.kept = models.has(model)
+  clean()
+}
+
+let lanes = 0
+/** @type {(() => void)[]} */
+const waiting = []
+
+/** Um arquivo do emulador, poucos de cada vez e na ordem em que foram pedidos. */
+export async function load(path) {
+  busy++
+  if (lanes >= LANES) await new Promise((done) => waiting.push(done))
+  else lanes++
+  try {
+    const response = await fetch(path)
+    return response.ok ? await response.arrayBuffer() : undefined
+  } finally {
+    busy--
+    // A vez passa direto para o próximo.
+    if (waiting.length > 0) waiting.shift()()
+    else lanes--
+  }
 }
 
 /** O cabeçalho de uma forma (Props.shapeOf) e como ler cada pedaço dela. */
@@ -128,8 +200,7 @@ function opened(data) {
 
 /** Onde as páginas caem nas partes que os scripts cobriram com elas: os pontos já não estão aqui, e a forma é lida de novo. */
 async function findPlanes(shape, arrived) {
-  busy++
-  const data = await fetch(`prop/${shape.model}`).then((response) => (response.ok ? response.arrayBuffer() : undefined)).finally(() => busy--)
+  const data = await load(`prop/${shape.model}`)
   if (data === undefined) return
   const { head, piece } = opened(data)
   shape.parts.forEach((part, i) => {
@@ -178,51 +249,76 @@ export function pagesOn(shape, swaps, arrived) {
   return covered.map(({ part, image }) => ({ image, planes: part.planes ?? [] }))
 }
 
-async function fetchShape(model, shape) {
-  busy++
+async function fetchShape(model, shape, arrived) {
   try {
-    const response = await fetch(`prop/${model}`)
-    const data = response.ok ? await response.arrayBuffer() : undefined
+    const data = await load(`prop/${model}`)
     // Enquanto chegava, a placa pode ter sumido.
     if (shapes.get(model) !== shape || !gl) return
     if (data === undefined) shape.state = 'missing'
     else {
-      upload(shape, data)
+      upload(shape, data, arrived)
       shape.state = 'ready'
       clean()
     }
   } catch (error) {
     console.debug(error)
     shape.state = 'missing'
-  } finally {
-    busy--
   }
 }
 
-function upload(shape, data) {
-  const { head: { dicts, parts, textures }, piece } = opened(data)
-  shape.bytes = data.byteLength
-  shape.dicts = dicts
-  shape.textures = textures.map(({ format, width, height, data }) => {
-    const bytes = piece(data)
-    const texture = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    if (format === 'bgra') {
-      // O arquivo tem azul, verde e vermelho; a placa espera o contrário.
-      const pixels = bytes.slice()
-      for (let i = 0; i < pixels.length; i += 4) [pixels[i], pixels[i + 2]] = [pixels[i + 2], pixels[i]]
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
-      gl.generateMipmap(gl.TEXTURE_2D)
-    } else if (formats[format] === undefined) {
-      gl.deleteTexture(texture)
-      return undefined
-    } else {
-      gl.compressedTexImage2D(gl.TEXTURE_2D, 0, formats[format], width, height, 0, bytes)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+/** Põe uma textura na placa; undefined se ela não conhece o formato. */
+function painted({ format, width, height, levels }, bytes) {
+  if (format !== 'bgra' && formats[format] === undefined) return undefined
+  const texture = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, texture)
+  if (format === 'bgra') {
+    // O arquivo tem azul, verde e vermelho; a placa espera o contrário.
+    const pixels = bytes.slice(0, width * height * 4)
+    for (let i = 0; i < pixels.length; i += 4) [pixels[i], pixels[i + 2]] = [pixels[i + 2], pixels[i]]
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+    gl.generateMipmap(gl.TEXTURE_2D)
+  } else {
+    let from = 0
+    for (let level = 0; level < levels; level++) {
+      const [w, h] = [Math.max(1, width >> level), Math.max(1, height >> level)]
+      const size = Math.ceil(w / 4) * Math.ceil(h / 4) * (format === 'dxt1' ? 8 : 16)
+      gl.compressedTexImage2D(gl.TEXTURE_2D, level, formats[format], w, h, 0, bytes.subarray(from, from + size))
+      from += size
     }
-    return texture
-  })
-  shape.parts = parts.map(({ name, points, indices, texture, blend }) => {
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, levels - 1)
+    if (levels === 1) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  }
+  // O chão e as paredes se veem quase de lado.
+  if (anisotropy) gl.texParameterf(gl.TEXTURE_2D, anisotropy.TEXTURE_MAX_ANISOTROPY_EXT, 4)
+  return texture
+}
+
+/** Uma textura de um .ytd, que os modelos dividem; ela chega depois. */
+function paintOf(key, arrived) {
+  let paint = paints.get(key)
+  if (paint === undefined) {
+    paint = { key, texture: undefined, bytes: 0, users: 0 }
+    paints.set(key, paint)
+    void load(`paint/${encodeURIComponent(key)}`).then((data) => {
+      if (data === undefined || paints.get(key) !== paint || !gl) return
+      const { head: { textures: [head] }, piece } = opened(data)
+      paint.texture = painted(head, piece(head.data))
+      paint.bytes = head.data[1]
+      arrived()
+    }).catch((error) => console.debug(error))
+  }
+  paint.users++
+  return paint
+}
+
+function upload(shape, data, arrived) {
+  const { head: { dicts, parts, textures }, piece } = opened(data)
+  shape.dicts = dicts
+  const own = textures.map((head) => ({ texture: painted(head, piece(head.data)), bytes: head.data[1], users: 1 }))
+  const shared = new Map([...new Set(parts.flatMap(({ paint }) => paint ?? []))].map((key) => [key, paintOf(key, arrived)]))
+  shape.paints = [...own, ...shared.values()]
+  shape.bytes = parts.reduce((sum, { points, indices }) => sum + points[1] + indices[1], 0)
+  shape.parts = parts.map(({ name, points, indices, texture, paint, blend }) => {
     const array = gl.createVertexArray()
     gl.bindVertexArray(array)
     const buffers = [gl.createBuffer(), gl.createBuffer()]
@@ -235,24 +331,28 @@ function upload(shape, data) {
     gl.vertexAttribPointer(2, 3, gl.BYTE, true, 24, 20)
     for (const at of [0, 1, 2]) gl.enableVertexAttribArray(at)
     gl.bindVertexArray(null)
-    return { name, array, buffers, count: indices[1] / 2, texture: shape.textures[texture], blend }
+    return { name, array, buffers, count: indices[1] / 2, paint: own[texture] ?? shared.get(paint), blend }
   })
 }
 
 /** Tira da placa os modelos que não aparecem há mais tempo, até o resto caber. */
 function clean() {
-  let total = [...shapes.values()].reduce((sum, { bytes }) => sum + bytes, 0)
+  let total = [...shapes].reduce((sum, [model, { kept }]) => sum + (kept ? 0 : (weightOf(model) ?? 0)), 0)
   const now = performance.now()
   for (const [model, shape] of [...shapes].sort(([, a], [, b]) => a.used - b.used)) {
     if (total <= BUDGET) return
     // O que está na tela fica, mesmo que não caiba: tirá-lo seria pedi-lo de novo no quadro seguinte.
-    if (shape.state !== 'ready' || now - shape.used < 1000) continue
-    total -= shape.bytes
+    if (shape.kept || shape.state !== 'ready' || now - shape.used < 1000) continue
+    total -= weightOf(model)
     for (const { array, buffers } of shape.parts) {
       gl.deleteVertexArray(array)
       for (const buffer of buffers) gl.deleteBuffer(buffer)
     }
-    for (const texture of shape.textures) if (texture) gl.deleteTexture(texture)
+    for (const paint of shape.paints) {
+      if (--paint.users > 0) continue
+      if (paint.texture) gl.deleteTexture(paint.texture)
+      if (paints.get(paint.key) === paint) paints.delete(paint.key)
+    }
     shapes.delete(model)
   }
 }
@@ -262,52 +362,143 @@ export async function shapesSettled() {
   while (busy > 0) await new Promise((done) => setTimeout(done, 10))
 }
 
-/**
- * Desenha objetos que já têm forma, os mais perto por cima, e devolve a tela à parte, transparente no resto.
- * @param {{ x: number, y: number, z: number, m: readonly number[], alpha: number, shape: Shape }[]} list
- * @param {{ x: number, y: number, z: number, m: readonly number[] }} camera
- * @param {number} zoom pixels da tela por metro a um metro da câmera
- * @param {Swap[]} swaps
- */
-export function drawProps(list, camera, zoom, width, height, swaps, arrived) {
+/** Prepara a tela à parte para o que a câmera vê. */
+function aim(camera, zoom, width, height) {
   if (sheet.width !== width || sheet.height !== height) {
     sheet.width = width
     sheet.height = height
   }
   clearTimeout(shrinking)
-  shrinking = setTimeout(() => (sheet.width = sheet.height = 1), IDLE)
+  shrinking = setTimeout(() => {
+    sheet.width = sheet.height = 1
+    forgetDepth()
+  }, IDLE)
   gl.viewport(0, 0, width, height)
   gl.depthMask(true)
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
   const c = camera.m
   // A placa guarda por colunas: direita, cima e frente.
   gl.uniformMatrix3fv(uniforms.camera, false, [c[0], c[3], c[6], c[2], c[5], c[8], c[1], c[4], c[7]])
-  const deep = FARTHEST - NEAREST
-  gl.uniform4f(uniforms.lens, (2 * zoom) / width, (2 * zoom) / height, (FARTHEST + NEAREST) / deep, (-2 * FARTHEST * NEAREST) / deep)
-  // O que é sólido primeiro; o vidro por último, sem esconder o que está atrás dele.
-  for (const glass of [false, true]) {
-    if (glass) gl.enable(gl.BLEND)
-    else gl.disable(gl.BLEND)
-    gl.depthMask(!glass)
-    for (const { x, y, z, m, alpha, shape } of list) {
-      const parts = shape.parts.filter(({ blend }) => (blend === 'glass' || alpha < 1) === glass)
-      if (parts.length === 0) continue
-      gl.uniformMatrix3fv(uniforms.turn, true, m)
-      gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)
+  const span = FARTHEST - NEAREST
+  gl.uniform4f(uniforms.lens, (2 * zoom) / width, (2 * zoom) / height, (FARTHEST + NEAREST) / span, (-2 * FARTHEST * NEAREST) / span)
+}
+
+function forgetDepth() {
+  if (deep === undefined) return
+  gl.deleteTexture(deep.texture)
+  gl.deleteFramebuffer(deep.frame)
+  deep = undefined
+}
+
+/** Desenha as partes sólidas ou as de vidro. Peças seguidas do mesmo modelo aproveitam o que já está na placa. */
+function drawParts(list, camera, swaps, arrived, glass) {
+  let bound
+  for (let i = 0; i < list.length; ) {
+    const { shape, alpha } = list[i]
+    let end = i + 1
+    while (end < list.length && list[end].shape === shape && list[end].alpha === alpha) end++
+    for (const part of shape.parts) {
+      const { array, count, blend } = part
+      if ((blend === 'glass' || alpha < 1) !== glass) continue
+      const swap = swaps.length === 0 ? undefined : swapOf(swaps, shape, part)
+      const placed = swap === undefined || isDui(swap) ? undefined : uploadedOf(swap, arrived)
+      const texture = isDui(swap) ? undefined : (placed ?? part.paint?.texture)
       gl.uniform1f(uniforms.alpha, alpha)
-      for (const part of parts) {
-        const { array, count, blend } = part
-        const swap = swaps.length === 0 ? undefined : swapOf(swaps, shape, part)
-        const placed = swap === undefined || isDui(swap) ? undefined : uploadedOf(swap, arrived)
-        const texture = isDui(swap) ? undefined : (placed ?? part.texture)
-        gl.uniform1f(uniforms.textured, isDui(swap) ? -1 : placed ? 2 : texture ? 1 : 0)
-        gl.uniform1f(uniforms.cut, blend === 'glass' ? -1 : blend === 'cutout' ? 0.5 : 0)
-        gl.bindTexture(gl.TEXTURE_2D, texture ?? null)
-        gl.bindVertexArray(array)
+      gl.uniform1f(uniforms.textured, isDui(swap) ? -1 : placed ? 2 : texture ? 1 : 0)
+      gl.uniform1f(uniforms.cut, blend === 'glass' ? -1 : blend === 'cutout' ? 0.5 : 0)
+      // uploadedOf também mexe no que está preso.
+      if (placed !== undefined || bound !== texture) gl.bindTexture(gl.TEXTURE_2D, texture ?? null)
+      bound = placed === undefined ? texture : undefined
+      gl.bindVertexArray(array)
+      for (let k = i; k < end; k++) {
+        const { x, y, z, m } = list[k]
+        gl.uniformMatrix3fv(uniforms.turn, true, m)
+        gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)
         gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0)
       }
     }
+    i = end
   }
+}
+
+/** O que é sólido primeiro; o vidro por último, sem esconder o que está atrás dele. */
+function drawAll(list, camera, swaps, arrived) {
+  gl.disable(gl.BLEND)
+  gl.depthMask(true)
+  drawParts(list, camera, swaps, arrived, false)
+  gl.enable(gl.BLEND)
+  gl.depthMask(false)
+  drawParts(list, camera, swaps, arrived, true)
+}
+
+/** Passa a profundidade das peças de mapa para a tela à parte; com `limit`, pinta também o que está mais perto que ele. */
+function spread(limit) {
+  gl.useProgram(cover.program)
+  gl.uniform1f(cover.uniforms.limit, limit ?? 1)
+  gl.bindTexture(gl.TEXTURE_2D, deep.texture)
+  gl.bindVertexArray(null)
+  gl.disable(gl.BLEND)
+  gl.depthMask(limit === undefined)
+  if (limit === undefined) gl.colorMask(false, false, false, false)
+  gl.depthFunc(gl.ALWAYS)
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+  gl.depthFunc(gl.LESS)
+  gl.colorMask(true, true, true, true)
+  gl.useProgram(program)
+}
+
+/**
+ * Desenha objetos que já têm forma, os mais perto por cima, e devolve a tela à parte, transparente no resto.
+ * @param {{ x: number, y: number, z: number, m: readonly number[], alpha: number, shape: Shape }[]} list
+ * @param {{ x: number, y: number, z: number, m: readonly number[] }} camera
+ * @param {number} zoom pixels da tela por metro a um metro da câmera
+ * @param {Swap[]} swaps
+ * @param {boolean} behind se as peças de mapa da última `depthOf` podem estar na frente
+ */
+export function drawProps(list, camera, zoom, width, height, swaps, arrived, behind) {
+  aim(camera, zoom, width, height)
+  if (behind) spread()
+  drawAll(list, camera, swaps, arrived)
+  return sheet
+}
+
+/** Desenha as peças de mapa: `list` como a de drawProps, das mais perto às mais longe. */
+export function drawPieces(list, camera, zoom, width, height, swaps, arrived) {
+  aim(camera, zoom, width, height)
+  drawAll(list, camera, swaps, arrived)
+  return sheet
+}
+
+/** Guarda a que distância está o que há de sólido nas peças de `list`, para `drawProps` e `frontOf`. */
+export function depthOf(list, camera, zoom, width, height, swaps, arrived) {
+  aim(camera, zoom, width, height)
+  if (deep?.width !== width || deep.height !== height) {
+    forgetDepth()
+    deep = { texture: gl.createTexture(), frame: gl.createFramebuffer(), width, height }
+    gl.bindTexture(gl.TEXTURE_2D, deep.texture)
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height)
+    for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, deep.frame)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, deep.texture, 0)
+    gl.drawBuffers([gl.NONE])
+  } else gl.bindFramebuffer(gl.FRAMEBUFFER, deep.frame)
+  gl.disable(gl.BLEND)
+  gl.depthMask(true)
+  gl.clear(gl.DEPTH_BUFFER_BIT)
+  // A textura não pode estar presa enquanto é desenhada.
+  gl.bindTexture(gl.TEXTURE_2D, null)
+  drawParts(list, camera, swaps, arrived, false)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+}
+
+/** Pinta de branco, na tela à parte, onde há peças de mapa a menos de `far` metros à frente da câmera; `area` é o pedaço da tela que importa. */
+export function frontOf(far, [left, top, width, height]) {
+  gl.enable(gl.SCISSOR_TEST)
+  gl.scissor(left, deep.height - top - height, width, height)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  const span = FARTHEST - NEAREST
+  spread(((FARTHEST + NEAREST) / span - (2 * FARTHEST * NEAREST) / span / Math.max(NEAREST, far) + 1) / 2)
+  gl.disable(gl.SCISSOR_TEST)
   return sheet
 }
 

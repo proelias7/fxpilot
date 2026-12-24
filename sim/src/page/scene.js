@@ -1,11 +1,12 @@
 // O que a câmera vê, a do jogo ou a de um script: o chão (ground.js), as paredes dos mapas das resources, bonecos
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
+import { piecesIn } from './built.js'
 import { isDui, showDui } from './duis.js'
 import { drawFigure, hsl } from './figure.js'
 import { drawItem, layered } from './hud.js'
 import { markerLayers } from './markers.js'
 import { drawTriangle, pictureOf, tinted } from './pictures.js'
-import { drawHoles, drawProps, pagesOn, shapeOf } from './props.js'
+import { depthOf, drawHoles, drawPieces, drawProps, frontOf, pagesOn, shapeOf } from './props.js'
 
 const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
@@ -18,6 +19,8 @@ const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /** Quem está escondido ou translúcido é desenhado aqui e vai inteiro para a tela: as peças não somam transparência. */
 const layer = new OffscreenCanvas(1, 1)
+/** O que se vê das construções, sem mais nada na frente, e o pedaço dela que volta por cima de quem está atrás. */
+const [city, patch] = [new OffscreenCanvas(1, 1), new OffscreenCanvas(1, 1)]
 
 /** Até onde as paredes e os objetos aparecem, em metros, e a altura das paredes, de que só se conhece o corte no peito. */
 const [SIGHT, WALL] = [70, 2.6]
@@ -80,7 +83,7 @@ const rgba = ([r, g, b, a], most = 1) => `rgba(${r},${g},${b},${Math.min(most, a
  * @param {number} ratio pixels do canvas por pixel da tela, para os textos
  * @param {() => void} arrived a forma de um objeto ou uma textura chegou, e há o que desenhar de novo
  */
-export function drawScene(g, { scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, hud, replaced } }, backdrop, ratio, arrived) {
+export function drawScene(g, { built, scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, hud, replaced } }, backdrop, ratio, arrived) {
   const { width, height } = g.canvas
   const zoom = height / 2 / Math.tan((camera.fov * Math.PI) / 360)
   const c = camera.m
@@ -119,7 +122,9 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
   g.drawImage(backdrop, 0, 0, width, height)
 
   // O chão dos mapas das resources, do mais baixo para o mais alto.
-  const { walls, floors: f } = plan ?? { walls: [], floors: [] }
+  const { pieces, ready } = piecesIn(built, camera, zoom, width, height, arrived)
+  // Onde as construções já aparecem, só a colisão do que elas não mostram.
+  const [walls, f] = plan === undefined ? [[], []] : ready ? [plan.walls.slice(0, plan.bare[0]), plan.floors.slice(0, plan.bare[1])] : [plan.walls, plan.floors]
   const near = (x, y) => Math.hypot(x - camera.x, y - camera.y) < SIGHT
   const floors = []
   for (let i = 0; i < f.length; i += 7) if (f[i + 6] < camera.z && near(f[i], f[i + 1])) floors.push(i)
@@ -144,6 +149,60 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
       if (trace([[ox + i, oy - 12, floor], [ox + i, oy + 12, floor]])) g.stroke()
       if (trace([[ox - 12, oy + i, floor], [ox + 12, oy + i, floor]])) g.stroke()
     }
+  }
+
+  /** Põe na cena objetos com forma e as páginas que os cobrem. */
+  const putProps = (list, sheet) => {
+    g.drawImage(sheet, 0, 0)
+    const holes = replaced.length > 0 ? drawHoles(list, camera, replaced) : undefined
+    if (holes === undefined) return
+    g.globalCompositeOperation = 'destination-out'
+    g.drawImage(holes, 0, 0)
+    g.globalCompositeOperation = 'source-over'
+    for (const { x, y, z, m, shape } of list) {
+      const at = ([a, b, h]) => see(x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h)
+      for (const { image, planes } of pagesOn(shape, replaced, arrived)) for (const { corners, uv, piece } of planes) showDui(g, image, corners.map((p) => lens(at(p))), uv, 1, piece, true)
+    }
+  }
+  /** Guarda a cena de agora, que é o que volta por cima de quem ficar atrás de uma construção. */
+  const keepCity = () => {
+    for (const canvas of [city, patch]) if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
+    const on = city.getContext('2d')
+    on.globalCompositeOperation = 'copy'
+    on.drawImage(g.canvas, 0, 0)
+  }
+  if (pieces.length > 0) {
+    depthOf(pieces, camera, zoom, width, height, replaced, arrived)
+    putProps(pieces, drawPieces(pieces, camera, zoom, width, height, replaced, arrived))
+    keepCity()
+  }
+  /** Põe as construções que estão a menos de `far` metros por cima do que acabou de ser desenhado, na tela inteira ou num pedaço dela. */
+  const cover = (far, [left, top, w, h] = [0, 0, width, height]) => {
+    if (pieces.length === 0 || far <= NEAREST || w <= 0 || h <= 0) return
+    const front = frontOf(far, [left, top, w, h])
+    const on = patch.getContext('2d')
+    on.save()
+    on.beginPath()
+    on.rect(left, top, w, h)
+    on.clip()
+    on.globalCompositeOperation = 'copy'
+    on.drawImage(front, left, top, w, h, left, top, w, h)
+    on.globalCompositeOperation = 'source-in'
+    on.drawImage(city, left, top, w, h, left, top, w, h)
+    on.restore()
+    g.globalCompositeOperation = 'destination-out'
+    g.drawImage(front, left, top, w, h, left, top, w, h)
+    g.globalCompositeOperation = 'source-over'
+    g.drawImage(patch, left, top, w, h, left, top, w, h)
+  }
+  /** O pedaço da tela em que cabe uma esfera, ou undefined se é a tela toda. */
+  const areaOf = (x, y, z, radius) => {
+    const [right, up, ahead] = see(x, y, z)
+    if (ahead < radius * 1.5) return undefined
+    const [cx, cy] = put([right, up, ahead])
+    const r = (radius / (ahead - radius)) * zoom
+    const [left, top] = [Math.max(0, Math.floor(cx - r)), Math.max(0, Math.floor(cy - r))]
+    return [left, top, Math.min(width, Math.ceil(cx + r)) - left, Math.min(height, Math.ceil(cy + r)) - top]
   }
 
   /** Uma elipse deitada no mundo; false se parte dela está atrás da câmera. */
@@ -234,7 +293,11 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
   }
 
   // Do mais longe para o mais perto: paredes, objetos, carros e peds.
-  const layers = actors.map((actor) => ({ far: see(actor.x, actor.y, actor.z)[2], draw: () => drawActor(actor) }))
+  const layers = actors.map((actor) => {
+    const far = see(actor.x, actor.y, actor.z)[2]
+    const radius = actor.type === 'ped' ? 1.4 : Math.hypot(actor.box[3] - actor.box[0], actor.box[4] - actor.box[1], actor.box[5] - actor.box[2]) / 2 + 0.3
+    return { far, near: far - (actor.type === 'ped' ? 0.35 : radius), area: areaOf(actor.x, actor.y, actor.z, radius), draw: () => drawActor(actor) }
+  })
   layers.push(...markerLayers(g, markers, { camera, floor, zoom, see, put, lens, nearest: NEAREST, arrived }))
   const feet = (plan?.at[2] ?? floor)
   for (let i = 0; i < walls.length; i += 4) {
@@ -244,6 +307,7 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     const light = 52 + 14 * Math.abs(Math.cos(Math.atan2(y2 - y1, x2 - x1) - 0.6)) - far * 0.15
     layers.push({
       far,
+      near: far - 0.3,
       wall: true,
       draw: () => face([[x1, y1, feet], [x2, y2, feet], [x2, y2, feet + WALL], [x1, y1, feet + WALL]], `hsl(34 9% ${light.toFixed(1)}%)`),
     })
@@ -294,6 +358,7 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     const far = see(...spot(...[0, 1, 2].map((axis) => (low[axis] + high[axis]) / 2)))[2]
     layers.push({
       far,
+      near: far - Math.hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]) / 2,
       draw: () => {
         g.strokeStyle = 'rgba(247,129,53,.9)'
         g.fillStyle = 'rgba(247,129,53,.07)'
@@ -309,28 +374,36 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
   // Do mais longe para o mais perto. Os objetos com forma que vêm seguidos vão juntos para a placa de vídeo.
   let run = []
   const flush = () => {
-    if (run.length === 0) return
-    g.drawImage(drawProps(run, camera, zoom, width, height, replaced, arrived), 0, 0)
-    const holes = replaced.length > 0 ? drawHoles(run, camera, replaced) : undefined
-    if (holes !== undefined) {
-      g.globalCompositeOperation = 'destination-out'
-      g.drawImage(holes, 0, 0)
-      g.globalCompositeOperation = 'source-over'
-      for (const { x, y, z, m, shape } of run) {
-        const at = ([a, b, h]) => see(x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h)
-        for (const { image, planes } of pagesOn(shape, replaced, arrived)) for (const { corners, uv, piece } of planes) showDui(g, image, corners.map((p) => lens(at(p))), uv, 1, piece, true)
-      }
-    }
+    if (run.length > 0) putProps(run, drawProps(run, camera, zoom, width, height, replaced, arrived, pieces.length > 0))
     run = []
   }
-  for (const { draw, prop } of layers.filter(({ wall }) => !wall || room-- > 0).reverse()) {
-    if (prop !== undefined) run.push(prop)
-    else {
+  /** O que já foi desenhado e ainda não passou por trás das construções: de uma vez, o que está quase à mesma distância. */
+  let bare
+  const hide = () => {
+    if (bare !== undefined) cover(bare.near, bare.area)
+    bare = undefined
+  }
+  /** Se o que se desenha ainda é o que está rente ao chão, e fica debaixo de tudo. */
+  let lying = pieces.length > 0
+  for (const { far, near, area, wall, draw, prop } of layers.filter(({ wall }) => !wall || room-- > 0).reverse()) {
+    if (lying && far <= SIGHT) {
       flush()
-      draw()
+      hide()
+      keepCity()
+      lying = false
     }
+    if (prop !== undefined) {
+      hide()
+      run.push(prop)
+      continue
+    }
+    flush()
+    if (bare !== undefined && (area !== undefined || bare.area !== undefined || bare.near - near > (wall && bare.wall ? bare.near * 0.12 : 0.3))) hide()
+    draw()
+    bare ??= { near, area, wall }
   }
   flush()
+  hide()
 
   // Um nome por lugar da tela: os que cairiam em cima dele só são contados.
   const taken = []

@@ -23,6 +23,8 @@ export interface Texture {
   readonly format: 'dxt1' | 'dxt3' | 'dxt5' | 'bc7' | 'bgra'
   readonly width: number
   readonly height: number
+  /** Quantas versões vão em `data`, uma depois da outra, cada uma com metade do lado da anterior. */
+  readonly levels: number
   readonly data: Uint8Array
 }
 
@@ -187,8 +189,8 @@ const FORMATS: Record<number, readonly [Texture['format'], bytesPerBlock: number
   0x31545844: ['dxt1', 8], 0x33545844: ['dxt3', 16], 0x35545844: ['dxt5', 16], 0x20374342: ['bc7', 16], 21: ['bgra', 4],
 }
 
-/** As texturas de nomes `wanted` de um .ytd, ou do dicionário de um modelo, que começa em `at`, com no máximo `largest` pontos de lado. */
-export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>, largest = LARGEST): Texture[] {
+/** As texturas de nomes `wanted` de um .ytd, ou do dicionário de um modelo, que começa em `at`, com no máximo `largest` pontos de lado e, com `smaller`, as versões menores também. */
+export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>, largest = LARGEST, smaller = false): Texture[] {
   const list = rsc.pointer(at + 0x30)
   if (list === undefined) return []
   const found: Texture[] = []
@@ -201,14 +203,26 @@ export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>, la
     let data = rsc.pointer(texture! + 0x70)
     if (format === undefined || data === undefined) continue
     let [width, height] = [rsc.u16(texture! + 0x50), rsc.u16(texture! + 0x52)]
-    const size = () => (format[0] === 'bgra' ? width * height * 4 : Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * format[1])
+    const size = (width: number, height: number) => (format[0] === 'bgra' ? width * height * 4 : Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * format[1])
     // Cada versão tem metade do lado da anterior e vem logo depois dela.
-    for (let level = 1; level < rsc.u8(texture! + 0x5d) && Math.max(width, height) > largest; level++) {
-      data += size()
+    let left = rsc.u8(texture! + 0x5d)
+    for (; left > 1 && Math.max(width, height) > largest; left--) {
+      data += size(width, height)
       ;[width, height] = [Math.max(1, width >> 1), Math.max(1, height >> 1)]
     }
-    const bytes = rsc.bytes(data, size())
-    if (bytes !== undefined) found.push({ name, format: format[0], width, height, data: bytes })
+    let bytes = rsc.bytes(data, size(width, height))
+    if (bytes === undefined) continue
+    // As menores servem a quem está longe.
+    let levels = 1
+    if (smaller) {
+      for (let [w, h] = [width, height]; levels < left && Math.max(w, h) > 1; levels++) {
+        ;[w, h] = [Math.max(1, w >> 1), Math.max(1, h >> 1)]
+        const longer = rsc.bytes(data, bytes.length + size(w, h))
+        if (longer === undefined) break
+        bytes = longer
+      }
+    }
+    found.push({ name, format: format[0], width, height, levels, data: bytes })
   }
   return found
 }

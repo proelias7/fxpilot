@@ -1,10 +1,11 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { closeSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 import { readYbn, readYdr } from './bounds.ts'
 import { closestPoint, type Extent, extentOf, facingOf, heightAt, type Hit, normalOf, Piece, rayTriangle, WALKABLE } from './collision.ts'
-import { joaat, type MapEntity, readYmap } from './meta.ts'
-import { apply, fromQuaternion, Rsc, type Transform, UnreadableResource, type Vec3 } from './rsc.ts'
+import { drawableIn, cornersOf } from './drawable.ts'
+import { type Archetype, joaat, type MapEntity, readYmap, readYtyp } from './meta.ts'
+import { apply, compose, fromQuaternion, Rsc, type Transform, UnreadableResource, type Vec3 } from './rsc.ts'
 
 /** Raio e alturas (acima do chão) das esferas que fazem o corpo do ped. */
 const BODY_RADIUS = 0.3
@@ -36,6 +37,34 @@ interface Source extends Extent {
   /** A colisão está dentro de um modelo (.ydr), e não num .ybn. */
   readonly model: boolean
   readonly transform: Transform | undefined
+  /** Os modelos de verdade cobrem este pedaço: a câmera os mostra no lugar da colisão. */
+  readonly dressed: boolean
+}
+
+/** As peças dos mapas que se desenham com o modelo de verdade, em números, para passarem de uma thread à outra. */
+export interface Built {
+  /** O modelo de cada peça, pelo hash do nome. */
+  readonly models: Uint32Array
+  /** Por peça, `PIECE` números: a transformação (12), o meio da caixa (3), o raio dela e até onde a peça aparece. */
+  readonly pieces: Float32Array
+  /** A caixa de cada modelo, nos eixos dele. */
+  readonly boxes: ReadonlyMap<number, readonly number[]>
+}
+
+const PIECE = 17
+
+/** Uma peça perto de alguém. */
+export interface Near {
+  readonly model: number
+  readonly x: number
+  readonly y: number
+  readonly z: number
+  /** Direita, frente e cima, por linhas, com a escala. */
+  readonly m: readonly number[]
+  /** O meio e o raio da esfera em volta dela, e até quantos metros da esfera ela aparece. */
+  readonly ball: readonly [x: number, y: number, z: number, radius: number]
+  readonly reach: number
+  readonly box: readonly number[]
 }
 
 /** Um lugar em volta do qual nada se sabe. */
@@ -49,6 +78,7 @@ interface Blind {
 export interface MapIndex {
   readonly sources: readonly Source[]
   readonly blind: readonly Blind[]
+  readonly built: Built
   readonly report: MapReport
 }
 
@@ -58,6 +88,8 @@ export interface Plan {
   readonly walls: number[]
   /** x1, y1, x2, y2, x3, y3, z médio por triângulo. */
   readonly floors: number[]
+  /** Quantos números de cada lista, do começo, são do que a câmera não mostra com o modelo de verdade. */
+  readonly bare: readonly [walls: number, floors: number]
 }
 
 /** O que há numa coordenada. `unknown` nunca quer dizer livre: é o mapa base do GTA ou um mapa que não deu para ler. */
@@ -89,6 +121,11 @@ const SIGHT = 60
 /** Quanto de colisão fica na memória, em bytes, e por quantos ms o que alguém usou não sai mesmo acima disso. */
 const [ROOM, KEPT] = [32 * 1024 * 1024, 10_000]
 
+/** Até quantos metros uma peça de mapa aparece, por maior que o mapa a queira: é o que cabe na memória de uma tela. */
+const FARTHEST = 150
+/** Quantas peças vão de uma vez para uma tela, das mais perto. */
+const MOST = 1500
+
 /** Distância máxima de um caminho a pé, em metros. */
 const MAX_PATH = 2000
 
@@ -101,7 +138,9 @@ export function indexMap(resources: readonly { name: string; path: string }[], r
   const unreadable: Record<string, string[]> = {}
   const bounds = new Map<number, Asset>()
   const models = new Map<number, Asset>()
-  const entities: MapEntity[] = []
+  const drawables = new Map<number, Asset>()
+  const archetypes = new Map<number, Archetype>()
+  const entities: Placed[] = []
   const seen = new Set<number>()
   const attempt = (asset: Asset, read: () => void) => {
     try {
@@ -117,8 +156,13 @@ export function indexMap(resources: readonly { name: string; path: string }[], r
     for (const asset of streamed(resource, root)) {
       const name = joaat(asset.name)
       if (asset.extension === 'ybn') bounds.set(name, asset)
-      else if (asset.extension === 'ydr') models.set(name, asset)
-      else attempt(asset, () => entities.push(...readYmap(new Rsc(readFileSync(asset.file)))))
+      else if (asset.extension === 'ymap') attempt(asset, () => entities.push(...readYmap(new Rsc(readFileSync(asset.file))).map((entity) => ({ ...entity, resource: asset.resource }))))
+      else if (asset.extension === 'ytyp') attempt(asset, () => readYtyp(new Rsc(readFileSync(asset.file))).forEach((archetype) => archetypes.set(archetype.name, archetype)))
+      else {
+        if (asset.extension === 'ydr') models.set(name, asset)
+        // De um nome com os dois, vale o .ydr, como nos objetos (sim/src/props.ts).
+        if (asset.extension === 'ydr' || !drawables.has(name)) drawables.set(name, asset)
+      }
     }
   }
   const place = (asset: Asset, transforms: readonly (Transform | undefined)[]) =>
@@ -127,10 +171,14 @@ export function indexMap(resources: readonly { name: string; path: string }[], r
       const model = asset.extension === 'ydr'
       const local = trianglesOf({ file, model, transform: undefined })
       if (local.length === 0) return
-      for (const transform of transforms) sources.push({ file, model, transform, ...extentOf(transform === undefined ? local : moved(local, transform)) })
+      for (const transform of transforms) {
+        const extent = extentOf(transform === undefined ? local : moved(local, transform))
+        sources.push({ file, model, transform, dressed: model ? built.boxes.has(joaat(asset.name)) : covers(asset.resource, extent), ...extent })
+      }
       files.push({ path: asset.path, resource: asset.resource, pieces: transforms.length, triangles: local.length / 9 })
     })
-  const placed = new Map<number, MapEntity[]>()
+  const { built, covers } = build(entities, drawables, archetypes)
+  const placed = new Map<number, Placed[]>()
   for (const entity of entities) {
     const list = placed.get(entity.archetype)
     if (list === undefined) placed.set(entity.archetype, [entity])
@@ -152,7 +200,89 @@ export function indexMap(resources: readonly { name: string; path: string }[], r
     blind.push({ x: position[0], y: position[1], radius: mlo ? 40 : 4 })
   }
   const triangles = sources.reduce((sum, { count }) => sum + count, 0)
-  return { sources, blind, report: { files, unreadable, triangles, ms: Math.round(performance.now() - started) } }
+  return { sources, blind, built, report: { files, unreadable, triangles, ms: Math.round(performance.now() - started) } }
+}
+
+type Placed = MapEntity & { readonly resource: string }
+
+/** As peças com um modelo que dá para ler, as dos interiores também, e quem diz se elas cobrem um lugar. */
+function build(entities: readonly Placed[], drawables: ReadonlyMap<number, Asset>, archetypes: ReadonlyMap<number, Archetype>) {
+  const boxes = new Map<number, readonly number[]>()
+  const missing = new Set<number>()
+  const boxOf = (name: number): readonly number[] | undefined => {
+    if (missing.has(name)) return undefined
+    let box = boxes.get(name)
+    if (box === undefined) {
+      const archetype = archetypes.get(name)
+      const asset = drawables.get(name) ?? drawables.get(archetype?.dictionary ?? 0)
+      box = asset && boxIn(asset, name, archetype)
+      if (box === undefined) missing.add(name)
+      else boxes.set(name, box)
+    }
+    return box
+  }
+  const models: number[] = []
+  const pieces: number[] = []
+  /** Os retângulos vistos de cima que as peças de cada resource ocupam. */
+  const areas = new Map<string, number[][]>()
+  const put = (entity: MapEntity, resource: string, parent: Transform | undefined) => {
+    const own = transformOf(entity)
+    const transform = parent === undefined ? own : compose(parent, own)
+    const inside = archetypes.get(entity.archetype)?.inside
+    if (inside !== undefined && parent === undefined) {
+      for (const piece of [...inside.always, ...entity.sets.flatMap((set) => inside.sets.get(set) ?? [])]) put(piece, resource, transform)
+      return
+    }
+    const box = entity.distant ? undefined : boxOf(entity.archetype)
+    if (box === undefined) return
+    const middle = apply(transform, (box[0]! + box[3]!) / 2, (box[1]! + box[4]!) / 2, (box[2]! + box[5]!) / 2)
+    const scale = Math.max(...[0, 3, 6].map((k) => Math.hypot(transform[k]!, transform[k + 1]!, transform[k + 2]!)))
+    const radius = (Math.hypot(box[3]! - box[0]!, box[4]! - box[1]!, box[5]! - box[2]!) / 2) * scale
+    const reach = entity.reach > 0 ? entity.reach : (archetypes.get(entity.archetype)?.reach ?? 0)
+    models.push(entity.archetype)
+    pieces.push(...transform, ...middle, radius, Math.min(FARTHEST, reach > 0 ? reach : FARTHEST))
+    const corners = [0, 3].flatMap((a) => [1, 4].flatMap((b) => [2, 5].map((c) => apply(transform, box[a]!, box[b]!, box[c]!))))
+    const [xs, ys] = [0, 1].map((axis) => corners.map((corner) => corner[axis]!))
+    let list = areas.get(resource)
+    if (list === undefined) areas.set(resource, (list = []))
+    list.push([Math.min(...xs!), Math.min(...ys!), Math.max(...xs!), Math.max(...ys!)])
+  }
+  for (const entity of entities) put(entity, entity.resource, undefined)
+  /** Se as peças da resource ocupam ao menos metade de um lugar: um poste sozinho não faz as vezes do chão em que está. */
+  const covers = (resource: string, { min, max }: Extent) => {
+    const overlap = (from: number, to: number, low: number, high: number) => Math.max(0, Math.min(to, high) - Math.max(from, low))
+    let covered = 0
+    for (const [x0, y0, x1, y1] of areas.get(resource) ?? []) covered += overlap(x0!, x1!, min[0], max[0]) * overlap(y0!, y1!, min[1], max[1])
+    return covered > ((max[0] - min[0]) * (max[1] - min[1])) / 2
+  }
+  return { built: { models: Uint32Array.from(models), pieces: Float32Array.from(pieces), boxes } satisfies Built, covers }
+}
+
+/** A caixa de um modelo: a que o .ytyp diz, se o arquivo é um que dá para abrir, ou a que está nele. */
+function boxIn({ file, extension }: Asset, name: number, archetype: Archetype | undefined): readonly number[] | undefined {
+  try {
+    const corners = () => {
+      const rsc = new Rsc(readFileSync(file))
+      const at = drawableIn(rsc, extension as 'ydr' | 'ydd' | 'yft', name)
+      return at === undefined ? [] : cornersOf(rsc, at).flat()
+    }
+    const box = archetype === undefined ? corners() : readable(file) ? [...archetype.min, ...archetype.max] : []
+    return box.length === 6 && box.every(Number.isFinite) && [0, 1, 2].every((axis) => box[axis]! <= box[axis + 3]!) ? box : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Se um arquivo não está criptografado nem é um ponteiro do Git LFS, pelo começo dele. */
+function readable(file: string): boolean {
+  const start = Buffer.alloc(4)
+  const opened = openSync(file, 'r')
+  try {
+    readSync(opened, start, 0, 4, 0)
+  } finally {
+    closeSync(opened)
+  }
+  return start.toString('latin1') === 'RSC7'
 }
 
 /** Os triângulos de um pedaço, lidos do arquivo e postos no lugar. */
@@ -168,6 +298,9 @@ export class GameMap {
   #plan: { readonly key: string; readonly plan: Plan } | undefined
   /** Onde há um mapa que não deu para ler, e o raio em volta em que nada se sabe. */
   readonly #blind: Blind[] = []
+  #built: Built | undefined
+  /** Quantas vezes os mapas já foram lidos: quem desenha o que havia neles precisa saber que mudou. */
+  stamp = 0
   report: MapReport = { files: [], unreadable: {}, triangles: 0, ms: 0 }
 
   get empty(): boolean {
@@ -184,8 +317,12 @@ export class GameMap {
     if (triangles.length > 0) this.#pieces.push(new Piece(extentOf(triangles), read))
   }
 
-  /** Passa a valer o que indexMap leu. */
-  fill({ sources, blind, report }: MapIndex): void {
+  /** Passa a valer o que indexMap leu, no lugar do que ele tinha lido antes. */
+  fill({ sources, blind, built, report }: MapIndex): void {
+    this.#pieces.length = this.#blind.length = 0
+    this.#plan = undefined
+    this.#built = built
+    this.stamp++
     for (const source of sources) {
       this.#pieces.push(
         new Piece(source, () => {
@@ -195,11 +332,35 @@ export class GameMap {
             // Apagado ou trocado no meio do teste: dali em diante não há nada ali.
             return new Float32Array()
           }
-        }),
+        }, source.dressed),
       )
     }
     this.#blind.push(...blind)
     this.report = report
+  }
+
+  /** As peças de mapa que podem aparecer para quem está a até `margin` metros daqui, das mais perto às mais longe. */
+  around(x: number, y: number, z: number, margin: number): Near[] {
+    const { models, pieces, boxes } = this.#built ?? { models: [], pieces: [], boxes: new Map<number, number[]>() }
+    const found: { i: number; far: number }[] = []
+    for (let i = 0; i < models.length; i++) {
+      const at = i * PIECE + 12
+      const far = Math.hypot(pieces[at]! - x, pieces[at + 1]! - y, pieces[at + 2]! - z) - pieces[at + 3]!
+      if (far < pieces[at + 4]! + margin) found.push({ i, far })
+    }
+    const mm = (value: number) => Math.round(value * 1000) / 1000
+    return found.sort((a, b) => a.far - b.far).slice(0, MOST).map(({ i }) => {
+      const t = [...pieces.slice(i * PIECE, (i + 1) * PIECE)]
+      const [cx, cy, cz, radius, reach] = t.slice(12).map(mm) as [number, number, number, number, number]
+      return {
+        model: models[i]!,
+        ...{ x: mm(t[9]!), y: mm(t[10]!), z: mm(t[11]!) },
+        m: [0, 3, 6, 1, 4, 7, 2, 5, 8].map((k) => Math.round(t[k]! * 1e5) / 1e5),
+        ball: [cx, cy, cz, radius],
+        reach,
+        box: boxes.get(models[i]!)!.map(mm),
+      }
+    })
   }
 
   #near(x: number, y: number, radius: number, visit: (t: Float32Array, i: number) => void): void {
@@ -502,7 +663,8 @@ export class GameMap {
     const walls: number[] = []
     const floors: number[] = []
     const cm = (v: number) => Math.round(v * 100) / 100
-    this.#near(x, y, radius, (t, i) => {
+    const bare: [number, number] = [0, 0]
+    const cutOf = (t: Float32Array, i: number) => {
       const [z0, z1, z2] = [t[i + 2]!, t[i + 5]!, t[i + 8]!]
       const low = Math.min(z0, z1, z2)
       const high = Math.max(z0, z1, z2)
@@ -519,14 +681,18 @@ export class GameMap {
       if (low <= cut && high >= feet - 6 && normalOf(t, i)[2] >= WALKABLE) {
         floors.push(cm(t[i]!), cm(t[i + 1]!), cm(t[i + 3]!), cm(t[i + 4]!), cm(t[i + 6]!), cm(t[i + 7]!), cm((z0 + z1 + z2) / 3))
       }
-    })
-    return { walls, floors }
+    }
+    for (const dressed of [false, true]) {
+      for (const piece of this.#pieces) if (piece.dressed === dressed) this.#within(piece, x - radius, y - radius, x + radius, y + radius, cutOf)
+      if (!dressed) [bare[0], bare[1]] = [walls.length, floors.length]
+    }
+    return { walls, floors, bare }
   }
 }
 
 interface Asset {
   readonly name: string
-  readonly extension: 'ybn' | 'ymap' | 'ydr'
+  readonly extension: 'ybn' | 'ymap' | 'ytyp' | 'ydr' | 'ydd' | 'yft'
   readonly file: string
   readonly path: string
   readonly resource: string
@@ -547,13 +713,19 @@ function* streamed(resource: { name: string; path: string }, root: string): Gene
         yield* visit(file)
         continue
       }
-      const match = /^(.+)\.(ybn|ymap|ydr)$/i.exec(entry.name)
+      const match = /^(.+)\.(ybn|ymap|ytyp|ydr|ydd|yft)$/i.exec(entry.name)
       if (match === null) continue
       const extension = match[2]!.toLowerCase() as Asset['extension']
       yield { name: match[1]!, extension, file, path: relative(root, file).replaceAll('\\', '/'), resource: resource.name }
     }
   }
   yield* visit(join(resource.path, 'stream'))
+}
+
+/** Se uma resource traz algum mapa. */
+export function hasMaps(path: string): boolean {
+  for (const { extension } of streamed({ name: '', path }, path)) if (extension === 'ymap' || extension === 'ybn') return true
+  return false
 }
 
 const round = (v: number) => Math.round(v * 100) / 100

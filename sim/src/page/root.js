@@ -180,11 +180,13 @@ const tile = (x, y, z) => cityTile(x, y, z, arrived)
 
 /** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
 async function read(camera) {
-  const known = plan ? `&known=${plan.at.join()}` : ''
+  // As de um mapa que mudou não servem mais.
+  const known = plan && plan.built === world.built ? `&known=${plan.at.join()}` : ''
   const paused = world?.paused ?? false
   last = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${known}${camera ? '' : '&above'}`)).text()
   world = JSON.parse(last)
   // As paredes só vêm de novo quando o player se afasta delas.
+  if (world.plan) world.plan.built = world.built
   world.plan = plan = world.plan ?? plan
   if (world.paused === paused) return
   center = undefined
@@ -413,8 +415,12 @@ window.__shoot = async (on, interfaces = true) => {
   if (!on) return
   await read(true)
   paint(true)
-  // Os quadros do mapa que faltam: sem internet eles não chegam, e a captura não espera muito por eles.
-  await Promise.race([Promise.all([tilesSettled(), shapesSettled(), picturesSettled(), duisSettled()]), wait(1500)])
+  // Os quadros do mapa que faltam: sem internet eles não chegam, e a captura não espera muito por eles. As construções vêm
+  // todas daqui mesmo, mas são muitas.
+  await Promise.all([
+    Promise.race([Promise.all([tilesSettled(), picturesSettled(), duisSettled()]), wait(1500)]),
+    Promise.race([shapesSettled(), wait(6000)]),
+  ])
   paint(true)
   // A janela pode estar minimizada, e o próximo quadro demorar.
   await Promise.race([nextFrame().then(nextFrame), wait(200)])

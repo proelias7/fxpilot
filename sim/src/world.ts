@@ -729,6 +729,7 @@ export function describeWorld(
     drawn: drawn.describe(),
     radar: radar.describe(),
     scene: scene.describe(),
+    built: map.stamp,
     ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, floor, radius) } }),
   }
 }
