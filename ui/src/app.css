@@ -977,6 +977,7 @@ html[data-view] #root {
 .balloon {
   position: absolute;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 6px;
   width: min(300px, calc(100% - 24px));
@@ -1045,6 +1046,34 @@ html[data-view] #root {
   line-height: 1.4;
   resize: none;
   field-sizing: content;
+}
+
+.balloon .destination {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.balloon .destination select {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.balloon .destination[data-missing] select {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .balloon .icon-btn {

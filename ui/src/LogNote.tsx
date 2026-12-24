@@ -1,5 +1,6 @@
 import { RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Env, Source, drawingDelivered, pasteInChat, sendLogExcerpt } from "./api";
+import DestinationPicker, { useDestinations } from "./Destination";
 import { EDGE, NoteField, Place, clamp, place } from "./Balloon";
 
 export type Excerpt = { text: string; range: Range };
@@ -57,6 +58,7 @@ export default function LogNote({ excerpt, log, source, env, note, onNote, onClo
   const [spot, setSpot] = useState<Place | null>(null);
   const [focused, setFocused] = useState(false);
   const [sending, setSending] = useState(false);
+  const destinations = useDestinations();
   const { range, text } = excerpt;
 
   // Fica dentro do painel: por cima do preview, a janela do game o cobriria.
@@ -99,23 +101,33 @@ export default function LogNote({ excerpt, log, source, env, note, onNote, onClo
 
   const send = async () => {
     if (sending) return;
-    setSending(true);
     const message = note.trim();
+    // Sem pedido, o Claude que recebe um erro no log tentaria corrigi-lo por conta própria.
+    if (!message) {
+      field.current?.focus();
+      return onNotice("Log lines not sent: write what you want Claude to do with them.", true);
+    }
+    const to = destinations.chosen;
+    if (!to) return onNotice("Log lines not sent: choose which conversation gets them, under your message.", true);
+    setSending(true);
     try {
-      const { id, block, sent_to } = await sendLogExcerpt({ source, env, text, note: message });
+      const { id, block, sent_to } = await sendLogExcerpt({ source, env, text, note: message, to: to.kind === "chat" ? to.id : null });
       let sentTo = sent_to;
-      let problem = "";
-      // Nenhuma conversa desta máquina o pegou (a da nuvem não tem como pedir): vai pela janela do app. O recado por
+      let problem = to.kind === "chat" ? `"${to.title}" did not answer` : "";
+      // Conversa na nuvem não tem como pedir o trecho ao daemon: vai pela janela do app. O recado por
       // último: colado grande, o trecho pode virar um anexo do chat, e o que se vê no campo é o recado.
-      if (!sentTo) {
+      if (to.kind === "window") {
+        // Já conta como entregue: enquanto cola, a tool de outro agente o levaria.
+        await drawingDelivered(id, true).catch(() => undefined);
         try {
-          sentTo = await pasteInChat([block, `\n\n${message || "Look at these log lines."}`], false);
-          await drawingDelivered(id).catch(() => undefined);
+          sentTo = await pasteInChat(to.id, to.title, [block, `\n\n${message}`], false);
         } catch (e) {
+          await drawingDelivered(id, false).catch(() => undefined);
           problem = String((e as Error).message ?? e);
         }
       }
-      onNotice(sentTo ? `Sent to Claude: ${sentTo}` : `Log lines saved, but they did not get into a Claude chat: ${problem}. The agent can still read them with user_drawing.`, false);
+      const saved = to.kind === "save" ? "Log lines saved. The agent can read them with user_drawing." : `Log lines saved, but they did not get into a Claude chat: ${problem}. The agent can still read them with user_drawing.`;
+      onNotice(sentTo ? `Sent to Claude: ${sentTo}` : saved, false);
       onNote("");
       onClose();
     } catch (e) {
@@ -147,7 +159,7 @@ export default function LogNote({ excerpt, log, source, env, note, onNote, onClo
       style={{ left: spot?.left ?? 0, top: spot?.top ?? 0, ["--tip" as string]: `${spot?.tip ?? 0}px` }}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
-      onMouseDown={(e) => e.target !== field.current && e.preventDefault()}
+      onMouseDown={(e) => e.target !== field.current && !(e.target instanceof HTMLSelectElement) && e.preventDefault()}
       onCopy={(e) => {
         // Sem nada marcado no recado, Ctrl+C ainda é o do trecho do log.
         if (field.current!.selectionStart !== field.current!.selectionEnd) return;
@@ -156,6 +168,7 @@ export default function LogNote({ excerpt, log, source, env, note, onNote, onClo
       }}
     >
       <NoteField field={field} placeholder="Tell Claude about these lines" note={note} sending={sending} onNote={onNote} onSend={() => void send()} />
+      <DestinationPicker {...destinations} disabled={sending} onPicked={() => field.current?.focus()} />
     </div>
   );
 }

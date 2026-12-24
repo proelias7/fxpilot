@@ -405,7 +405,9 @@ export default function App() {
         if (!payload.sent) return;
         if (payload.sentTo) return onNotice(`Sent to Claude: ${payload.sentTo}`, false);
         onNotice(
-          `Drawing saved, but it did not get into a Claude chat${payload.problem ? `: ${payload.problem}` : ""}. The agent can still read it with user_drawing.`,
+          payload.problem
+            ? `Drawing saved, but it did not get into a Claude chat: ${payload.problem}. The agent can still read it with user_drawing.`
+            : "Drawing saved. The agent can read it with user_drawing.",
           false,
         );
       }),
