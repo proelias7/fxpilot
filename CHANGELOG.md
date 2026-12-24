@@ -22,6 +22,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - Emulador: a cópia do banco e os mapas das resources carregam ao mesmo tempo que os scripts, e a tela do player que pediu para entrar já vai abrindo enquanto o servidor sobe.
 - Emulador: a NUI com que ninguém falou nos primeiros 15 segundos, e que não pediu nem mostra nada, sai da memória e volta no primeiro uso (mensagem, foco ou uma tool de NUI). Para quem entra depois ela nem carrega. As que avisam os scripts de que estão prontas seguem carregadas.
 - Emulador: com a tela de um player quieta por 10 segundos, o navegador devolve a memória que sobrou de uma carga grande, como a de um mapa ou a da entrada.
+- Emulador: uma resource sem nenhuma thread na hora de acordar não gasta mais processador a cada quadro. Antes o emulador entrava duas vezes por quadro nos scripts de todas, mesmo nas que dormiam.
 - Emulador: o chão com textura vai até 150 metros de quem está nele e some numa neblina da cor do horizonte, em vez de seguir até o fim do mapa. Do alto, como no noclip, ele alcança mais. O mapa do ESC e o minimapa não mudam.
 - Emulador: a colisão dos mapas é lida do disco quando alguém chega perto e sai da memória onde ninguém passa (ficam uns 32 MB).
 - Emulador: as telas de todos os players ficam num processo só, com um navegador só, e cada uma tem a própria sessão. Antes cada player abria um navegador inteiro. `sim.devtools` passa a ser uma porta só, com uma página por player.
