@@ -1,4 +1,5 @@
 import { RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import DestinationPicker, { Destinations } from "./Destination";
 import { Shape, fontSize } from "./shapes";
 
 type Side = "right" | "left" | "below" | "above" | "over";
@@ -92,6 +93,7 @@ type Props = {
   /** Durante um traço: quase invisível e sem receber o mouse. */
   away: boolean;
   sending: boolean;
+  destinations: Destinations;
   note: string;
   onNote: (text: string) => void;
   onSend: () => void;
@@ -99,7 +101,7 @@ type Props = {
 };
 
 /** Balão de recado ao lado do último desenho. */
-export default function Balloon({ shapes, image, bar, barAtTop, away, sending, note, onNote, onSend, onUndo }: Props) {
+export default function Balloon({ shapes, image, bar, barAtTop, away, sending, destinations, note, onNote, onSend, onUndo }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const [spot, setSpot] = useState<Place | null>(null);
@@ -142,6 +144,7 @@ export default function Balloon({ shapes, image, bar, barAtTop, away, sending, n
       style={{ left: spot?.left ?? 0, top: spot?.top ?? 0, ["--tip" as string]: `${spot?.tip ?? 0}px` }}
     >
       <NoteField field={field} placeholder="Tell Claude what to do here" note={note} sending={sending} onNote={onNote} onSend={onSend} onUndo={onUndo} />
+      <DestinationPicker {...destinations} disabled={sending} onPicked={() => field.current?.focus()} />
     </div>
   );
 }

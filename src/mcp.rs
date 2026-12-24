@@ -662,7 +662,7 @@ mod tests {
         let b = testing::config(&root.join("b"), &listen, &root.join("server"));
         let client = client(b, root.join("home")).await;
         // Ninguém esperando: fica pendente no daemon do outro toml.
-        assert_eq!(testing::draw(&a, "aqui").await, Value::Null);
+        assert_eq!(testing::draw(&a, "aqui", None).await, Value::Null);
 
         let first = client.call_tool(call("db_snapshots", json!({ "env": "game" }))).await.unwrap();
         let text = texts(&first);
@@ -684,7 +684,7 @@ mod tests {
         let send = a.clone();
         let send = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            testing::draw(&send, "veio").await
+            testing::draw(&send, "veio", Some(&format!("mcp-{}", std::process::id()))).await
         });
         let got = client.call_tool(call("user_drawing", json!({ "wait_s": 20 }))).await.unwrap();
         assert!(texts(&got)[0].contains("veio") && texts(&got)[0].contains("\"new\":true"), "{:?}", texts(&got));
@@ -723,7 +723,11 @@ mod tests {
         let send = a.clone();
         let send = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            testing::excerpt(&send, json!({ "source": "nui", "env": "sim", "text": "TypeError", "note": "veja" })).await
+            testing::excerpt(
+                &send,
+                json!({ "source": "nui", "env": "sim", "text": "TypeError", "note": "veja", "to": format!("mcp-{}", std::process::id()) }),
+            )
+            .await
         });
         let got = client.call_tool(call("user_drawing", json!({ "wait_s": 20 }))).await.unwrap();
         let text = texts(&got);
