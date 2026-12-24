@@ -796,19 +796,19 @@ button:disabled {
 }
 
 /* Num lugar estreito a posição some, e fica só o botão que a copia. */
-@container (max-width: 440px) {
+@container (max-width: 468px) {
   .sim-xyz {
     display: none;
   }
 }
 
-@container (max-width: 300px) {
+@container (max-width: 328px) {
   .sim-keys {
     display: none;
   }
 }
 
-@container (max-width: 250px) {
+@container (max-width: 278px) {
   .sim-coords {
     display: none;
   }

@@ -151,6 +151,9 @@ export default function App() {
   // O limite de FPS da tela do emulador que está com o teclado. As outras ficam em 60.
   const [fps, setFps] = useState<Fps>(() => FPS.find((n) => n === Number(localStorage.getItem("simFps"))) ?? 60);
   useEffect(() => localStorage.setItem("simFps", String(fps)), [fps]);
+  // Os jogadores do emulador com o som desligado. Fica lembrado, mesmo de quem sai e volta.
+  const [muted, setMuted] = useState(() => ([1, 2, 3, 4] as Player[]).filter((n) => (localStorage.getItem("mutedPlayers") ?? "").includes(String(n))));
+  useEffect(() => localStorage.setItem("mutedPlayers", muted.join()), [muted]);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   // Os logs à vista: os do servidor ou, de um jogador, os do client ou os da NUI.
@@ -662,6 +665,8 @@ export default function App() {
                       onExpand={expand}
                       fps={fps}
                       onFps={setFps}
+                      muted={muted.includes(n)}
+                      onMute={(on) => setMuted((all) => (on ? [...all, n] : all.filter((m) => m !== n)))}
                       onSelect={onSelect}
                       onNotice={onNotice}
                     />

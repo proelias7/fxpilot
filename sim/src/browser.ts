@@ -402,8 +402,12 @@ export class Screen {
 
   /** Uma escolha dos botões da janela do fxpilot. */
   choose(view: Record<string, unknown>): void {
-    if (view.follow === true) this.#client.body.pause.open = false
-    this.#tell({ ...view, type: 'view' })
+    // O som é da janela: a página não fica sabendo, para os scripts não notarem.
+    const { muted, ...rest } = view
+    if (typeof muted === 'boolean') this.#page.mute(muted)
+    if (muted !== undefined && Object.keys(rest).length === 0) return
+    if (rest.follow === true) this.#client.body.pause.open = false
+    this.#tell({ ...rest, type: 'view' })
   }
 
   /** JPEG (base64) da tela inteira: as NUIs sobre o mundo ou, sem `interfaces`, só o cenário. */

@@ -96,8 +96,8 @@ export const getSimScreen = (player: Player) => call<SimScreen | null>(`/sim/scr
 /** Os limites de quadros por segundo da tela em que se joga. */
 export const FPS = [60, 100, 200] as const;
 export type Fps = (typeof FPS)[number];
-/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8; `fps` é o limite da tela com o teclado. */
-export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true; fps?: Fps }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
+/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8; `fps` é o limite da tela com o teclado; `muted` cala a tela. */
+export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true; fps?: Fps; muted?: boolean }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
 
 /** O que o fxpilot inteiro gasta: ele, o emulador e os navegadores das janelas. `cpu` é da máquina toda, em %. */
 export type Usage = { cpu: number | null; memory_mb: number };
