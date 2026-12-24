@@ -775,6 +775,8 @@ const colors = async (name, ...points) => {
   })`)
 }
 await test('uma página de CreateDui aparece onde o script a desenha, atrás de quem está na frente, e recebe mensagens e cliques', async () => {
+  // Os markers dos testes anteriores ainda são desenhados por alguns segundos, e podem cair na frente da parede.
+  for (let i = 0; i < 300 && (await page.world()).drawn.markers.length > 0; i++) await new Promise((done) => setTimeout(done, 50))
   const [size, handle] = await lua(`
     SetGameplayCamRelativeHeading(0.0)
     _G.Dito = {}
@@ -1575,6 +1577,18 @@ await test('um agente com nome que está ocupado recebe o /ai quando volta a per
   await noticed(page, 'Nuvem is busy.')
   const got = await poll()
   equal([got?.id.startsWith('ask-'), got?.text.startsWith('me cura')], [true, true])
+  await api('/asks/to', { session: null })
+})
+await test('/ai para uma conversa com o plugin antigo diz para atualizá-lo', async () => {
+  // O plugin 0.1.1 não manda `logs`.
+  const poll = async () => (await (await api('/agent/poll', { session: 'antiga', title: 'Antiga', active_at: 1 })).json()).message
+  equal(await poll(), null)
+  equal((await (await api('/agents')).json()).outdated, ['antiga'])
+  equal((await api('/asks/to', { session: 'antiga' })).status, 200)
+  await poll()
+  await ai('me cura')
+  await noticed(page, 'Antiga has an old fxpilot plugin')
+  equal(await poll(), null)
   await api('/asks/to', { session: null })
 })
 listening = false

@@ -101,6 +101,11 @@ impl Asks {
         if !agents.open().iter().any(|c| c.session == to.session) {
             return tell(closed).await;
         }
+        if agents.outdated().contains(&to.session) {
+            let old =
+                format!("{} has an old fxpilot plugin, which cannot get /ai. Update the plugin or choose another conversation.", to.title);
+            return tell(old).await;
+        }
         let state = match timeout(PEEK, game.peek("state", Value::Null)).await {
             Ok(Ok(state)) if state["coords"].is_object() => Some(state),
             _ => None,

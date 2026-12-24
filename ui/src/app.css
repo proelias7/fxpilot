@@ -549,7 +549,7 @@ button.proc-id {
   color: var(--text);
 }
 
-.asks[data-state="closed"] :is(.icon, .asks-who) {
+.asks:is([data-state="closed"], [data-state="outdated"]) :is(.icon, .asks-who) {
   color: var(--warning);
 }
 

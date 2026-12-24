@@ -135,6 +135,11 @@ impl Agents {
         found.into_iter().map(|(session, l)| Conversation { session: session.clone(), title: l.title.clone() }).collect()
     }
 
+    /// Conversas abertas que não recebem um log nem um `/ai`: as do plugin de antes do 0.1.2.
+    pub fn outdated(&self) -> Vec<String> {
+        self.lock().listeners.iter().filter(|(_, l)| !l.logs).map(|(session, _)| session.clone()).collect()
+    }
+
     /// Endereça à conversa `session`, a que a pessoa escolheu, e espera ela buscar. Devolve o título dela, ou None se
     /// ela fechou, não entende o log ou não buscou a tempo (a mensagem é retirada e nunca será entregue). Nunca cai para outra conversa.
     pub async fn send(&self, session: &str, message: Message) -> Option<String> {
@@ -314,6 +319,7 @@ mod tests {
         poll(&agents, "recente", 2);
         let got = tokio::time::timeout(Duration::from_secs(1), agents.send("recente", log_message("1"))).await.unwrap();
         assert_eq!(got, None);
+        assert_eq!(agents.outdated(), ["recente"]);
         assert_eq!(poll_logs(&agents, "antiga", 1), None);
         assert_eq!(poll_logs(&agents, "recente", 2), None);
     }

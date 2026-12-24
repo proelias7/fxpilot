@@ -169,8 +169,8 @@ export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", e
 export const chatWindows = () => (inTauri ? invoke<{ id: number; title: string }[]>("chat_windows") : Promise.resolve([]));
 /** Conversas do Claude Code nesta máquina que podem receber (plugin do fxpilot), e o servidor deste daemon. */
 export const getConversations = () => call<{ server_dir: string; conversations: { session: string; title: string }[] }>("/agents");
-/** `asks_to`: a conversa que atende o /ai do jogo; falta em daemon antigo. */
-export type Asks = { conversations: { session: string; title: string }[]; asks_to?: { session: string; title: string; open: boolean } | null };
+/** `asks_to`: a conversa que atende o /ai do jogo; falta em daemon antigo. `outdated`: as que têm um plugin antigo demais para atendê-lo. */
+export type Asks = { conversations: { session: string; title: string }[]; outdated?: string[]; asks_to?: { session: string; title: string; open: boolean } | null };
 export const getAsks = () => call<Asks>("/agents");
 export const askTo = (session: string | null) => call<unknown>("/asks/to", "POST", { session });
 /** Cola as partes do texto, antes delas a imagem copiada se `image`, na janela escolhida do app do Claude e envia. Devolve o título dela. */

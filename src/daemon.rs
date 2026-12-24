@@ -480,7 +480,14 @@ async fn send_to_agent(
 async fn agent_list(State(app): State<Arc<App>>) -> Response {
     let open = app.agents.open();
     let asks_to = app.asks.to_json(&open);
-    Json(json!({ "server_dir": agents::slashed(&app.cfg.server.dir), "conversations": open, "asks_to": asks_to })).into_response()
+    let list = json!({
+        "server_dir": agents::slashed(&app.cfg.server.dir),
+        "conversations": open,
+        // Destas, as que o `/ai` não alcança.
+        "outdated": app.agents.outdated(),
+        "asks_to": asks_to,
+    });
+    Json(list).into_response()
 }
 
 /// Escolhe a conversa que responde ao `/ai` do jogo.

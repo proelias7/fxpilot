@@ -20,11 +20,13 @@ export default function Asks({ onNotice }: Props) {
   // Um daemon de antes do /ai não diz `asks_to`.
   if (!data || data.asks_to === undefined) return null;
   const { conversations: open, asks_to: chosen } = data;
-  const state = !chosen ? "off" : chosen.open ? "on" : "closed";
+  const old = (session: string) => data.outdated?.includes(session) ?? false;
+  const state = !chosen ? "off" : !chosen.open ? "closed" : old(chosen.session) ? "outdated" : "on";
   const said = {
     off: "Nobody answers /ai yet. Choose a Claude conversation, then type /ai and what you need in the game chat or in F8",
     on: `Type /ai and what you need in the game chat or in F8. ${chosen?.title} answers`,
     closed: `${chosen?.title} is closed: choose who answers /ai`,
+    outdated: `${chosen?.title} has an old fxpilot plugin, which cannot get /ai. Update the plugin, or choose another conversation`,
   }[state];
 
   const choose = async (session: string) => {
@@ -40,7 +42,7 @@ export default function Asks({ onNotice }: Props) {
     <label className="asks" data-state={state} title={said}>
       <Icon name="chat" />
       <span className="asks-text" aria-hidden="true">
-        <span className="asks-label">{state === "closed" ? "/ai: this one closed" : "/ai in the game"}</span>
+        <span className="asks-label">{{ closed: "/ai: this one closed", outdated: "/ai: update the plugin", off: "/ai in the game", on: "/ai in the game" }[state]}</span>
         <span className="asks-who">{chosen?.title ?? "Choose a chat"}</span>
       </span>
       {/* A lista é a do Windows: uma feita em HTML ficaria atrás da tela do jogo. */}
@@ -52,8 +54,8 @@ export default function Asks({ onNotice }: Props) {
           </option>
         )}
         {open.map((c) => (
-          <option key={c.session} value={c.session}>
-            {c.title}
+          <option key={c.session} value={c.session} disabled={old(c.session)}>
+            {old(c.session) ? `${c.title} (update the fxpilot plugin)` : c.title}
           </option>
         ))}
       </select>
