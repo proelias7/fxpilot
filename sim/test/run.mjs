@@ -1339,6 +1339,23 @@ await test('o tiro de um player tira a vida do outro conforme onde pega, e os sc
   await lua('NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) ClearPedTasksImmediately(PlayerPedId())', { player: 2 })
   equal((await health())[0], 200)
 })
+await test('o vidro blindado de um carro para uma bala enquanto está inteiro, e o comum não', async () => {
+  const shoot = (model, before = '') => lua(`for _, model in ipairs({ '${model}', 'a_m_y_business_01' }) do RequestModel(model) while not HasModelLoaded(model) do Wait(0) end end
+    local at = GetEntityCoords(PlayerPedId()) + vector3(0.0, 0.0, 200.0)
+    local car = CreateVehicle(\`${model}\`, at.x, at.y, at.z, 0.0, false, false)
+    local ped = CreatePedInsideVehicle(car, 4, \`a_m_y_business_01\`, -1, false, false)
+    FreezeEntityPosition(car, true) SetEntityHealth(ped, 200) ${before} Wait(200)
+    local head = GetPedBoneCoords(ped, 31086, 0.0, 0.0, 0.0)
+    local there = GetOffsetFromEntityGivenWorldCoords(car, head.x, head.y, head.z)
+    local from = GetOffsetFromEntityInWorldCoords(car, there.x - 3.0, there.y, there.z)
+    ShootSingleBulletBetweenCoords(from.x, from.y, from.z, head.x, head.y, head.z, 50, true, \`WEAPON_PISTOL\`, 0, false, true, -1.0)
+    Wait(200)
+    local ray = StartShapeTestLosProbe(from.x, from.y, from.z, head.x, head.y, head.z, 2, ped, 0)
+    local _, hit, _, _, material, found = GetShapeTestResultIncludingMaterial(ray)
+    local seen = { GetEntityHealth(ped) < 200 and 1 or 0, (hit == true or hit == 1) and found == car and 1 or 0, material == \`CAR_GLASS_BULLETPROOF\` and 1 or 0 }
+    DeleteEntity(ped) DeleteEntity(car) return seen`)
+  equal([await shoot('sultan'), await shoot('kuruma2'), await shoot('kuruma2', 'SmashVehicleWindow(car, 0)')], [[1, 1, 0], [0, 1, 1], [1, 1, 0]])
+})
 await test('uma explosão fere os dois players, o servidor pode barrá-la para os outros, e a tela a mostra', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 700.0, 706.0, 30.0) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)', { player: 2 })
   await lua('SetEntityCoords(PlayerPedId(), 700.0, 700.0, 30.0) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)')

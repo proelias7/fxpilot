@@ -7,7 +7,7 @@ import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import { Attachments } from './game/attachments.ts'
 import { crouched, ragdolled } from './game/peds.ts'
-import { placeOfPart } from './game/vehicles.ts'
+import { placeOfPart, placeOfSeat } from './game/vehicles.ts'
 import type { Motion, Posture } from './game/motion.ts'
 import { vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
@@ -329,8 +329,11 @@ export class Scene {
       const entity = this.#world.byHandle(handle)
       if (entity === undefined) return undefined
       const at = bone === 0 ? ([0, 0, 0] as const) : boneOf(entity, bone)
-      const [bx, by, bz] = apply(entity.rotation, ...at)
-      const [ox, oy, oz] = relative ? apply(entity.rotation, x, y, z) : [x, y, z]
+      const { rotation, vehicle } = entity
+      // Os ossos de quem está num carro estão no banco dele.
+      const [sx, sy, sz] = bone === 0 || vehicle === undefined ? [0, 0, 0] : placeOfSeat(vehicle, entity.seat)
+      const [bx, by, bz] = apply(rotation, at[0] + sx, at[1] + sy, at[2] + sz)
+      const [ox, oy, oz] = relative ? apply(rotation, x, y, z) : [x, y, z]
       return [entity.x + bx + ox, entity.y + by + oy, entity.z + bz + oz] as const
     }
     const OFFSET = 'float x, float y, float z, BOOL relative'

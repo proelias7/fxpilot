@@ -13,6 +13,7 @@ import type { Mask } from './geometry/textures.ts'
 import { Drawn } from './drawn.ts'
 import { learnControls } from './controls.ts'
 import { Actions } from './game/actions.ts'
+import { hash } from './game/arsenal.ts'
 import { anims } from './game/anims.ts'
 import { Combat } from './game/combat.ts'
 import { entities } from './game/entities.ts'
@@ -23,8 +24,9 @@ import { crouched, peds, ragdolled } from './game/peds.ts'
 import { colorOf, Radar } from './game/radar.ts'
 import { screen } from './game/screen.ts'
 import { Tasks } from './game/tasks.ts'
-import { vehicles } from './game/vehicles.ts'
+import { glassAt, vehicles } from './game/vehicles.ts'
 import { weapons } from './game/weapons.ts'
+import { inside } from './game/wounds.ts'
 import { type Box, type ModelNames, vehicleBox, vehicleModel } from './models.ts'
 import { mappedKey } from './keys.ts'
 import { adapt, before, callerOf, contextSetterOf, kept, setterOf, vector } from './natives.ts'
@@ -748,7 +750,10 @@ export class Body {
       hit.set(ray !== undefined)
       end.set(new LuaVector('vector3', ...(ray?.point ?? [0, 0, 0])))
       normal.set(new LuaVector('vector3', ...(ray?.normal ?? [0, 0, 0])))
-      material?.set(0)
+      // Do que as coisas são feitas, só o vidro blindado de um carro é conhecido.
+      const struck = ray && world.byHandle(ray.entity)
+      const proof = struck !== undefined && entityTypeOf(struck.type) === EntityType.vehicle && glassAt(struck, inside([struck.x, struck.y, struck.z], struck.rotation, ray!.point)) === 'proof'
+      material?.set(proof ? hash('CAR_GLASS_BULLETPROOF') : 0)
       found.set(ray?.entity ?? 0)
       return 2
     }

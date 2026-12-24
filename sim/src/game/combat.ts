@@ -13,7 +13,7 @@ import { clipOf, hash, load, loaded, spend, type Weapon, weaponOf } from './arse
 import type { Blow, Field, Mark } from './field.ts'
 import { damageOf, hitBody, type Part, type Pose, scattered } from './hits.ts'
 import { ragdolled } from './peds.ts'
-import { DEFAULT_BOX, partOf, placeOfPart, TWO_WHEELS } from './vehicles.ts'
+import { DEFAULT_BOX, glassAt, placeOfSeat, TWO_WHEELS } from './vehicles.ts'
 import { silenced } from './weapons.ts'
 import { inside, radiusOf, turned, Wounds } from './wounds.ts'
 
@@ -57,8 +57,6 @@ const [FLASH, SEEN] = [400, 150]
 /** De onde a bala sai, a partir da origem do ped, com a arma apontada para a frente, e a altura do ombro. */
 const MUZZLE: Vec3 = [0.12, 0.64, 0.45]
 const SHOULDER = 0.41
-
-const SEATS = ['seat_dside_f', 'seat_pside_f', 'seat_dside_r', 'seat_pside_r']
 
 /** Como alguém está lutando, para os scripts e para o desenho. */
 export interface Stance {
@@ -463,8 +461,7 @@ export class Combat {
   #bodyOf(ped: ClientEntity): { readonly at: Vec3; readonly rotation: Matrix; readonly pose: Pose } {
     const { vehicle } = ped
     if (vehicle !== undefined) {
-      const seat = partOf(vehicle, SEATS[ped.seat + 1] ?? '')
-      const [x, y, z] = placeOfPart(vehicle, Math.max(0, seat))
+      const [x, y, z] = placeOfSeat(vehicle, ped.seat)
       return { at: add(this.#arena.place(vehicle), apply(vehicle.rotation, x, y, z)), rotation: vehicle.rotation, pose: 'standing' }
     }
     const down = !alive(ped) || ragdolled(this.#field.own(ped) ?? ped, this.#client.time())
@@ -481,9 +478,8 @@ export class Combat {
     const blocks = wall?.entity
     const type = blocks && entityTypeOf(blocks.type)
     const spot = blocks === undefined ? ([0, 0, 0] as Vec3) : inside(this.#arena.place(blocks), blocks.rotation, wall!.point)
-    // Os vidros não param uma bala: acima da cintura do carro ela chega a quem está dentro.
-    const box = type === EntityType.vehicle ? (vehicleBox(blocks!.model) ?? DEFAULT_BOX) : undefined
-    const glass = box !== undefined && !TWO_WHEELS.has(vehicleModel(blocks!.model)?.kind ?? 'CAR') && spot[2] > box[2] + (box[5] - box[2]) * 0.55 && spot[2] < box[5] - 0.02
+    // Um vidro comum não para uma bala: acima da cintura do carro ela chega a quem está dentro.
+    const glass = type === EntityType.vehicle && glassAt(blocks!, spot) === 'plain'
     const limit = wall?.distance ?? range
     let best: Struck = { point: wall?.point ?? to, distance: limit, entity: blocks, part: 'torso', component: 0, bone: 0, spot }
     for (const ped of this.#world.entities) {

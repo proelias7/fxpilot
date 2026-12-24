@@ -6,6 +6,7 @@ import { toEuler } from '../../engine/src/core/engine/world/rotation.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
 import { type Box, type VehicleKind, vehicleBox, vehicleModel, vehicleModels, vehicleTitle } from '../models.ts'
 import { kept, quiet, setterOf, vector } from '../natives.ts'
+import { hash } from './arsenal.ts'
 
 type Vec = readonly [number, number, number]
 
@@ -41,6 +42,19 @@ const PARTS: readonly (readonly [name: string, at: Vec, bike?: Vec])[] = [
   ['numberplate', [0.5, 0, 0.45], [0.5, 0.02, 0.5]], ['platelight', [0.5, 0, 0.5]],
   ['overheat', [0.4, 0.95, 0.5]], ['overheat_2', [0.6, 0.95, 0.5]], ['interiorlight', [0.5, 0.5, 0.9]],
 ]
+/** Os blindados do jogo. */
+const ARMOURED = new Set(
+  'kuruma2 baller5 baller6 cog552 cognoscenti2 schafter5 schafter6 xls2 paragon2 stockade insurgent insurgent2 insurgent3 menacer nightshark riot'.split(' ').map(hash),
+)
+
+/** Se um ponto da lataria, nos eixos do carro, é de um vidro: o comum deixa passar uma bala, e o blindado a para enquanto está inteiro. */
+export function glassAt(vehicle: ClientEntity, [, , z]: Vec): 'plain' | 'proof' | undefined {
+  const box = vehicleBox(vehicle.model) ?? DEFAULT_BOX
+  if (TWO_WHEELS.has(vehicleModel(vehicle.model)?.kind ?? 'CAR') || z <= box[2] + (box[5] - box[2]) * 0.55 || z >= box[5] - 0.02) return undefined
+  const { smashedWindows, rolledDownWindows, brokenDoors } = vehicle.parts
+  return ARMOURED.has(vehicle.model >>> 0) && smashedWindows.size + rolledDownWindows.size + brokenDoors.size === 0 ? 'proof' : 'plain'
+}
+
 const PART = new Map(PARTS.map(([name], index) => [name, index]))
 
 /** O índice de uma parte num veículo, ou -1 para uma que ele não tem. */
@@ -59,6 +73,10 @@ export function placeOfPart(entity: ClientEntity, index: number): Vec {
   const [x, y, z] = (kind !== undefined && TWO_WHEELS.has(kind) ? bike : undefined) ?? car
   return [x0 + (x1 - x0) * x, y0 + (y1 - y0) * y, z0 + (z1 - z0) * z]
 }
+
+const SEATS = ['seat_dside_f', 'seat_pside_f', 'seat_dside_r', 'seat_pside_r']
+/** Onde fica, a partir da origem do veículo, quem vai num banco dele. */
+export const placeOfSeat = (entity: ClientEntity, seat: number): Vec => placeOfPart(entity, Math.max(0, partOf(entity, SEATS[seat + 1] ?? '')))
 
 /** As natives de veículos que o motor não tem: o que é cada modelo, onde ficam as partes dele e o que os scripts mudam nele. */
 export function vehicles(client: ResourceManager): void {
