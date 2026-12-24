@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
 
-#[derive(Deserialize, JsonSchema, Default, Clone, Copy)]
+#[derive(Deserialize, Serialize, JsonSchema, Default, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     #[default]
@@ -297,12 +297,26 @@ impl Game {
                 sleep(Duration::from_millis(100)).await;
             }
         }
+        self.peek(action, args).await
+    }
+
+    /// Como `client`, sem instalar nem atualizar a bridge: falha se o client não a tem carregada.
+    pub async fn peek(&self, action: &str, args: Value) -> Result<Value> {
         let body = json!({ "action": action, "args": args }).to_string();
         let expr =
             format!("fetch('https://agent_bridge/run', {{ method: 'POST', body: {} }}).then(r => r.json())", serde_json::to_string(&body)?);
         timeout(Duration::from_secs(120), self.cdp.eval("agent_bridge", &expr))
             .await
             .map_err(|_| anyhow!("a ação '{action}' não respondeu em 120 s"))?
+    }
+
+    /// O id deste player no servidor; None se ele não está nele. Não instala nada nem espera um client fechado.
+    pub async fn server_id(&self) -> Result<Option<i64>> {
+        if !self.cdp.has_context("agent_bridge").await? {
+            return Ok(None);
+        }
+        let answer = self.peek("eval", json!({ "code": "GetPlayerServerId(PlayerId())" })).await?;
+        Ok(answer["result"].as_i64())
     }
 
     /// Comando no console do servidor (RCON local), com a saída sem códigos de cor.
