@@ -1,4 +1,4 @@
-// Desenha o mundo simulado visto de cima: é o cenário atrás das NUIs quando nenhum script põe uma câmera no ar.
+// Desenha o mundo simulado visto de cima: é o que a janela mostra no lugar da câmera quando se escolhe o mapa.
 
 const COLORS = { ped: '#e8e4dc', player: '#f78135', vehicle: '#4f8fcf', object: '#a8937a', edge: 'rgba(13,15,20,.8)' }
 
@@ -57,14 +57,14 @@ function drawCity(g, tile, X, Y, scale) {
  *   | { kind: 'text', x: number, y: number, text: string, scale: number, align: 'left' | 'center' | 'right', color: Color }} Hud
  * @typedef {{
  *   markers: { type: number, x: number, y: number, z: number, w: number, l: number, h: number, heading: number, color: Color }[],
- *   lines: [number, number, number, number, Color][],
- *   areas: { points: number[], color: Color }[],
+ *   lines: [number, number, number, number, number, number, Color][],
+ *   areas: { points: number[], rise?: number, color: Color }[],
  *   labels: { x: number, y: number, z: number, text: string, color: Color }[],
  *   hud: Hud[], help: string, notices: string[],
  * }} Drawn
  * @typedef {{ at: number[], walls: number[], floors: number[] }} Plan
  * @typedef {{ x: number, y: number, z: number, heading: number, map: boolean, fade: number,
- *   entities: Entity[], blips: { x: number, y: number, name: string, color: string, radius: number }[], drawn: Drawn, plan?: Plan, scene?: import('./scene.js').Scene }} World
+ *   entities: Entity[], blips: { x: number, y: number, name: string, color: string, radius: number }[], drawn: Drawn, plan?: Plan, scene: import('./scene.js').Scene }} World
  */
 
 /** Um carro visto de cima, com a frente para cima: o vidro diz para onde ele aponta. */
@@ -231,13 +231,13 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
   const { markers, lines, areas, labels } = world.drawn
   for (const { points, color } of areas) {
     g.beginPath()
-    for (let i = 0; i < points.length; i += 2) g.lineTo(X(points[i]), Y(points[i + 1]))
+    for (let i = 0; i < points.length; i += 3) g.lineTo(X(points[i]), Y(points[i + 1]))
     g.closePath()
     g.fillStyle = rgba(color, 0.5)
     g.fill()
   }
   g.lineWidth = 1.5 * ratio
-  for (const [x1, y1, x2, y2, color] of lines) {
+  for (const [x1, y1, , x2, y2, , color] of lines) {
     g.strokeStyle = rgba(color)
     g.beginPath()
     g.moveTo(X(x1), Y(y1))

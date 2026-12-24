@@ -1,6 +1,6 @@
-// A vista da câmera de um script: o chão (ground.js) e um boneco ou um carro desenhado aqui mesmo, no lugar da
-// cena 3D que as telas de personagem, roupa, barbearia e garagem mostram atrás da interface. Nada vem do jogo: as
-// cores só dizem que a peça mudou, e as medidas são as mesmas dos ossos em sim/src/scene.ts.
+// O que a câmera vê, a do jogo ou a de um script: o chão (ground.js), as paredes dos mapas das resources e bonecos,
+// carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo. Nada vem dele: as cores só dizem que a peça de
+// roupa mudou, e as medidas são as mesmas dos ossos em sim/src/scene.ts.
 
 const SKINS = ['#f0cdb0', '#e6b893', '#d9a47c', '#c78d63', '#ad7449', '#8d5a36', '#6d4227', '#50301c']
 const HAIRS = ['#15110f', '#33241b', '#5a4030', '#846246', '#b08d66', '#dac39b', '#6b2b1c', '#b84d24', '#7239a0', '#c92f7b', '#2f67c9', '#1fa3a3', '#57b947', '#e8c62a', '#7c7d80', '#e6e6e4']
@@ -15,12 +15,27 @@ function clothColor(slot, [drawable, texture]) {
 }
 
 /**
- * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean }} Place
- * @typedef {Place & { type: 'ped', female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
+ * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
+ * @typedef {Place & { type: 'ped', dead: boolean, moving: boolean, female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
  *   beard: number, beardColour: number, lips: number, lipsColour: number, hair: number, eyes: number, skin: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], paint?: readonly number[], colour: number, doors: number[] }} Car
- * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, floor: number, actors: (Actor | Car)[] }} Scene
+ * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene
  */
+
+/** O passo de quem anda: as pernas e os braços balançam conforme o chão percorrido, então quem para, para no lugar. */
+function stride({ moving, x, y, m }) {
+  if (!moving) return (point) => point
+  const angle = Math.sin((x * m[1] + y * m[4]) * 2.6) * 0.5
+  return ([a, b, h]) => {
+    const leg = h < -0.05
+    if (!leg && (Math.abs(a) < 0.19 || h > 0.4)) return [a, b, h]
+    // A perna de um lado vai com o braço do outro.
+    const turn = angle * Math.sign(a) * (leg ? 1 : -1)
+    const from = leg ? -0.05 : 0.41
+    const [sin, cos] = [Math.sin(turn), Math.cos(turn)]
+    return [a, b * cos - (h - from) * sin, from + b * sin + (h - from) * cos]
+  }
+}
 
 /** As partes do corpo: cada uma vai de um ponto a outro (direita, frente, cima a partir da origem) e afina de um raio ao outro. */
 function bodyParts(actor) {
@@ -41,7 +56,8 @@ function bodyParts(actor) {
   const wide = female ? 0.155 : 0.18
   const chest = female ? 0.125 : 0.15
   const parts = []
-  const add = (from, to, r1, r2, color) => parts.push({ from, to, r1, r2, color })
+  const swing = stride(actor)
+  const add = (from, to, r1, r2, color) => parts.push({ from: swing(from), to: swing(to), r1, r2, color })
   for (const side of [-1, 1]) {
     add([side * 0.095, 0, -0.06], [side * 0.105, 0.01, -0.48], female ? 0.092 : 0.088, 0.058, leg)
     add([side * 0.105, 0.01, -0.48], [side * 0.11, -0.02, -0.88], 0.06, 0.042, leg)
@@ -75,14 +91,20 @@ function bodyParts(actor) {
 /** Quem está escondido ou translúcido é desenhado aqui e vai inteiro para a tela: as peças não somam transparência. */
 const layer = new OffscreenCanvas(1, 1)
 
+/** Até onde as paredes e os objetos aparecem, em metros, e a altura das paredes, de que só se conhece o corte no peito. */
+const [SIGHT, WALL] = [70, 2.6]
+/** Quantas paredes cabem num quadro. */
+const WALLS = 1500
+
+const rgba = ([r, g, b, a], most = 1) => `rgba(${r},${g},${b},${Math.min(most, a / 255)})`
+
 /**
  * @param {CanvasRenderingContext2D} g
- * @param {Scene} scene
+ * @param {import('./plan.js').World} world
  * @param {CanvasImageSource} backdrop o céu e o chão
- * @param {import('./plan.js').Drawn} drawn
  * @param {number} ratio pixels do canvas por pixel da tela, para os textos
  */
-export function drawScene(g, { camera, floor, actors }, backdrop, { markers, labels }, ratio) {
+export function drawScene(g, { scene: { camera, game, floor, actors }, plan, entities, drawn: { markers, lines, areas, labels } }, backdrop, ratio) {
   const { width, height } = g.canvas
   const zoom = height / 2 / Math.tan((camera.fov * Math.PI) / 360)
   const c = camera.m
@@ -93,34 +115,56 @@ export function drawScene(g, { camera, floor, actors }, backdrop, { markers, lab
   }
   const put = ([right, up, ahead]) => [width / 2 + (right / ahead) * zoom, height / 2 - (up / ahead) * zoom]
   const NEAREST = 0.08
+  /** Traça um polígono do mundo, sem a parte dele que está atrás da câmera; false se não sobra nada. */
+  const trace = (points) => {
+    const seen = points.map((point) => see(...point))
+    g.beginPath()
+    let corners = 0
+    for (let i = 0; i < seen.length; i++) {
+      const [p, q] = [seen[i], seen[(i + 1) % seen.length]]
+      if (p[2] >= NEAREST) {
+        g.lineTo(...put(p))
+        corners++
+      }
+      if (p[2] >= NEAREST === q[2] >= NEAREST) continue
+      const k = (p[2] - NEAREST) / (p[2] - q[2])
+      g.lineTo(...put(p.map((value, axis) => value + (q[axis] - value) * k)))
+      corners++
+    }
+    if (corners > 2) g.closePath()
+    return corners > 1
+  }
 
   g.save()
   g.setTransform(1, 0, 0, 1, 0, 0)
   g.imageSmoothingQuality = 'high'
   g.drawImage(backdrop, 0, 0, width, height)
 
+  // O chão dos mapas das resources, do mais baixo para o mais alto.
+  const { walls, floors: f } = plan ?? { walls: [], floors: [] }
+  const near = (x, y) => Math.hypot(x - camera.x, y - camera.y) < SIGHT
+  const floors = []
+  for (let i = 0; i < f.length; i += 7) if (f[i + 6] < camera.z && near(f[i], f[i + 1])) floors.push(i)
+  floors.sort((a, b) => f[a + 6] - f[b + 6])
+  for (const i of floors) {
+    const z = f[i + 6]
+    if (!trace([[f[i], f[i + 1], z], [f[i + 2], f[i + 3], z], [f[i + 4], f[i + 5], z]])) continue
+    g.fillStyle = g.strokeStyle = `hsl(32 8% ${Math.round(Math.max(38, Math.min(66, 56 + (z - floor) * 4)))}%)`
+    g.fill()
+    // Fecha a fresta do antialiasing entre triângulos vizinhos.
+    g.lineWidth = 0.6
+    g.stroke()
+  }
+
   // Uma malha de um metro no chão em volta de quem está em cena: diz a escala e o quanto a câmera anda.
-  const [first] = actors
+  const first = actors.find(({ self }) => self) ?? actors[0]
   if (first !== undefined) {
-    const line = (a, b) => {
-      let [p, q] = [see(...a), see(...b)]
-      if (p[2] < NEAREST && q[2] < NEAREST) return
-      if (p[2] < NEAREST) [p, q] = [q, p]
-      if (q[2] < NEAREST) {
-        const k = (p[2] - NEAREST) / (p[2] - q[2])
-        q = p.map((value, i) => value + (q[i] - value) * k)
-      }
-      g.moveTo(...put(p))
-      g.lineTo(...put(q))
-    }
     const [ox, oy] = [Math.round(first.x), Math.round(first.y)]
     g.lineWidth = ratio
     for (let i = -12; i <= 12; i++) {
       g.strokeStyle = `rgba(20,24,30,${(0.2 * (1 - Math.abs(i) / 13)).toFixed(3)})`
-      g.beginPath()
-      line([ox + i, oy - 12, floor], [ox + i, oy + 12, floor])
-      line([ox - 12, oy + i, floor], [ox + 12, oy + i, floor])
-      g.stroke()
+      if (trace([[ox + i, oy - 12, floor], [ox + i, oy + 12, floor]])) g.stroke()
+      if (trace([[ox - 12, oy + i, floor], [ox + 12, oy + i, floor]])) g.stroke()
     }
   }
 
@@ -133,28 +177,61 @@ export function drawScene(g, { camera, floor, actors }, backdrop, { markers, lab
     g.closePath()
     return true
   }
+  for (const { points, rise = 0, color } of areas) {
+    const base = []
+    for (let i = 0; i < points.length; i += 3) base.push(points.slice(i, i + 3))
+    const top = base.map(([x, y, z]) => [x, y, z + rise])
+    const sides = rise > 0 ? base.map((corner, i) => [corner, base[(i + 1) % base.length], top[(i + 1) % base.length], top[i]]) : []
+    g.fillStyle = rgba(color, 0.5)
+    for (const face of rise > 0 ? [base, ...sides, top] : [base]) if (trace(face)) g.fill()
+  }
+  g.lineWidth = 1.5 * ratio
+  for (const [x1, y1, z1, x2, y2, z2, color] of lines) {
+    g.strokeStyle = rgba(color)
+    if (trace([[x1, y1, z1], [x2, y2, z2]])) g.stroke()
+  }
   for (const marker of markers) {
     // O tamanho do marker é o diâmetro, menos no da esfera, em que é o raio.
     const k = marker.type === 28 ? 1 : 0.5
     const [cos, sin] = [Math.cos((marker.heading * Math.PI) / 180), Math.sin((marker.heading * Math.PI) / 180)]
-    if (!ring((a, b) => [marker.x + a * cos - b * sin, marker.y + a * sin + b * cos, marker.z], marker.w * k, marker.l * k)) continue
+    const at = (rise) => (a, b) => [marker.x + a * cos - b * sin, marker.y + a * sin + b * cos, marker.z + rise]
+    if (!ring(at(0), marker.w * k, marker.l * k)) continue
     const [r, green, b] = marker.color
     g.fillStyle = `rgba(${r},${green},${b},.3)`
     g.fill()
     g.strokeStyle = `rgba(${r},${green},${b},.95)`
     g.lineWidth = 2 * ratio
     g.stroke()
+    // O cilindro tem parede; a esfera, contorno.
+    if (marker.type === 28) {
+      const [centre, size] = [see(marker.x, marker.y, marker.z), marker.w]
+      if (centre[2] <= size) continue
+      g.beginPath()
+      g.arc(...put(centre), (size / centre[2]) * zoom, 0, 7)
+      g.fill()
+      g.stroke()
+    } else if (marker.type === 1) {
+      const side = Array.from({ length: 24 }, (_, i) => [Math.cos((i / 12) * Math.PI) * marker.w * k, Math.sin((i / 12) * Math.PI) * marker.l * k])
+      g.fillStyle = `rgba(${r},${green},${b},.1)`
+      side.forEach((from, i) => {
+        const to = side[(i + 1) % side.length]
+        if (trace([at(0)(...from), at(0)(...to), at(marker.h)(...to), at(marker.h)(...from)])) g.fill()
+      })
+    }
   }
 
-  const world = ({ x, y, z, m }) => ([a, b, h]) => [x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h]
-  const far = [...actors].sort((a, b) => see(b.x, b.y, b.z)[2] - see(a.x, a.y, a.z)[2])
-  for (const actor of far) {
+  const world = ({ x, y, z, m, dead }) => (point) => {
+    // Quem morreu está deitado de costas.
+    const [a, b, h] = dead ? [point[0], point[2], point[1] - 0.86] : point
+    return [x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h]
+  }
+  const drawActor = (actor) => {
     const at = world(actor)
     const spot = (point) => see(...at(point))
     const opacity = actor.hidden ? 0.45 : actor.alpha
     // Sombra no chão.
-    const [w, l, low] = actor.type === 'ped' ? [0.34, 0.26, -0.995] : [(actor.box[3] - actor.box[0]) / 1.9, (actor.box[4] - actor.box[1]) / 1.9, actor.box[2]]
-    if (ring((a, b) => at([a, b, low]), w, l)) {
+    const [w, l, low] = actor.type === 'ped' ? [0.34, 0.26, -0.995] : [(actor.box[3] - actor.box[0]) / 1.9, (actor.box[4] - actor.box[1]) / 2.05, actor.box[2]]
+    if (!actor.dead && ring((a, b) => at([a, b, low]), w, l)) {
       g.fillStyle = `rgba(0,0,0,${0.35 * opacity})`
       g.fill()
     }
@@ -171,19 +248,67 @@ export function drawScene(g, { camera, floor, actors }, backdrop, { markers, lab
       const eye = [m[0] * dx + m[3] * dy + m[6] * dz, m[1] * dx + m[4] * dy + m[7] * dz]
       drawCar(on, actor, spot, put, NEAREST, eye)
     }
-    if (on === g) continue
+    if (on === g) return
     g.globalAlpha = opacity
     g.drawImage(layer, 0, 0)
     g.globalAlpha = 1
   }
+  /** Um polígono liso, com a luz vindo de um lado só. */
+  const face = (points, color) => {
+    if (!trace(points)) return
+    g.fillStyle = color
+    g.fill()
+    g.strokeStyle = 'rgba(20,24,30,.35)'
+    g.lineWidth = ratio
+    g.stroke()
+  }
+
+  // Do mais longe para o mais perto: paredes, objetos, carros e peds.
+  const layers = actors.map((actor) => ({ far: see(actor.x, actor.y, actor.z)[2], draw: () => drawActor(actor) }))
+  const feet = (plan?.at[2] ?? floor)
+  for (let i = 0; i < walls.length; i += 4) {
+    const [x1, y1, x2, y2] = [walls[i], walls[i + 1], walls[i + 2], walls[i + 3]]
+    const far = see((x1 + x2) / 2, (y1 + y2) / 2, feet + 1.1)[2]
+    if (far < 0.3 || far > SIGHT) continue
+    const light = 52 + 14 * Math.abs(Math.cos(Math.atan2(y2 - y1, x2 - x1) - 0.6)) - far * 0.15
+    layers.push({
+      far,
+      wall: true,
+      draw: () => face([[x1, y1, feet], [x2, y2, feet], [x2, y2, feet + WALL], [x1, y1, feet + WALL]], `hsl(34 9% ${light.toFixed(1)}%)`),
+    })
+  }
+  const names = []
+  for (const { type, x, y, z, heading, box, model, name, hidden, self, inside } of entities) {
+    const at = see(x, y, z)
+    if (hidden || at[2] < NEAREST || at[2] > SIGHT) continue
+    if (type === 'object') {
+      const [x0, y0, z0, x1, y1, z1] = box
+      const [cos, sin] = [Math.cos((heading * Math.PI) / 180), Math.sin((heading * Math.PI) / 180)]
+      const corner = (a, b, h) => [x + a * cos - b * sin, y + a * sin + b * cos, z + h]
+      const [low, high] = [z0, z1].map((h) => [corner(x0, y0, h), corner(x1, y0, h), corner(x1, y1, h), corner(x0, y1, h)])
+      const sides = low.map((from, i) => ({ points: [from, low[(i + 1) % 4], high[(i + 1) % 4], high[i]], color: i % 2 ? '#8d7a63' : '#a18c72' }))
+      const depth = ({ points }) => points.reduce((sum, point) => sum + see(...point)[2], 0)
+      layers.push({
+        far: at[2],
+        draw: () => {
+          for (const side of sides.sort((a, b) => depth(b) - depth(a))) face(side.points, side.color)
+          face(high, '#b9a489')
+        },
+      })
+      if (model && at[2] < 15) names.push({ x, y, z: z + z1 + 0.15, text: model, color: [217, 204, 186, 255], small: true })
+    } else if (name && !self && !inside && at[2] < 40) names.push({ x, y, z: z + 1.05, text: name, color: [255, 255, 255, 255] })
+  }
+  layers.sort((a, b) => a.far - b.far)
+  let room = WALLS
+  for (const { draw } of layers.filter(({ wall }) => !wall || room-- > 0).reverse()) draw()
 
   g.textAlign = 'center'
   g.lineJoin = 'round'
-  for (const { x, y, z, text, color } of labels) {
+  for (const { x, y, z, text, color, small } of [...labels, ...names]) {
     const at = see(x, y, z)
-    if (at[2] < NEAREST) continue
+    if (at[2] < NEAREST || at[2] > SIGHT) continue
     const [left, top] = put(at)
-    const size = 13 * ratio
+    const size = (small ? 11 : 13) * ratio
     g.font = `600 ${size}px ${FONT}`
     g.lineWidth = 3 * ratio
     g.strokeStyle = 'rgba(13,15,20,.85)'
@@ -194,7 +319,8 @@ export function drawScene(g, { camera, floor, actors }, backdrop, { markers, lab
       g.fillText(row, left, line)
     })
   }
-  if (first !== undefined) drawCaption(g, captionOf(actors), ratio)
+  // Na câmera do jogo o aviso cobriria o HUD dos servidores.
+  if (first !== undefined && !game) drawCaption(g, captionOf(actors), ratio)
   g.restore()
 }
 

@@ -64,6 +64,7 @@ type Told =
   | { readonly type: 'keydown' | 'keyup'; readonly code: string }
   | { readonly type: 'cursor'; readonly x: number; readonly y: number }
   | { readonly type: 'view'; readonly view: View }
+  | { readonly type: 'look'; readonly right: number; readonly down: number; readonly zoom: number }
 
 /** O que a janela do fxpilot escolheu ver (sim/src/page/root.js). */
 interface View {
@@ -283,10 +284,11 @@ export class Screen {
     return shot
   }
 
-  /** O que uma página contou: uma tecla, onde está o mouse ou como ficou a vista. */
+  /** O que uma página contou: uma tecla, onde está o mouse, para onde ele girou a câmera ou como ficou a vista. */
   #heard(told: Told): void {
     const nui = this.#client.manager.nui!
     if (told.type === 'view') this.#view = told.view
+    else if (told.type === 'look') this.#client.body.scene.look(told.right, told.down, told.zoom)
     else if (told.type === 'cursor') nui.cursor = { x: Math.round(told.x), y: Math.round(told.y) }
     else {
       const key = gameKey(told.code)
@@ -299,9 +301,10 @@ export class Screen {
     }
   }
 
-  /** O mundo para a página desenhar. Os textos presos a um lugar dele caem conforme a escala dela. */
+  /** O mundo para a página desenhar. Os textos presos a um lugar dele caem conforme a vista dela. */
   #world(query: URLSearchParams): unknown {
-    const { drawn } = this.#client.body
+    const { drawn, scene } = this.#client.body
+    scene.above = query.has('above')
     const scale = Number(query.get('scale'))
     if (scale > 0) drawn.scale = Math.max(4, Math.min(100, scale))
     const known = query.get('known')?.split(',').map(Number)

@@ -10,6 +10,7 @@ import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import type { Vec3 } from './geometry/rsc.ts'
 import { Drawn } from './drawn.ts'
 import { type Box, type ModelNames, vehicleBox } from './models.ts'
+import { mappedKey } from './keys.ts'
 import { setterOf } from './natives.ts'
 import { Scene } from './scene.ts'
 import { missing } from './state.ts'
@@ -74,7 +75,7 @@ export class Body {
     this.#client = client
     this.#world = client.world!
     this.#map = map
-    this.scene = new Scene(client)
+    this.scene = new Scene(client, map)
     this.drawn = new Drawn(client, this.scene)
     missing(client)
     this.#controlsOf()
@@ -90,6 +91,8 @@ export class Body {
 
   #controlsOf(): void {
     const { input } = this.#world
+    const bind = input.map.bind(input)
+    input.map = (resource, command, description, mapper, key) => bind(resource, command, description, mapper, mapper.toLowerCase() === 'keyboard' ? mappedKey(key) : key)
     const { normal, pressed, justPressed, justReleased } = {
       normal: input.normal.bind(input),
       pressed: input.pressed.bind(input),
@@ -115,16 +118,21 @@ export class Body {
     this.#last = now
     this.#seconds = seconds
     this.drawn.turn()
-    this.scene.turn()
+    this.scene.turn(seconds)
     const ped = this.#world.playerPed
     this.#previous = this.#controls
     this.#controls = this.#next
     this.#next = new Map()
-    const [x, y] = [this.#controls.get(MOVE_X) ?? 0, this.#controls.get(MOVE_Y) ?? 0]
-    const steering = x !== 0 || y !== 0
-    if (steering) {
+    const asked = [this.#controls.get(MOVE_X) ?? 0, this.#controls.get(MOVE_Y) ?? 0] as const
+    const steering = asked[0] !== 0 || asked[1] !== 0
+    // Pelo teclado, "frente" é para onde a câmera olha; com o mapa visto de cima na janela, o norte já é para cima.
+    const keyed = !steering && ped.vehicle === undefined && !this.scene.above
+    const [x, y] = keyed ? [this.#world.input.normal(MOVE_X, false), this.#world.input.normal(MOVE_Y, false)] : asked
+    const turned = x !== 0 || y !== 0
+    if (turned) {
       const before = (this.#previous.get(MOVE_X) ?? 0) !== 0 || (this.#previous.get(MOVE_Y) ?? 0) !== 0
-      if (!before) this.#camera = headingOf(ped.rotation)
+      if (keyed) this.#camera = this.scene.heading
+      else if (!before) this.#camera = headingOf(ped.rotation)
       // O motor anda com o norte para cima: gira o vetor para a câmera.
       const [wx, wy] = apply(fromHeading(this.#camera), x, -y, 0)
       this.#controls.set(MOVE_X, wx)
@@ -138,6 +146,9 @@ export class Body {
     if (steering) {
       this.#controls.set(MOVE_X, x)
       this.#controls.set(MOVE_Y, y)
+    } else if (turned) {
+      this.#controls.delete(MOVE_X)
+      this.#controls.delete(MOVE_Y)
     }
     const walking = mover.x !== from[0] || mover.y !== from[1]
     if (walking) {

@@ -123,8 +123,11 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
             <button aria-pressed={interfaces} onClick={() => choose({ interfaces: !interfaces })} disabled={!screen} title="Show the script interfaces over the view">
               Interfaces
             </button>
-            <button aria-pressed={follow} onClick={() => choose({ follow: !follow })} disabled={!screen} title="Keep the player in the middle, or show what a script camera sees">
-              Follow
+            <button aria-pressed={follow} onClick={() => choose({ follow: true })} disabled={!screen} title="See the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer">
+              Camera
+            </button>
+            <button aria-pressed={!follow} onClick={() => choose({ follow: false })} disabled={!screen} title="See the player from above, on the map. Drag to move it, scroll to zoom">
+              Map
             </button>
             <button onClick={() => choose({ city: true })} disabled={!screen} title="Show the whole map">
               City

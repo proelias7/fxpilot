@@ -520,7 +520,7 @@ impl Game {
         Ok(data.split_once(',').map(|(_, b64)| b64).unwrap_or(data).to_string())
     }
 
-    /// JPEG em base64 só da camada NUI (fundo preto onde seria o jogo; no simulador, a planta).
+    /// JPEG em base64 só da camada NUI (fundo preto onde seria o jogo; no simulador, o cenário dele).
     pub async fn screenshot_nui(&self) -> Result<String> {
         if self.cfg.simulated {
             let r = self.bridge.sim("shoot", &json!({ "player": self.player.number() })).await?;

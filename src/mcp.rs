@@ -281,7 +281,7 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Captura o cenário do jogo em JPEG (com env \"sim\", a planta 2D do lugar vista de cima; a camada NUI não aparece; para a interface use nui_screenshot). Prefira game_state e nui_snapshot quando texto resolver: são muito mais rápidos."
+        description = "Captura o cenário do jogo em JPEG (com env \"sim\", a câmera atrás do player, com bonecos no lugar dos modelos; a camada NUI não aparece; para a interface use nui_screenshot). Prefira game_state e nui_snapshot quando texto resolver: são muito mais rápidos."
     )]
     async fn game_screenshot(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
         image(self.on(a.env).get(a.player).screenshot_game().await)
@@ -318,7 +318,7 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Entra no servidor. Sem env (modo Headless, o preferido), sobe o simulador e entra nele em segundos, sem abrir o jogo; o banco dele é uma cópia do real, feita na hora. Com env \"game\", leva o client FiveM para dentro do servidor local de verdade (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar. Com env \"game\", abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). É o jeito de abrir o jogo: nunca rode FiveM.exe nem fivem:// por fora. Com player 2, abre um segundo client (FiveM -cl2) para testar multiplayer: só depois de o player 1 estar aberto, e escolhendo outro personagem na tela de personagens (o mesmo nos dois é derrubado). A janela do fxpilot troca de modo sozinha; no Headless ela mostra a planta 2D ao vivo (ui_open, se o usuário quiser ver)."
+        description = "Entra no servidor. Sem env (modo Headless, o preferido), sobe o simulador e entra nele em segundos, sem abrir o jogo; o banco dele é uma cópia do real, feita na hora. Com env \"game\", leva o client FiveM para dentro do servidor local de verdade (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar. Com env \"game\", abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). É o jeito de abrir o jogo: nunca rode FiveM.exe nem fivem:// por fora. Com player 2, abre um segundo client (FiveM -cl2) para testar multiplayer: só depois de o player 1 estar aberto, e escolhendo outro personagem na tela de personagens (o mesmo nos dois é derrubado). A janela do fxpilot troca de modo sozinha; no Headless ela mostra o simulador ao vivo (ui_open, se o usuário quiser ver)."
     )]
     async fn game_connect(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
         if a.env == Env::Sim {

@@ -12,6 +12,8 @@ const HEIGHT = 1080
 /** Pixels por metro numa tela de 1920: ao entrar, a vista tem uns 100 m de largura. */
 const START = 20
 const CLOSEST = 80
+/** Graus que a câmera gira por pixel arrastado. */
+const TURN = 0.2
 /** Até onde o meio da vista vai ao arrastar: a ilha e Cayo Perico. */
 const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 }
 /** Entre um desenho do mundo e o próximo: as NUIs dividem o processo com ele. */
@@ -24,10 +26,10 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
 const nextFrame = () => new Promise((done) => requestAnimationFrame(done))
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 
-/** O que a janela do fxpilot escolheu ver; as capturas do agente mostram sempre o player e as NUIs. */
+/** O que a janela do fxpilot escolheu ver: `follow` é a câmera do player. As capturas do agente mostram sempre ela e as NUIs. */
 const view = { interfaces: true, follow: true }
-/** O ponto no meio da vista, quando ela está solta do player. */
-let center = { x: 0, y: 0 }
+/** O ponto no meio do mapa; sem um, ele acompanha o player. */
+let center
 let zoom = START
 /** Pixels da tela por pixel de CSS na janela do fxpilot, para os textos do mundo. */
 let ratio = 1
@@ -98,12 +100,11 @@ function create({ name, url }) {
 
 const tile = (x, y, z) => cityTile(x, y, z, () => version++)
 const pixels = (x, y, z) => cityPixels(x, y, z, () => version++)
-/** Uma câmera de script no ar mostra o que ela vê; sem nenhuma, o player é visto de cima. */
-const filmed = (following) => following && world?.scene !== undefined
 
-async function read(scale) {
+/** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
+async function read(camera) {
   const known = plan ? `&known=${plan.at.join()}` : ''
-  last = await (await fetch(`world.json?scale=${scale.toFixed(2)}${known}`)).text()
+  last = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${known}${camera ? '' : '&above'}`)).text()
   world = JSON.parse(last)
   // As paredes só vêm de novo quando o player se afasta delas.
   world.plan = plan = world.plan ?? plan
@@ -111,8 +112,8 @@ async function read(scale) {
 
 /** Desenha o último mundo lido. `shot`: para uma captura, que não depende de como a janela está. */
 function paint(shot) {
-  const following = shot || view.follow
-  const key = [last, version, canvas.width, canvas.height, shot, zoom, ratio, following, center.x, center.y, view.interfaces].join()
+  const filmed = shot || view.follow
+  const key = [last, version, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
   repaints = key === painted ? repaints + 1 : 0
   painted = key
   // A segunda vez da mesma cena é a que sai com o chão nítido (ground.js); depois dela não há o que mudar.
@@ -120,11 +121,12 @@ function paint(shot) {
   const fit = canvas.width / WIDTH
   const text = shot ? 1 : ratio
   forgetWanted()
-  if (filmed(following)) drawScene(g, world.scene, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version), world.drawn, text)
-  else drawWorld(g, world, (shot ? START : zoom) * fit, following ? world : center, tile, text)
+  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version), text)
+  else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height })
   if (shot) drawStatus(g, world)
-  canvas.classList.toggle('still', filmed(following))
+  // A câmera é do script: o mouse não a gira.
+  canvas.classList.toggle('still', filmed && !world.scene.game)
 }
 
 async function watch(on) {
@@ -134,7 +136,7 @@ async function watch(on) {
     const start = performance.now()
     if (!shooting) {
       try {
-        await read(zoom)
+        await read(view.follow)
         if (!shooting) paint(false)
       } catch (error) {
         // O simulador está saindo.
@@ -151,41 +153,37 @@ async function watch(on) {
 function change({ interfaces, follow, city, ratio: scale }) {
   if (scale > 0) ratio = scale
   if (interfaces !== undefined) view.interfaces = interfaces
-  if (follow === false) look()
-  if (follow === true) {
-    view.follow = true
+  if (follow !== undefined) {
+    view.follow = follow
+    center = undefined
     // Voltando da cidade inteira, o player seria só um ponto.
     if (zoom < 2) zoom = START
   }
   if (city) {
-    const { x, y, scale } = wholeCity(WIDTH, HEIGHT)
-    look({ x, y })
-    zoom = scale
+    view.follow = false
+    ;({ scale: zoom, ...center } = wholeCity(WIDTH, HEIGHT))
   }
   document.body.classList.toggle('bare', !view.interfaces)
   tell({ type: 'view', view })
 }
 
-/** Solta a vista do player. */
-function look(at = view.follow ? { x: world.x, y: world.y } : center) {
-  view.follow = false
-  center = at
-}
-
 canvas.addEventListener('pointerdown', (event) => canvas.setPointerCapture(event.pointerId))
-canvas.addEventListener('pointermove', (event) => {
-  if (!event.buttons || !world || filmed(view.follow)) return
-  const scale = zoom * (canvas.width / WIDTH)
-  const moved = view.follow
-  look()
-  center = {
-    x: clamp(center.x - event.movementX / scale, EDGE.left, EDGE.right),
-    y: clamp(center.y + event.movementY / scale, EDGE.bottom, EDGE.top),
+canvas.addEventListener('pointermove', ({ buttons, movementX, movementY }) => {
+  if (!buttons || !world) return
+  const fit = canvas.width / WIDTH
+  if (view.follow) {
+    if (world.scene.game) tell({ type: 'look', right: (movementX / fit) * TURN, down: (movementY / fit) * TURN, zoom: 1 })
+    return
   }
-  if (moved) tell({ type: 'view', view })
+  const { x, y } = center ?? world
+  center = {
+    x: clamp(x - movementX / (zoom * fit), EDGE.left, EDGE.right),
+    y: clamp(y + movementY / (zoom * fit), EDGE.bottom, EDGE.top),
+  }
 })
 canvas.addEventListener('wheel', (event) => {
   event.preventDefault()
+  if (view.follow) return tell({ type: 'look', right: 0, down: 0, zoom: Math.exp(event.deltaY / 800) })
   // De longe, até a ilha inteira caber.
   zoom = clamp(zoom * Math.exp(-event.deltaY / 500), wholeCity(WIDTH, HEIGHT).scale, CLOSEST)
 }, { passive: false })
@@ -200,7 +198,7 @@ window.__shoot = async (on) => {
   shooting = on
   document.body.classList.toggle('bare', !on && !view.interfaces)
   if (!on) return
-  await read(START)
+  await read(true)
   paint(true)
   // Os quadros do mapa que faltam: sem internet eles não chegam, e a captura não espera muito por eles.
   await Promise.race([tilesSettled(), wait(1500)])

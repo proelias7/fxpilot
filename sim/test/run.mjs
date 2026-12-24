@@ -285,10 +285,10 @@ await test('numa janela pequena, clique, digitação, controle, lista, rolagem e
   equal(await ask('document.activeElement.id'), 'nome')
   // Um personagem que o script escondeu continua em cena, translúcido.
   const { scene } = await page.world()
-  equal([scene.actors.length, scene.actors[0].type, scene.actors[0].hidden], [1, 'ped', true])
+  equal([scene.game, scene.actors[0].self, scene.actors[0].hidden], [false, true, true])
   await page.press('Escape', 'Escape', 27)
   await pause(300)
-  equal([await focus(), (await page.world()).scene], [false, undefined])
+  equal([await focus(), (await page.world()).scene.game], [false, true])
   await page.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
 })
 await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
@@ -305,17 +305,51 @@ await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
   await pause(300)
   equal((await look()).view, { follow: true, interfaces: true })
 })
-await test('segurar W anda e soltar para', async () => {
-  const place = async () => (await page.world()).y
-  const start = await place()
-  await page.press('w', 'KeyW', 87, ['keyDown'])
-  await pause(500)
-  await page.press('w', 'KeyW', 87, ['keyUp'])
-  await pause(100)
-  const stop = await place()
-  if (stop - start < 1) throw new Error(`andou ${stop - start} m`)
+await test('segurar W anda para onde a câmera olha, e soltar para', async () => {
+  const place = async () => {
+    const { x, y, scene } = await page.world()
+    return { x, y, scene }
+  }
+  /** Quanto o player andou para a frente e para a direita da câmera. */
+  const walk = async (key, code, keyCode) => {
+    const start = await place()
+    await page.press(key, code, keyCode, ['keyDown'])
+    await pause(500)
+    await page.press(key, code, keyCode, ['keyUp'])
+    await pause(100)
+    const stop = await place()
+    await pause(200)
+    equal((await place()).y, stop.y)
+    const { m } = start.scene.camera
+    const [dx, dy, flat] = [stop.x - start.x, stop.y - start.y, Math.hypot(m[1], m[4])]
+    return [(dx * m[1] + dy * m[4]) / flat, dx * m[0] + dy * m[3]]
+  }
+  const [ahead, aside] = await walk('w', 'KeyW', 87)
+  if (ahead < 1 || Math.abs(aside) > 0.1) throw new Error(`W andou ${ahead} m para a frente e ${aside} m para o lado`)
+  // Arrastar gira a câmera, e a frente vai junto.
+  const before = (await place()).scene.camera.m
+  await page.drag([960, 540], [1310, 540])
   await pause(200)
-  equal(await place(), stop)
+  const after = (await place()).scene.camera.m
+  const turned = (Math.acos(before[0] * after[0] + before[3] * after[3]) * 180) / Math.PI
+  if (Math.abs(turned - 70) > 5) throw new Error(`a câmera girou ${turned}°`)
+  const [, right] = await walk('d', 'KeyD', 68)
+  if (right < 1) throw new Error(`D andou ${right} m para a direita`)
+  // No mapa visto de cima, para cima é o norte.
+  await api('/sim/view?player=1', { follow: false })
+  await pause(300)
+  const south = (await place()).y
+  await walk('w', 'KeyW', 87)
+  const north = (await place()).y
+  if (north - south < 1) throw new Error(`no mapa, W andou ${north - south} m para o norte`)
+  await api('/sim/view?player=1', { follow: true })
+  await pause(300)
+})
+await test('a tecla à esquerda do 1 roda o que o servidor pôs na OEM_3', async () => {
+  await lua("RegisterCommand('mochila', function() aberta = true end, false) RegisterKeyMapping('mochila', 'Mochila', 'keyboard', 'OEM_3')")
+  await page.press("'", 'Backquote', 192)
+  await pause(100)
+  equal(await lua('return aberta'), true)
 })
 await test('a planta traz veículos no tamanho deles e o que os scripts desenham', async () => {
   await lua(`
@@ -340,13 +374,15 @@ await test('a planta traz veículos no tamanho deles e o que os scripts desenham
   const [marker] = world.drawn.markers
   equal([world.drawn.markers.length, marker.type, marker.w, marker.color], [1, 1, 1.5, [247, 129, 53, 180]])
   equal([world.drawn.labels[0].text, world.drawn.help], ['Garagem', 'Pressione [E]'])
-  equal(await lua('local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }'), [1, 0.5, 0.5])
+  // Pela câmera do jogo o player fica no meio, um pouco abaixo dele.
+  const [on, x, y] = await lua('SetGameplayCamRelativeHeading(0.0) local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }')
+  equal([on, Math.round(x * 100), y > 0.5 && y < 0.7], [1, 50, true])
   equal(await lua("local a, b = GetModelDimensions(GetHashKey('adder')) return b.y > a.y"), true)
   // Quem já tem as paredes daqui não as recebe de novo.
   equal([!!world.plan, 'plan' in (await page.evaluate(`fetch('world.json?known=${world.plan.at.join()}').then((r) => r.json())`))], [true, false])
 })
 await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {
-  equal((await page.world()).scene, undefined)
+  equal((await page.world()).scene.game, true)
   const [x, y] = await lua(`
     local ped = PlayerPedId()
     SetPedComponentVariation(ped, 11, 7, 2, 0)
@@ -361,9 +397,9 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
     return { x, y }`)
   equal([Math.round(x * 100), Math.round(y * 100)], [50, 50])
   const { scene } = await page.world()
-  equal([scene.actors[0].type, scene.actors[0].components[11]], ['ped', [7, 2]])
+  equal([scene.game, scene.actors[0].type, scene.actors[0].components[11]], [false, 'ped', [7, 2]])
   await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
-  equal((await page.world()).scene, undefined)
+  equal((await page.world()).scene.game, true)
 })
 await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do simulador', async () => {
   equal(

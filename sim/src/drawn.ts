@@ -17,10 +17,10 @@ type Align = 'left' | 'center' | 'right'
 /** O que os scripts de um client desenharam num frame. */
 interface Frame {
   markers: { type: number; x: number; y: number; z: number; w: number; l: number; h: number; heading: number; color: Color }[]
-  /** x1, y1, x2, y2 e a cor. */
-  lines: [number, number, number, number, Color][]
-  /** Os cantos em x, y, e a cor. */
-  areas: { points: number[]; color: Color }[]
+  /** x1, y1, z1, x2, y2, z2 e a cor. */
+  lines: [number, number, number, number, number, number, Color][]
+  /** Os cantos em x, y, z, a altura até o topo, se é uma caixa, e a cor. */
+  areas: { points: number[]; rise?: number; color: Color }[]
   /** Texto num lugar do mundo. */
   labels: { x: number; y: number; z: number; text: string; color: Color }[]
   hud: Hud[]
@@ -98,9 +98,9 @@ export class Drawn {
     }
   }
 
-  /** Onde um ponto do mundo cai na tela, em frações dela: pela câmera do script, se é ela que se vê, ou com o norte para cima. */
+  /** Onde um ponto do mundo cai na tela, em frações dela: pela câmera, ou no mapa visto de cima, se é ele que está na janela. */
   project(x: number, y: number, z: number): { x: number; y: number; visible: boolean } {
-    if (this.#scene.shown) return this.#scene.project(x, y, z)
+    if (!this.#scene.above) return this.#scene.project(x, y, z)
     const ped = this.#world.playerPed
     const at = { x: 0.5 + ((x - ped.x) * this.scale) / SCREEN.width, y: 0.5 - ((y - ped.y) * this.scale) / SCREEN.height }
     return { ...at, visible: at.x >= 0 && at.x <= 1 && at.y >= 0 && at.y <= 1 }
@@ -125,14 +125,16 @@ export class Drawn {
     set('DrawSphere', 'float x, float y, float z, float radius, int r, int g, int b, float opacity', (x: number, y: number, z: number, radius: number, r: number, g: number, b: number, opacity: number) =>
       marker(28, x, y, z, 0, 0, 0, 0, 0, 0, radius, radius, radius, r, g, b, Math.round(opacity * 255)),
     )
-    set('DrawLine', `${POINT(1)}, ${POINT(2)}, ${RGBA}`, (x1: number, y1: number, _z1: number, x2: number, y2: number, _z2: number, ...color: number[]) =>
-      push(this.#next.lines, [x1, y1, x2, y2, color as unknown as Color]),
+    set('DrawLine', `${POINT(1)}, ${POINT(2)}, ${RGBA}`, (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, ...color: number[]) =>
+      push(this.#next.lines, [x1, y1, z1, x2, y2, z2, color as unknown as Color]),
     )
-    set('DrawPoly', `${POINT(1)}, ${POINT(2)}, ${POINT(3)}, ${RGBA}`, (x1: number, y1: number, _z1: number, x2: number, y2: number, _z2: number, x3: number, y3: number, _z3: number, ...color: number[]) =>
-      push(this.#next.areas, { points: [x1, y1, x2, y2, x3, y3], color: color as unknown as Color }),
+    set('DrawPoly', `${POINT(1)}, ${POINT(2)}, ${POINT(3)}, ${RGBA}`, (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, x3: number, y3: number, z3: number, ...color: number[]) =>
+      push(this.#next.areas, { points: [x1, y1, z1, x2, y2, z2, x3, y3, z3], color: color as unknown as Color }),
     )
-    set('DrawBox', `${POINT(1)}, ${POINT(2)}, ${RGBA}`, (x1: number, y1: number, _z1: number, x2: number, y2: number, _z2: number, ...color: number[]) =>
-      push(this.#next.areas, { points: [x1, y1, x2, y1, x2, y2, x1, y2], color: color as unknown as Color }),
+    set('DrawBox', `${POINT(1)}, ${POINT(2)}, ${RGBA}`, (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, ...color: number[]) => {
+      const z = Math.min(z1, z2)
+      push(this.#next.areas, { points: [x1, y1, z, x2, y1, z, x2, y2, z, x1, y2, z], rise: Math.abs(z2 - z1), color: color as unknown as Color })
+    },
     )
     set('DrawRect', `float x, float y, float w, float h, ${RGBA}`, (x: number, y: number, w: number, h: number, ...color: number[]) =>
       push(this.#next.hud, { kind: 'rect', x: x - w / 2, y: y - h / 2, w, h, color: color as unknown as Color }),

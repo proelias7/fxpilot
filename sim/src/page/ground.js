@@ -1,4 +1,4 @@
-// O chão e o céu que a câmera de um script vê: o mapa desenhado de Los Santos deitado na altura do jogador, em
+// O chão e o céu que a câmera vê: o mapa desenhado de Los Santos deitado na altura do jogador, em
 // perspectiva. Não há relevo nem prédios, mas dá para saber onde a câmera está, para onde olha e se ela se mexe.
 
 const TILE = 256
