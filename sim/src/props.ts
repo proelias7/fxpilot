@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { Clothes, emptyRack, hang, type Rack } from './clothes.ts'
 import { merged, PerFolder } from './folders.ts'
 import { bottomOf, cornersOf, type Texture, texturesOf, wheelsOf } from './geometry/drawable.ts'
 import { type Archetype, joaat, readYtyp } from './geometry/meta.ts'
@@ -19,6 +20,7 @@ interface Index {
   /** Em `close`, o .yft que o jogo mostra de perto, pelo nome do outro. */
   readonly files: Files
   readonly archetypes: Map<number, Archetype>
+  readonly rack: Rack
 }
 
 /** Os .ytd dos veículos: o de cada modelo, e em qual procurar o que falta em outro. */
@@ -41,7 +43,9 @@ export class Props {
   /** Muda quando muda o que as resources trazem: a tela larga o que ninguém mais mostra (props.js). */
   stamp = 0
   readonly #folders = new PerFolder(indexOf)
-  #index: Index = { files: filesFrom(() => new Map()), archetypes: new Map() }
+  #index: Omit<Index, 'rack'> = { files: filesFrom(() => new Map()), archetypes: new Map() }
+  /** As roupas que cada resource traz, na ordem delas (sim/src/clothes.ts). */
+  racks: readonly Rack[] = []
   #vehicles = NONE
   /** De cada modelo, a caixa e, num veículo, a altura em que as rodas tocam o chão. */
   readonly #measures = new Map<number, { readonly box: Box; readonly bottom: number | undefined } | undefined>()
@@ -53,6 +57,7 @@ export class Props {
     const found = this.#folders.of(folders)
     this.#vehicles = vehicles
     this.#index = { files: filesFrom((extension) => merged(found.map(({ files }) => files[extension]))), archetypes: merged(found.map(({ archetypes }) => archetypes)) }
+    this.racks = found.map(({ rack }) => rack)
     this.stamp++
     this.#measures.clear()
     this.#stamps.clear()
@@ -112,6 +117,11 @@ export class Props {
     if (from === 'model') return { ...this.#modelled(Number(name), true), texture }
     const dicts = this.#dictsOf(Number(name))
     return dicts.length === 0 ? undefined : { dicts, sharp: from === 'car', texture }
+  }
+
+  /** O arquivo de nome `name`, em hash, que uma resource traz. */
+  fileOf(extension: Extension, name: number): string | undefined {
+    return this.#index.files[extension].get(name >>> 0)
   }
 
   /** O arquivo das animações `dict`, se uma resource o traz. */
@@ -180,12 +190,16 @@ export class Props {
 }
 
 export const props = new Props()
+export const clothes = new Clothes()
 
 /** O que a pasta stream de uma resource traz. */
 function indexOf(folder: string): Index {
   const files = filesFrom(() => new Map())
   const archetypes = new Map<number, Archetype>()
+  const rack = emptyRack()
   for (const [file, name, extension] of streamed(join(folder, 'stream'))) {
+    hang(rack, file, name, extension)
+    if (extension === 'ymt') continue
     // De dois com o mesmo nome vale o primeiro.
     if (extension !== 'ytyp') {
       if (!files[extension].has(joaat(name))) files[extension].set(joaat(name), file)
@@ -193,14 +207,14 @@ function indexOf(folder: string): Index {
       if (base !== undefined && !files.close.has(joaat(base))) files.close.set(joaat(base), file)
     } else for (const archetype of attempt(() => readYtyp(new Rsc(readFileSync(file)))) ?? []) if (!archetypes.has(archetype.name)) archetypes.set(archetype.name, archetype)
   }
-  return { files, archetypes }
+  return { files, archetypes, rack }
 }
 
-function* streamed(folder: string): Generator<[file: string, name: string, extension: Extension | 'ytyp']> {
+function* streamed(folder: string): Generator<[file: string, name: string, extension: Extension | 'ytyp' | 'ymt']> {
   for (const entry of attempt(() => readdirSync(folder, { withFileTypes: true })) ?? []) {
     const file = join(folder, entry.name)
     if (entry.isDirectory()) yield* streamed(file)
-    const match = /^(.+)\.(ydr|ydd|yft|ytd|ycd|ytyp)$/i.exec(entry.name)
-    if (match !== null) yield [file, match[1]!, match[2]!.toLowerCase() as Extension | 'ytyp']
+    const match = /^(.+)\.(ydr|ydd|yft|ytd|ycd|ytyp|ymt)$/i.exec(entry.name)
+    if (match !== null) yield [file, match[1]!, match[2]!.toLowerCase() as Extension | 'ytyp' | 'ymt']
   }
 }

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { joaat } from '../src/geometry/meta.ts'
 import { boxYbn, ymap } from './meta.ts'
 import { ycd } from './ycd.ts'
-import { boxYdr, carYft } from './ydr.ts'
+import { boxYdr, carYft, clothYdd } from './ydr.ts'
 import { ytd } from './ytd.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -47,7 +47,7 @@ writeFileSync(join(dir, 'server/resources/[demo]/arsenal/meta/armas/novas_armas.
 writeFileSync(join(dir, 'server/resources/[demo]/arsenal/meta/velho.meta'), fuzil('WEAPON_FUZILVELHO', 31))
 writeFileSync(join(dir, 'server/resources/[demo]/arsenal/meta/pentes.meta'), '<Item type="CWeaponComponentClipInfo"><Name>COMPONENT_FUZILROSA_CLIP_02</Name><ClipSize value="90" /></Item>')
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/parede.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
-// Um pacote que o server.cfg não sobe: uma caixa, um chão de mapa, um veículo e uma arma, que só entram no jogo com ensure.
+// Um pacote que o server.cfg não sobe: uma caixa, um chão de mapa, um veículo, uma arma e uma camisa, que só entram no jogo com ensure.
 const pack = join(dir, 'server/resources/[demo]/pacote')
 mkdirSync(join(pack, 'stream'), { recursive: true })
 writeFileSync(join(pack, 'fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\n")
@@ -55,6 +55,8 @@ writeFileSync(join(pack, 'vehicles.meta'), '<CVehicleModelInfo__InitDataList><In
 writeFileSync(join(pack, 'weapons.meta'), '<Item type="CWeaponInfo"><Name>WEAPON_PACOTE</Name><Group>GROUP_PISTOL</Group><ClipSize value="7" /></Item>')
 writeFileSync(join(pack, 'stream/caixote.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
 writeFileSync(join(pack, 'stream/carrinho.yft'), carYft([-1, -2, -0.5], [1, 2, 1], 0xffff, 0.4, { wheel_lf: [-1, 1.4, -0.5], wheel_rf: [1, 1.4, -0.5], wheel_lr: [-1, -1.4, -0.5], wheel_rr: [1, -1.4, -0.5] }))
+// No lugar de uma camisa do jogo, uma caixa vermelha no peito: no esqueleto dos peds, o osso 38 é a coluna de cima.
+writeFileSync(join(pack, 'stream/mp_m_freemode_01^jbib_015_u.ydd'), clothYdd('jbib_015_u', [-0.3, -0.25, 0], [0.3, 0.25, 0.5], 0xf800, 38))
 writeFileSync(join(pack, 'carvariations.meta'), '<CVehicleModelInfoVariation><variationData><Item><modelName>carrinho</modelName><colors><Item><indices content="char_array">27 0 0 0 0 0</indices></Item></colors></Item></variationData></CVehicleModelInfoVariation>')
 writeFileSync(join(pack, 'stream/tapume.ymap'), ymap([{ model: 'tapume', at: [4000, 4005, 10], reach: 200 }]))
 writeFileSync(join(pack, 'stream/tapume.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
@@ -1015,7 +1017,15 @@ await test('o que uma resource traz só entra no jogo com ela iniciada, e sai qu
     return out`)
   const known = () => lua(`return { IsModelInCdimage('caixote'), GetVehicleModelNumberOfSeats('carrinho'), GetVehicleClassFromName('carrinho'), not not IsWeaponValid('WEAPON_PACOTE'), GetWeaponClipSize('WEAPON_PACOTE') }`)
   const held = () => page.evaluate(`import('./props.js').then(({ holding }) => holding())`)
+  const shirt = await lua(`
+    RequestModel('mp_m_freemode_01') while not HasModelLoaded('mp_m_freemode_01') do Wait(0) end
+    _G.Manequim = CreatePed(4, GetHashKey('mp_m_freemode_01'), 4004.0, 4002.0, 10.0, 0.0, false, false) FreezeEntityPosition(_G.Manequim, true)
+    SetPedComponentVariation(_G.Manequim, 11, 15, 0, 0) Wait(300)
+    local p = GetEntityCoords(_G.Manequim) local _, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z + 0.25) return { x, y }`)
+  const worn = async () => (await page.world()).scene.actors.flatMap(({ worn = [] }) => worn.map(({ slot }) => slot))
   const out = async (name) => {
+    equal(await worn(), [])
+    equal((await colors(`${name}-camisa`, shirt))[0] !== 'vermelho', true)
     const [box, wall] = await colors(name, ...points)
     equal([box !== 'vermelho', wall !== 'azul'], [true, true])
     equal((await known()).slice(1), [0, 0, false, 0])
@@ -1023,7 +1033,8 @@ await test('o que uma resource traz só entra no jogo com ela iniciada, e sai qu
   await out('pacote-parado')
   await call('server_command', { command: 'ensure pacote' })
   await lua('Wait(500)')
-  equal(await colors('pacote-iniciado', ...points), ['vermelho', 'azul'])
+  equal(await colors('pacote-iniciado', ...points, shirt), ['vermelho', 'azul', 'vermelho'])
+  equal(await worn(), [11])
   equal((await known()).slice(1), [4, 7, true, 7])
   const loaded = await held()
   equal(['caixote', 'tapume'].map((name) => loaded.some((model) => model.startsWith(`${joaat(name)}-`))), [true, true])
@@ -1052,6 +1063,7 @@ await test('o que uma resource traz só entra no jogo com ela iniciada, e sai qu
   equal((await known()).slice(1), [4, 7, true, 7])
   await run({ do: 'lua', side: 'server', code: "StopResource('pacote') Wait(500)" })
   await out('pacote-parado-por-script')
+  await lua('DeleteEntity(_G.Manequim)')
   await lua('DeleteEntity(_G.Caixote) FreezeEntityPosition(PlayerPedId(), false) SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) Wait(300)')
 })
 await test('as peças de um objeto sem modelo que se encostam viram uma caixa só', async () => {

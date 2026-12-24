@@ -15,7 +15,7 @@ import { fallen } from './game/wounds.ts'
 import colours from './colours.json'
 import { vehicleBase, vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
-import { props } from './props.ts'
+import { clothes, props } from './props.ts'
 import { type Outfits, outfitOf } from './outfits.ts'
 import { boneIn, isBone, type Playing, type Pose, poseOf } from './skeleton.ts'
 
@@ -468,6 +468,9 @@ export class Scene {
       pose: this.#pose(entity),
       ...this.armed(entity),
       female: entity.model === FEMALE,
+      /** As peças que as resources trazem: no lugar das outras fica o boneco. */
+      worn: clothes.wornBy(entity.model, entity.appearance),
+      whole: !clothes.isFreemode(entity.model),
       player: owner?.number,
       /** Qual roupa ele veste, para a cor dela: a de um player conta as que ele já trocou. */
       outfit: owner === undefined ? hashString(`${entity.model} ${outfitOf(entity.appearance)}`) >>> 0 : this.#outfits.of(owner.number),

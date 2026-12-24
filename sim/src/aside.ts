@@ -10,7 +10,7 @@ import { localTimeZone } from '../engine/src/core/scripting/time.ts'
 import { readable } from './database.ts'
 import { clipOf, lengthsOf } from './geometry/clips.ts'
 import { indexMap, type PlanOrder, readCells, slice, type Source } from './geometry/map.ts'
-import { attempt, open, type PaintOrder, readPaint, readShape, type ShapeOrder } from './shapes.ts'
+import { attempt, open, type PaintOrder, readPaint, readShape, readWorn, type ShapeOrder, type WornOrder } from './shapes.ts'
 
 /** Um banco inteiro, como passa de uma thread à outra. */
 export interface Image {
@@ -56,6 +56,7 @@ const packed = (bytes: Uint8Array | undefined) => bytes && deflateRawSync(bytes,
 /** O que o jogo e as telas pedem a toda hora aos arquivos dos mapas e dos objetos. */
 const READS = {
   shape: (order: ShapeOrder) => packed(readShape(order)),
+  worn: (order: WornOrder) => packed(readWorn(order)),
   paint: (order: PaintOrder) => packed(readPaint(order)),
   cells: (source: Source) => readCells(source),
   /** Quanto dura cada clipe de um .ycd, e os movimentos de um deles. */

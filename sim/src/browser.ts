@@ -21,7 +21,7 @@ import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
 import { reader } from './aside.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
-import { props as models } from './props.ts'
+import { clothes, props as models } from './props.ts'
 import { turns } from './turns.ts'
 import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
 
@@ -602,8 +602,13 @@ export class Screen {
       if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
       const bytes = (read: Uint8Array | undefined) => fulfill(read === undefined ? 404 : 200, PACKED, read ?? '')
       if (file.startsWith('prop/')) return void (await bytes(await reader.read('shape', models.shapeOrder(Number.parseInt(file.slice(5), 10)))))
+      if (file.startsWith('wear/')) {
+        const order = clothes.order(decodeURIComponent(file))
+        return void (await bytes(order && (await reader.read('worn', order))))
+      }
       if (file.startsWith('paint/')) {
-        const order = models.paintOrder(decodeURIComponent(file.slice(6)))
+        const key = decodeURIComponent(file.slice(6))
+        const order = key.startsWith('wear/') ? clothes.paintOrder(key) : models.paintOrder(key)
         return void (await bytes(order && (await reader.read('paint', order))))
       }
       if (file === 'plan.json') {

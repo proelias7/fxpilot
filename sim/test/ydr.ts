@@ -40,6 +40,15 @@ export function carYft(min: readonly number[], max: readonly number[], color: nu
   })
 }
 
+/** Um .ydd mínimo com uma peça de roupa de nome `name`: uma caixa que o osso `bone` do esqueleto leva inteira. */
+export function clothYdd(name: string, min: readonly number[], max: readonly number[], color: number, bone: number): Uint8Array {
+  return file(4, color, (data, at) => {
+    data.writeUInt32LE(joaat(name), at(0x20, 4))
+    data.writeUInt16LE(1, 0x28)
+    drawable(data, at, at(at(0x30, 8), 0xd0), min, max, false, false, bone)
+  })
+}
+
 type At = (pointer: number, size: number) => number
 
 function file(power: number, color: number, fill: (data: Buffer, at: At) => void): Uint8Array {
@@ -67,8 +76,8 @@ function file(power: number, color: number, fill: (data: Buffer, at: At) => void
   return Buffer.concat([head, deflateRawSync(Buffer.concat([data, physical]))])
 }
 
-/** Põe em `base` um modelo que é uma caixa. */
-function drawable(data: Buffer, at: At, base: number, [x0, y0, z0]: readonly number[], [x1, y1, z1]: readonly number[], second: boolean, painted = false): void {
+/** Põe em `base` um modelo que é uma caixa; com `bone`, cada ponto diz que é ele que o leva. */
+function drawable(data: Buffer, at: At, base: number, [x0, y0, z0]: readonly number[], [x1, y1, z1]: readonly number[], second: boolean, painted = false, bone?: number): void {
   const floats = (from: number, ...values: number[]) => values.forEach((value, i) => data.writeFloatLE(value, from + i * 4))
   floats(base + 0x30, x0!, y0!, z0!)
   floats(base + 0x40, x1!, y1!, z1!)
@@ -106,9 +115,10 @@ function drawable(data: Buffer, at: At, base: number, [x0, y0, z0]: readonly num
   const geometry = at(at(model + 8, 8), 0x98)
   at(model + 0x20, 2)
   const [vertices, indices] = [at(geometry + 0x18, 0x40), at(geometry + 0x38, 0x18)]
-  // Posição, normal e textura: 32 bytes por ponto.
+  // Posição, normal e textura: 32 bytes por ponto. Os pesos e os ossos, se há, são mais 8 depois da posição.
+  const stride = bone === undefined ? 32 : 40
   const layout = at(vertices + 0x30, 16)
-  data.writeUInt32LE(0b1001001, layout)
+  data.writeUInt32LE(bone === undefined ? 0b1001001 : 0b1001111, layout)
   data.writeUInt32LE(0x55996996, layout + 8)
   data.writeUInt32LE(0x77555555, layout + 12)
   const corners: number[][] = []
@@ -127,10 +137,14 @@ function drawable(data: Buffer, at: At, base: number, [x0, y0, z0]: readonly num
       triangles.push(first, first + 1, first + 2, first, first + 2, first + 3)
     }
   }
-  data.writeUInt16LE(32, vertices + 8)
+  data.writeUInt16LE(stride, vertices + 8)
   data.writeUInt32LE(corners.length, vertices + 0x18)
-  const points = at(vertices + (second ? 0x20 : 0x10), corners.length * 32)
-  corners.forEach((corner, i) => floats(points + i * 32, ...corner))
+  const points = at(vertices + (second ? 0x20 : 0x10), corners.length * stride)
+  corners.forEach((corner, i) => {
+    floats(points + i * stride, ...corner.slice(0, 3))
+    floats(points + (i + 1) * stride - 20, ...corner.slice(3))
+    if (bone !== undefined) data.set([255, 0, 0, 0, bone, 0, 0, 0], points + i * stride + 12)
+  })
   data.writeUInt32LE(triangles.length, indices + 8)
   const list16 = at(indices + 0x10, triangles.length * 2)
   triangles.forEach((index, i) => data.writeUInt16LE(index, list16 + i * 2))

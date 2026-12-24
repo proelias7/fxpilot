@@ -24,9 +24,14 @@ export interface Part {
   readonly bare?: readonly [number, number, number, number] | undefined
   /** Se ela brilha como lataria ou vidro. */
   readonly gloss?: boolean | undefined
+  /** Numa peça de roupa, por ponto, os 4 ossos que o levam, pelo número que `Skin` dá a eles, e quanto cada um leva: 8 bytes. */
+  readonly bones?: Uint8Array | undefined
   /** Uma peça que se repete, como uma roda: a rotação, por linhas, e o lugar de cada uma. */
   readonly places?: readonly (readonly number[])[] | undefined
 }
+
+/** De um osso do esqueleto do arquivo para o que leva os pontos dele na tela. */
+export type Skin = (bone: number) => number
 
 /** Uma textura no formato em que a placa de vídeo já a lê. */
 export interface Texture {
@@ -39,13 +44,13 @@ export interface Texture {
   readonly data: Uint8Array
 }
 
-/** Onde está o modelo num arquivo: o único de um .ydr ou de um .yft, ou o de nome `name` num .ydd. */
+/** Onde está o modelo num arquivo: o único de um .ydr ou de um .yft, ou o de nome `name` num .ydd; 0 é o primeiro dele. */
 export function drawableIn(rsc: Rsc, extension: 'ydr' | 'ydd' | 'yft', name: number): number | undefined {
   if (extension === 'ydr') return 0
   if (extension === 'yft') return rsc.pointer(0x30)
   const [hashes, list] = [rsc.pointer(0x20), rsc.pointer(0x30)]
   if (hashes === undefined || list === undefined) return undefined
-  for (let i = 0; i < rsc.u16(0x28); i++) if (rsc.u32(hashes + i * 4) === name) return rsc.pointer(list + i * 8)
+  for (let i = 0; i < rsc.u16(0x28); i++) if (name === 0 || rsc.u32(hashes + i * 4) === name) return rsc.pointer(list + i * 8)
   return undefined
 }
 
@@ -53,11 +58,11 @@ export function drawableIn(rsc: Rsc, extension: 'ydr' | 'ydd' | 'yft', name: num
 export const cornersOf = (rsc: Rsc, at: number): [min: Vec3, max: Vec3] => [rsc.vec3(at + 0x30), rsc.vec3(at + 0x40)]
 
 /** As partes do modelo em `at`, na versão mais detalhada que não pesa demais. */
-export function partsOf(rsc: Rsc, at: number, shaders = shadersOf(rsc, at)): Part[] {
+export function partsOf(rsc: Rsc, at: number, shaders = shadersOf(rsc, at), skin?: Skin): Part[] {
   let best: Part[] = []
   // Alta, média, baixa e muito baixa.
   for (const level of [0x50, 0x58, 0x60, 0x68]) {
-    const parts = levelOf(rsc, at, rsc.pointer(at + level), shaders)
+    const parts = levelOf(rsc, at, rsc.pointer(at + level), shaders, skin)
     if (parts.length === 0) continue
     const [size, before] = [parts, best].map((some) => some.reduce((sum, { indices }) => sum + indices.length / 6, 0)) as [number, number]
     // Muitos mods só fazem a versão alta, e nas outras põem um vulto de poucas faces.
@@ -137,7 +142,7 @@ function diffuseOf(rsc: Rsc, at: number, count: number): string | undefined {
   return first
 }
 
-function levelOf(rsc: Rsc, drawable: number, list: number | undefined, shaders: readonly Shader[]): Part[] {
+function levelOf(rsc: Rsc, drawable: number, list: number | undefined, shaders: readonly Shader[], skin?: Skin): Part[] {
   const models = list === undefined ? undefined : rsc.pointer(list)
   if (models === undefined) return []
   const parts: Part[] = []
@@ -151,7 +156,7 @@ function levelOf(rsc: Rsc, drawable: number, list: number | undefined, shaders: 
     for (let k = 0; k < rsc.u16(model! + 0x10); k++) {
       const geometry = rsc.pointer(geometries + k * 8)
       const shader = shaders[mapping === undefined ? 0 : rsc.u16(mapping + k * 2)] ?? { texture: undefined, blend: 'opaque' }
-      const part = geometry === undefined ? undefined : partOf(rsc, geometry, transform, shader)
+      const part = geometry === undefined ? undefined : partOf(rsc, geometry, transform, shader, skin)
       if (part !== undefined) parts.push(part)
     }
   }
@@ -226,10 +231,10 @@ function boneOf(rsc: Rsc, skeleton: number | undefined, index: number): Transfor
 
 /** Bytes de cada tipo de dado de um ponto: meio, float, cor... */
 const SIZES = [2, 4, 4, 8, 0, 8, 12, 16, 4, 4, 4]
-const [POSITION, NORMAL, TEXTURE] = [0, 3, 6]
+const [POSITION, WEIGHTS, BONES, NORMAL, TEXTURE] = [0, 1, 2, 3, 6]
 const [HALF2, FLOAT2, FLOAT3, FLOAT4, SIGNED] = [1, 5, 6, 7, 10]
 
-function partOf(rsc: Rsc, geometry: number, transform: Transform, shader: Shader): Part | undefined {
+function partOf(rsc: Rsc, geometry: number, transform: Transform, shader: Shader, skin?: Skin): Part | undefined {
   const [vertices, triangles] = [rsc.pointer(geometry + 0x18), rsc.pointer(geometry + 0x38)]
   if (vertices === undefined || triangles === undefined) return undefined
   // Há dois lugares para os pontos, e muitos dos modelos feitos pela comunidade só preenchem o segundo.
@@ -268,7 +273,31 @@ function partOf(rsc: Rsc, geometry: number, transform: Transform, shader: Shader
     const length = Math.hypot(x, y, z) || 1
     ;[x, y, z].forEach((value, k) => out.setInt8(to + 20 + k, Math.round((value / length) * 127)))
   }
-  return { points: new Uint8Array(out.buffer), indices: indices.slice(), ...shader }
+  const bones = skin && bonesOf(rsc, geometry, { data, stride, count, weights: placeOf(WEIGHTS), indices: placeOf(BONES) }, skin)
+  return { points: new Uint8Array(out.buffer), indices: indices.slice(), ...shader, ...(bones ? { bones } : {}) }
+}
+
+/** Quais ossos levam cada ponto de uma peça de roupa, com os pesos somando 255. */
+function bonesOf(rsc: Rsc, geometry: number, from: { data: number; stride: number; count: number; weights: number | undefined; indices: number | undefined }, skin: Skin): Uint8Array {
+  // Os números dos pontos contam nesta lista, que diz os ossos do esqueleto.
+  const [list, known] = [rsc.pointer(geometry + 0x68), rsc.u16(geometry + 0x72)]
+  const boneOf = (index: number) => skin(list !== undefined && index < known ? rsc.u16(list + index * 2) : index)
+  const out = new Uint8Array(from.count * 8)
+  for (let i = 0; i < from.count; i++) {
+    const [at, to] = [from.data + i * from.stride, i * 8]
+    if (from.weights === undefined || from.indices === undefined) {
+      out.set([boneOf(0), 0, 0, 0, 255], to)
+      continue
+    }
+    const weights = [0, 1, 2, 3].map((k) => rsc.u8(at + from.weights! + k))
+    const total = weights.reduce((sum, weight) => sum + weight, 0)
+    if (total === 0) weights[0] = 1
+    for (let k = 0; k < 4; k++) {
+      out[to + k] = weights[k] === 0 ? 0 : boneOf(rsc.u8(at + from.indices + k))
+      out[to + 4 + k] = Math.round((weights[k]! * 255) / (total || 1))
+    }
+  }
+  return out
 }
 
 /** Um float de 16 bits. */
@@ -285,6 +314,16 @@ export function embeddedIn(rsc: Rsc, at: number): number | undefined {
 
 const FORMATS: Record<number, readonly [Texture['format'], bytesPerBlock: number]> = {
   0x31545844: ['dxt1', 8], 0x33545844: ['dxt3', 16], 0x35545844: ['dxt5', 16], 0x20374342: ['bc7', 16], 21: ['bgra', 4],
+}
+
+/** Os nomes das texturas de um .ytd. */
+export function textureNamesIn(rsc: Rsc): string[] {
+  const list = rsc.pointer(0x30)
+  return Array.from({ length: list === undefined ? 0 : rsc.u16(0x38) }, (_, i) => {
+    const texture = rsc.pointer(list! + i * 8)
+    const name = texture === undefined ? undefined : rsc.pointer(texture + 0x28)
+    return name === undefined ? '' : rsc.text(name).toLowerCase()
+  })
 }
 
 /** As texturas de nomes `wanted` de um .ytd, ou do dicionário de um modelo, que começa em `at`, com no máximo `largest` pontos de lado e, com `smaller`, as versões menores também. */
