@@ -397,7 +397,7 @@ It needs Node 22 or newer. The optional `[sim]` section of `fxpilot.toml` is des
 
 ## Show the agent what you mean
 
-In the left sidebar of the interface, **Control** hands your keyboard and mouse to the game, and **Draw** freezes the game image so you can draw on top of it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard.
+Two icons sit over the top left corner of the docked game. **Control** (gamepad) hands your keyboard and mouse to the game, until you press left Ctrl+Alt or switch windows, and **Draw** (pencil) freezes the game image so you can draw on top of it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard.
 
 ### Straight to the open conversation
 
