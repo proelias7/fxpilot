@@ -2,7 +2,7 @@
 //! arquivo de descoberta pelo qual elas acham o daemon. Tudo em memória: cada conversa se registra ao pedir mensagens.
 
 use anyhow::{Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -15,6 +15,8 @@ use tokio::sync::oneshot;
 const TTL: Duration = Duration::from_secs(5);
 /// Quanto o envio espera a conversa escolhida buscar a mensagem.
 const WAIT: Duration = Duration::from_secs(4);
+/// Por quanto tempo vale uma conversa que só pergunta de vez em quando (`hold`), como um agente que usa `fxpilot call`.
+const HOLD: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Message {
@@ -32,7 +34,7 @@ pub struct Message {
 }
 
 /// Conversa aberta, como a interface a mostra na escolha do destino.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Conversation {
     pub session: String,
     pub title: String,
@@ -45,6 +47,8 @@ struct Listener {
     heard: Instant,
     /// Entende mensagens de log: o plugin 0.1.1 perderia em silêncio uma mensagem sem imagem.
     logs: bool,
+    /// Continua aberta entre um pedido e outro: um `/ai` espera por ela.
+    hold: bool,
 }
 
 struct Pending {
@@ -59,10 +63,27 @@ struct Outbox {
     pending: Vec<Pending>,
 }
 
+/// Uma mensagem guardada para uma conversa `hold` que está ocupada.
+pub struct Held {
+    id: String,
+    session: String,
+    pub title: String,
+    taken: oneshot::Receiver<()>,
+}
+
+pub enum Delivery {
+    /// A conversa a levou; é o título dela.
+    Taken(String),
+    /// Ela está ocupada: a mensagem continua na caixa, até `wait_held`.
+    Busy(Held),
+    Closed,
+}
+
 pub struct Agents {
     state: Mutex<Outbox>,
     ttl: Duration,
     wait: Duration,
+    hold: Duration,
 }
 
 impl Default for Agents {
@@ -73,22 +94,28 @@ impl Default for Agents {
 
 impl Agents {
     pub fn new(ttl: Duration, wait: Duration) -> Self {
-        Self { state: Mutex::default(), ttl, wait }
+        Self { state: Mutex::default(), ttl, wait, hold: HOLD }
+    }
+
+    #[cfg(test)]
+    pub fn holding_for(mut self, hold: Duration) -> Self {
+        self.hold = hold;
+        self
     }
 
     /// Estado já sem as conversas mortas. Nunca segurar através de um await.
     fn lock(&self) -> MutexGuard<'_, Outbox> {
         let mut state = self.state.lock().unwrap();
-        state.listeners.retain(|_, l| l.heard.elapsed() < self.ttl);
+        state.listeners.retain(|_, l| l.heard.elapsed() < if l.hold { self.hold } else { self.ttl });
         state
     }
 
     /// Registra (ou renova) a conversa e entrega a mensagem endereçada a ela, se houver.
-    pub fn poll(&self, session: String, title: String, active_at: i64, logs: bool) -> Option<Message> {
+    pub fn poll(&self, session: String, title: String, active_at: i64, logs: bool, hold: bool) -> Option<Message> {
         let mut state = self.lock();
         // Outro mod pode perguntar pela mesma conversa sem entender logs: um "sim" anterior continua valendo.
         let knows = logs || state.listeners.get(&session).is_some_and(|l| l.logs);
-        state.listeners.insert(session.clone(), Listener { title, active_at, heard: Instant::now(), logs: knows });
+        state.listeners.insert(session.clone(), Listener { title, active_at, heard: Instant::now(), logs: knows, hold });
         // Um log nunca sai num poll que não o entende: fica para o próximo.
         while let Some(i) = state.pending.iter().position(|p| p.session == session && (logs || p.message.kind != "log")) {
             let pending = state.pending.remove(i);
@@ -111,25 +138,56 @@ impl Agents {
     /// Endereça à conversa `session`, a que a pessoa escolheu, e espera ela buscar. Devolve o título dela, ou None se
     /// ela fechou, não entende o log ou não buscou a tempo (a mensagem é retirada e nunca será entregue). Nunca cai para outra conversa.
     pub async fn send(&self, session: &str, message: Message) -> Option<String> {
-        let id = message.id.clone();
-        let (title, mut taken) = {
-            let mut state = self.lock();
-            let listener = state.listeners.get(session)?;
-            if message.kind == "log" && !listener.logs {
-                return None;
-            }
-            let title = listener.title.clone();
-            let (tx, rx) = oneshot::channel();
-            state.pending.push(Pending { session: session.to_string(), message, taken: tx });
-            (title, rx)
-        };
-        if let Ok(Ok(())) = tokio::time::timeout(self.wait, &mut taken).await {
-            return Some(title);
+        let mut held = self.push(session, message)?;
+        if let Ok(Ok(())) = tokio::time::timeout(self.wait, &mut held.taken).await {
+            return Some(held.title);
         }
-        // Sob o mesmo lock do poll: ou ele já a levou (e avisou), ou não leva mais.
+        self.withdraw(held)
+    }
+
+    /// Como `send`, mas a mensagem para uma conversa `hold` que não a buscou a tempo fica guardada.
+    pub async fn send_or_hold(&self, session: &str, message: Message) -> Delivery {
+        let Some(mut held) = self.push(session, message) else { return Delivery::Closed };
+        if let Ok(Ok(())) = tokio::time::timeout(self.wait, &mut held.taken).await {
+            return Delivery::Taken(held.title);
+        }
+        if self.lock().listeners.get(session).is_some_and(|l| l.hold) {
+            return Delivery::Busy(held);
+        }
+        self.withdraw(held).map_or(Delivery::Closed, Delivery::Taken)
+    }
+
+    /// Espera a conversa ocupada buscar, enquanto ela valer. False = o prazo dela acabou e a mensagem foi retirada.
+    pub async fn wait_held(&self, mut held: Held) -> bool {
+        loop {
+            let left = self.lock().listeners.get(&held.session).filter(|l| l.hold).map(|l| self.hold.saturating_sub(l.heard.elapsed()));
+            let Some(left) = left else { break };
+            if let Ok(taken) = tokio::time::timeout(left, &mut held.taken).await {
+                return taken.is_ok();
+            }
+        }
+        self.withdraw(held).is_some()
+    }
+
+    /// Põe a mensagem na caixa de saída, se a conversa está aberta e a entende.
+    fn push(&self, session: &str, message: Message) -> Option<Held> {
         let mut state = self.lock();
-        state.pending.retain(|p| p.message.id != id);
-        taken.try_recv().ok().map(|()| title)
+        let listener = state.listeners.get(session)?;
+        if message.kind == "log" && !listener.logs {
+            return None;
+        }
+        let title = listener.title.clone();
+        let (tx, taken) = oneshot::channel();
+        let id = message.id.clone();
+        state.pending.push(Pending { session: session.to_string(), message, taken: tx });
+        Some(Held { id, session: session.to_string(), title, taken })
+    }
+
+    /// Retira a mensagem. Sob o mesmo lock do poll: ou ele já a levou (e avisou, e vem o título), ou não leva mais.
+    fn withdraw(&self, mut held: Held) -> Option<String> {
+        let mut state = self.lock();
+        state.pending.retain(|p| p.message.id != held.id);
+        held.taken.try_recv().ok().map(|()| held.title)
     }
 }
 
@@ -212,11 +270,11 @@ mod tests {
     }
 
     fn poll(agents: &Agents, session: &str, active_at: i64) -> Option<String> {
-        agents.poll(session.into(), format!("conversa {session}"), active_at, false).map(|m| m.id)
+        agents.poll(session.into(), format!("conversa {session}"), active_at, false, false).map(|m| m.id)
     }
 
     fn poll_logs(agents: &Agents, session: &str, active_at: i64) -> Option<String> {
-        agents.poll(session.into(), format!("conversa {session}"), active_at, true).map(|m| m.id)
+        agents.poll(session.into(), format!("conversa {session}"), active_at, true, false).map(|m| m.id)
     }
 
     async fn start_send(agents: &Arc<Agents>, session: &'static str, id: &str) -> tokio::task::JoinHandle<Option<String>> {
@@ -309,6 +367,48 @@ mod tests {
         assert_eq!(agents.open().len(), 1);
         assert_eq!(agents.send("morta", message("1")).await, None);
         assert!(!agents.lock().listeners.contains_key("morta"));
+    }
+
+    /// Um agente que só pergunta de vez em quando.
+    fn poll_held(agents: &Agents, session: &str) -> Option<String> {
+        agents.poll(session.into(), format!("conversa {session}"), 1, true, true).map(|m| m.id)
+    }
+
+    #[tokio::test]
+    async fn conversa_ocupada_recebe_quando_volta_a_perguntar() {
+        let agents = Arc::new(Agents::new(SHORT, SHORT).holding_for(LONG));
+        poll_held(&agents, "a");
+        tokio::time::sleep(SHORT * 2).await;
+        // Passou o prazo comum e ela continua aberta.
+        assert_eq!(agents.open().len(), 1);
+        let Delivery::Busy(held) = agents.send_or_hold("a", log_message("1")).await else { panic!("não ficou guardada") };
+        let shared = agents.clone();
+        let wait = tokio::spawn(async move { shared.wait_held(held).await });
+        assert_eq!(poll_held(&agents, "b"), None);
+        assert_eq!(poll_held(&agents, "a").as_deref(), Some("1"));
+        assert_eq!(poll_held(&agents, "a"), None);
+        assert!(wait.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn guardada_some_com_o_prazo_da_conversa() {
+        let agents = Agents::new(SHORT, SHORT).holding_for(Duration::from_millis(300));
+        poll_held(&agents, "a");
+        let Delivery::Busy(held) = agents.send_or_hold("a", log_message("1")).await else { panic!("não ficou guardada") };
+        assert!(!agents.wait_held(held).await);
+        assert_eq!(agents.open(), []);
+        assert_eq!(poll_held(&agents, "a"), None);
+    }
+
+    #[tokio::test]
+    async fn desenho_e_conversa_comum_nao_ficam_guardados() {
+        let agents = Agents::new(LONG, SHORT).holding_for(LONG);
+        poll_held(&agents, "a");
+        assert_eq!(agents.send("a", log_message("1")).await, None);
+        assert_eq!(poll_held(&agents, "a"), None);
+        poll_logs(&agents, "comum", 1);
+        assert!(matches!(agents.send_or_hold("comum", log_message("2")).await, Delivery::Closed));
+        assert_eq!(poll_logs(&agents, "comum", 1), None);
     }
 
     #[test]

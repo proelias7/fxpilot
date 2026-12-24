@@ -495,6 +495,76 @@ button.proc-id {
   color: var(--text);
 }
 
+/* Rodapé da lateral: quem atende o /ai. O <select> cobre a linha, invisível, e abre a lista do sistema. */
+.asks {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 9px;
+  height: 42px;
+  margin-top: 6px;
+  padding: 0 8px;
+  border-radius: 9px;
+  color: var(--muted);
+}
+
+.asks::before {
+  content: "";
+  position: absolute;
+  inset: -4px 2px auto;
+  border-top: 1px solid var(--line);
+}
+
+.asks:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.asks:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.asks-text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.asks-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asks-label {
+  font-size: 11.5px;
+}
+
+.asks-who {
+  font-weight: 600;
+}
+
+.asks[data-state="on"] :is(.icon, .asks-who) {
+  color: var(--text);
+}
+
+.asks[data-state="closed"] :is(.icon, .asks-who) {
+  color: var(--warning);
+}
+
+.asks select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.side[data-collapsed] .asks-text {
+  display: none;
+}
+
 .proc[data-up] .proc-id {
   color: var(--text);
 }

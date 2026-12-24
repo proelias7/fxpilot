@@ -6,6 +6,9 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- `/ai` dentro do jogo (chat ou F8), no Emulator e no servidor local de teste: o pedido chega, com o player, a posição e o veículo, à conversa que a pessoa escolheu (`asks_to` em `GET /agents`, rota `POST /asks/to`), pelo plugin ou pelo `user_drawing` de um agente à espera. Sem conversa escolhida, nada é enviado.
+- `user_drawing` aceita `agent`, um nome curto: o agente que usa `fxpilot call` vira um destino estável na janela, continua listado por 5 minutos entre as chamadas e recebe o `/ai` feito enquanto estava ocupado.
+- Tools `game_action` (teleporte, cura, veículo, arma, item e dinheiro, para ox_inventory, qb/qbx, ESX e vRP), `game_action_save` (guarda em `actions.json` como o servidor faz cada uma) e `game_reply` (responde ao player no jogo).
 - Interface: no Emulator, **Add player** na lateral cria mais um player, até quatro. O preview se divide entre eles, e as divisórias mudam o tamanho de cada tela (duplo clique volta ao igual); no Game, o mesmo vale para os dois FiveM. O ícone de expandir na barra de um player, ou o nome dele na lateral, o põe no preview inteiro, com botões para ir aos outros e voltar. Cada player tem as abas de log e o comando dele. **Restart all** traz de volta quem estava dentro. Precisa do daemon que informa `sim.max_players`; com um mais antigo, são dois.
 - Interface: a lateral recolhe para uma coluna de ícones.
 - Interface: FPS, CPU e RAM no canto superior esquerdo do preview do Emulator. O FPS é o de cada tela; a CPU e a RAM, que só a primeira tela mostra, somam esta janela, o daemon que ela usa, o emulador e os navegadores das telas, sem contar outras cópias do fxpilot abertas no PC. O medidor não recebe o mouse nem sai nas capturas do agente.

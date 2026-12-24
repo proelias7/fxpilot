@@ -1,0 +1,381 @@
+//! Ações prontas (dar item, teleportar, curar…): receitas em Lua que o agente chama por nome. As embutidas valem para
+//! os frameworks comuns; o que um servidor faz diferente é salvo em `actions.json`, ao lado do fxpilot.toml.
+
+use crate::game::{Game, Side};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Uma ação como fica no `actions.json`, sem o nome (a chave).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Saved {
+    /// Começa com os argumentos entre chaves, quando há.
+    pub description: String,
+    pub side: Side,
+    pub code: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Action {
+    pub name: String,
+    pub description: String,
+    /// "built-in" ou "saved".
+    pub origin: &'static str,
+    pub side: Side,
+    #[serde(skip)]
+    pub code: String,
+}
+
+impl Action {
+    /// O nome e os argumentos, tirados do começo da descrição: `item {item, amount?}`.
+    pub fn hint(&self) -> String {
+        match self.description.starts_with('{').then(|| self.description.find('}')).flatten() {
+            Some(end) => format!("{} {}", self.name, &self.description[..=end]),
+            None => self.name.clone(),
+        }
+    }
+}
+
+const TELEPORT: &str = r#"
+local ped = PlayerPedId()
+local x, y, z = a.x, a.y, a.z
+if not x or not y then
+    local blip = GetFirstBlipInfoId(8)
+    if blip == 0 then error('no waypoint on the map', 0) end
+    local at = GetBlipInfoIdCoord(blip)
+    x, y = at.x, at.y
+end
+x, y = x + 0.0, y + 0.0
+local entity = GetVehiclePedIsIn(ped, false)
+if entity == 0 then entity = ped end
+if z then
+    z = z + 0.0
+else
+    for height = 0, 1000, 50 do
+        RequestCollisionAtCoord(x, y, height + 0.0)
+        Wait(0)
+        local found, ground = GetGroundZFor_3dCoord(x, y, height + 0.0, false)
+        if found and found ~= 0 then
+            z = ground
+            break
+        end
+    end
+    z = z or GetEntityCoords(ped).z
+end
+SetEntityCoords(entity, x, y, z, false, false, false, false)
+if a.heading then SetEntityHeading(entity, a.heading + 0.0) end
+local now = GetEntityCoords(ped)
+return { x = now.x, y = now.y, z = now.z }
+"#;
+
+const HEAL: &str = r#"
+local ped = PlayerPedId()
+local dead = IsEntityDead(ped)
+if dead and dead ~= 0 then
+    local at = GetEntityCoords(ped)
+    NetworkResurrectLocalPlayer(at.x, at.y, at.z, GetEntityHeading(ped), true, false)
+    ped = PlayerPedId()
+end
+SetEntityHealth(ped, GetEntityMaxHealth(ped))
+SetPedArmour(ped, math.floor(tonumber(a.armour) or 100))
+ClearPedBloodDamage(ped)
+return { health = GetEntityHealth(ped), armour = GetPedArmour(ped) }
+"#;
+
+const VEHICLE: &str = r#"
+local model = a.model
+if type(model) ~= 'string' or model == '' then error('missing model', 0) end
+local hash = GetHashKey(model)
+local exists = IsModelInCdimage(hash)
+if not exists or exists == 0 then error('unknown vehicle model: ' .. model, 0) end
+RequestModel(hash)
+local limit = GetGameTimer() + 5000
+while true do
+    local loaded = HasModelLoaded(hash)
+    if loaded and loaded ~= 0 then break end
+    if GetGameTimer() > limit then error('the model did not load: ' .. model, 0) end
+    Wait(0)
+end
+local ped = PlayerPedId()
+local at = GetEntityCoords(ped)
+local vehicle = CreateVehicle(hash, at.x, at.y, at.z, GetEntityHeading(ped), true, false)
+if vehicle == 0 then error('the vehicle was not created: ' .. model, 0) end
+SetPedIntoVehicle(ped, vehicle, -1)
+SetModelAsNoLongerNeeded(hash)
+return { model = model, plate = GetVehicleNumberPlateText(vehicle) }
+"#;
+
+const WEAPON: &str = r#"
+if type(a.weapon) ~= 'string' or a.weapon == '' then error('missing weapon', 0) end
+local name = a.weapon:upper()
+if name:sub(1, 7) ~= 'WEAPON_' then name = 'WEAPON_' .. name end
+local ped, hash = PlayerPedId(), GetHashKey(name)
+GiveWeaponToPed(ped, hash, math.floor(tonumber(a.ammo) or 250), false, true)
+local has = HasPedGotWeapon(ped, hash, false)
+if not has or has == 0 then error('the game did not give ' .. name, 0) end
+return { weapon = name }
+"#;
+
+/// O que `item` e `money` têm em comum: qual framework está de pé e o player nele.
+const FRAMEWORK: &str = r#"
+local function started(resource) return GetResourceState(resource) == 'started' end
+local function character(player)
+    if not player then error('the player has no character yet', 0) end
+    return player
+end
+local function qb() return character(exports['qb-core']:GetCoreObject().Functions.GetPlayer(src)) end
+local function esx() return character(exports.es_extended:getSharedObject().GetPlayerFromId(src)) end
+"#;
+
+const ITEM: &str = r#"
+local item, amount = a.item, math.floor(tonumber(a.amount) or 1)
+if type(item) ~= 'string' or item == '' then error('missing item', 0) end
+if amount < 1 then error('amount must be at least 1', 0) end
+local framework, ok, why
+if started('ox_inventory') then
+    framework = 'ox_inventory'
+    ok, why = exports.ox_inventory:AddItem(src, item, amount)
+    ok = ok and true or false
+elseif started('qbx_core') or started('qb-core') then
+    framework, ok = 'qb', qb().Functions.AddItem(item, amount)
+elseif started('es_extended') then
+    framework = 'esx'
+    esx().addInventoryItem(item, amount)
+elseif started('vrp') then
+    framework = 'vrp'
+    local passport = vRP.Passport(src)
+    if passport then
+        ok = vRP.GenerateItem(passport, item, amount, true)
+    else
+        ok = vRP.giveInventoryItem(character(vRP.getUserId(src)), item, amount, true)
+    end
+else
+    error('no known inventory or framework is running', 0)
+end
+if ok == false then error(framework .. ' refused the item ' .. item .. (why and ': ' .. tostring(why) or ''), 0) end
+return { framework = framework, item = item, amount = amount }
+"#;
+
+const MONEY: &str = r#"
+local amount, account = math.floor(tonumber(a.amount) or 0), a.account or 'cash'
+if amount < 1 then error('amount must be at least 1', 0) end
+local framework, ok
+if started('qbx_core') or started('qb-core') then
+    framework, ok = 'qb', qb().Functions.AddMoney(account, amount)
+elseif started('es_extended') then
+    framework = 'esx'
+    esx().addAccountMoney(account == 'cash' and 'money' or account, amount)
+elseif started('vrp') then
+    framework = 'vrp'
+    if account ~= 'cash' and account ~= 'bank' then error('vRP has only the accounts cash and bank', 0) end
+    local passport = vRP.Passport(src)
+    if passport then
+        if account == 'bank' then
+            ok = vRP.GiveBank(passport, amount)
+        else
+            ok = vRP.GenerateItem(passport, 'dollars', amount, true)
+        end
+    else
+        local id = character(vRP.getUserId(src))
+        if account == 'bank' then
+            ok = vRP.giveBankMoney(id, amount)
+        else
+            ok = vRP.giveMoney(id, amount)
+        end
+    end
+else
+    error('no known framework is running', 0)
+end
+if ok == false then error(framework .. ' refused the money', 0) end
+return { framework = framework, account = account, amount = amount }
+"#;
+
+fn built_in() -> Vec<Action> {
+    let action = |name: &str, side, description: &str, code: String| Action {
+        name: name.into(),
+        description: description.into(),
+        origin: "built-in",
+        side,
+        code,
+    };
+    vec![
+        action("heal", Side::Client, "{armour?} Full health and armour; revives a dead player.", HEAL.into()),
+        action(
+            "item",
+            Side::Server,
+            "{item, amount?} Gives an item (ox_inventory, qb/qbx, esx, vRP); the names are the server's own.",
+            format!("{FRAMEWORK}{ITEM}"),
+        ),
+        action("money", Side::Server, "{amount, account?} Gives money; account is cash (default) or bank.", format!("{FRAMEWORK}{MONEY}")),
+        action("teleport", Side::Client, "{x?, y?, z?, heading?} Without x and y, goes to the map waypoint.", TELEPORT.into()),
+        action("vehicle", Side::Client, "{model} Spawns a vehicle and puts the player in the driver seat.", VEHICLE.into()),
+        action("weapon", Side::Client, "{weapon, ammo?} Gives a GTA weapon; where weapons are inventory items, use item.", WEAPON.into()),
+    ]
+}
+
+/// Um literal de string Lua: o que não é ASCII imprimível, mais `"` e `\`, vai como `\ddd`, e nada escapa dele.
+fn lua_literal(text: &str) -> String {
+    let mut out = String::from("\"");
+    for byte in text.bytes() {
+        if (0x20..0x7f).contains(&byte) && byte != b'"' && byte != b'\\' {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "\\{byte:03}");
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Tira do erro do Lua a posição (`[string "..."]:3: `), que não diz nada a quem chamou a ação.
+fn reason(error: &str) -> &str {
+    error.strip_prefix("[string ").and_then(|rest| rest.split_once("]:")).and_then(|(_, rest)| rest.split_once(": ")).map_or(error, |x| x.1)
+}
+
+/// Uma gravação por vez neste processo: duas juntas perderiam uma.
+static WRITING: Mutex<()> = Mutex::new(());
+
+pub struct Actions {
+    path: PathBuf,
+}
+
+impl Actions {
+    /// `base` é a pasta do fxpilot.toml.
+    pub fn new(base: &Path) -> Self {
+        Self { path: base.join("actions.json") }
+    }
+
+    /// As salvas. Um arquivo quebrado é erro: regravar por cima perderia o que a pessoa escreveu.
+    fn saved(&self) -> Result<BTreeMap<String, Saved>> {
+        let text = match std::fs::read(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(e).with_context(|| format!("não li {}", self.path.display())),
+        };
+        serde_json::from_slice(&text).with_context(|| format!("{} está quebrado: corrija-o ou apague-o", self.path.display()))
+    }
+
+    /// Embutidas e salvas, por nome; a salva substitui a embutida de mesmo nome.
+    pub fn list(&self) -> Result<Vec<Action>> {
+        let mut all: BTreeMap<String, Action> = built_in().into_iter().map(|a| (a.name.clone(), a)).collect();
+        for (name, Saved { description, side, code }) in self.saved()? {
+            all.insert(name.clone(), Action { name, description, origin: "saved", side, code });
+        }
+        Ok(all.into_values().collect())
+    }
+
+    pub fn get(&self, name: &str) -> Result<Option<Action>> {
+        Ok(self.list()?.into_iter().find(|a| a.name == name))
+    }
+
+    /// Grava a ação; com `code` vazio, apaga a salva.
+    pub fn save(&self, name: &str, action: Saved) -> Result<()> {
+        let valid = !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+        ensure!(valid, "nome inválido: {name:?} (use de 1 a 40 caracteres entre a-z, 0-9 e _)");
+        let _writing = WRITING.lock().unwrap();
+        let mut saved = self.saved()?;
+        if action.code.trim().is_empty() {
+            ensure!(saved.remove(name).is_some(), "não há ação salva com o nome {name}");
+        } else {
+            saved.insert(name.to_string(), action);
+        }
+        let tmp = self.path.with_extension(format!("json.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&saved)?).with_context(|| format!("não gravei {}", tmp.display()))?;
+        std::fs::rename(&tmp, &self.path).with_context(|| format!("não gravei {}", self.path.display()))
+    }
+
+    /// Roda a ação `name` no player de `game`, com `args` em `a` e o id de servidor dele em `src`.
+    pub async fn run(&self, game: &Game, name: &str, args: &Value) -> Result<Value> {
+        let action = self.get(name)?.ok_or_else(|| anyhow!("não há a ação {name}: chame game_action sem `action` para ver a lista"))?;
+        let src = match action.side {
+            Side::Client => "GetPlayerServerId(PlayerId())".to_string(),
+            Side::Server => {
+                let id = game.lua(Side::Client, "GetPlayerServerId(PlayerId())").await?;
+                id["result"].as_i64().context("não descobri o id do player no servidor")?.to_string()
+            }
+        };
+        let args = if args.is_null() { json!({}) } else { args.clone() };
+        let code = format!("local a = json.decode({})\nlocal src = {src}\n{}", lua_literal(&args.to_string()), action.code);
+        let answer = game.lua(action.side, &code).await?;
+        if answer["ok"] == false {
+            let error = reason(answer["error"].as_str().unwrap_or("erro sem mensagem"));
+            bail!(
+                "{name}: {error}. Se a função não serve para este servidor, ache a certa nos scripts dele e salve com game_action_save \
+                 com o mesmo nome"
+            );
+        }
+        Ok(answer["result"].clone())
+    }
+
+    /// Mostra um texto ao player: pela ação `say` salva, se há uma (servidor com chat próprio), ou pela da bridge.
+    pub async fn say(&self, game: &Game, text: &str) -> Result<()> {
+        let args = json!({ "text": text });
+        if self.get("say")?.is_some() {
+            return self.run(game, "say", &args).await.map(drop);
+        }
+        let answer = game.client("say", args).await?;
+        ensure!(answer["ok"] != false, "{}", answer["error"].as_str().unwrap_or("a bridge não mostrou o texto"));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::testing::temp;
+
+    #[test]
+    fn literal_lua_nao_deixa_escapar() {
+        assert_eq!(lua_literal("abc"), r#""abc""#);
+        assert_eq!(lua_literal("a\"b\\c\nd\0"), r#""a\034b\092c\010d\000""#);
+        // Acentos vão byte a byte, e `]]` não fecha nada num literal entre aspas.
+        assert_eq!(lua_literal("é]]"), r#""\195\169]]""#);
+    }
+
+    #[test]
+    fn tira_a_posicao_do_erro_do_lua() {
+        assert_eq!(reason(r#"[string "local a = json.decode(..."]:3: falhou: x"#), "falhou: x");
+        assert_eq!(reason("no waypoint on the map"), "no waypoint on the map");
+    }
+
+    fn saved(code: &str) -> Saved {
+        Saved { description: "{item} do servidor".into(), side: Side::Server, code: code.into() }
+    }
+
+    #[test]
+    fn salva_substitui_e_apaga() {
+        let dir = temp("acoes");
+        let actions = Actions::new(&dir);
+        let names = |a: &Actions| a.list().unwrap().into_iter().map(|a| a.name).collect::<Vec<_>>();
+        assert_eq!(names(&actions), ["heal", "item", "money", "teleport", "vehicle", "weapon"]);
+        actions.save("item", saved("return 1")).unwrap();
+        actions.save("colete", saved("return 2")).unwrap();
+        let item = actions.get("item").unwrap().unwrap();
+        assert_eq!((item.origin, item.code.as_str(), item.hint().as_str()), ("saved", "return 1", "item {item}"));
+        assert_eq!(actions.list().unwrap().len(), 7);
+        // Legível para a pessoa editar.
+        assert!(std::fs::read_to_string(dir.join("actions.json")).unwrap().contains("\n  \"colete\""));
+        actions.save("item", saved(" ")).unwrap();
+        assert_eq!(actions.get("item").unwrap().unwrap().origin, "built-in");
+        assert!(actions.save("item", saved("")).is_err());
+        for bad in ["", "Com Espaço", &"a".repeat(41)] {
+            assert!(actions.save(bad, saved("return 1")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn arquivo_quebrado_e_erro_e_fica_como_esta() {
+        let dir = temp("acoes-quebradas");
+        std::fs::write(dir.join("actions.json"), "{ nada").unwrap();
+        let actions = Actions::new(&dir);
+        for error in [actions.list().unwrap_err(), actions.save("x", saved("return 1")).unwrap_err()] {
+            assert!(format!("{error:#}").contains("actions.json"), "{error:#}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("actions.json")).unwrap(), "{ nada");
+    }
+}

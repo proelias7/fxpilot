@@ -1,6 +1,7 @@
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Action, DaemonDown, DrawingEnded, Env, FPS, Fps, Mode, Player, Source, Proc, Status, Target, control, endDrawing, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, setMode, startDrawing } from "./api";
+import Asks from "./Asks";
 import GameSlot from "./GameSlot";
 import { Icon, IconName, Tool } from "./Icon";
 import LogPane from "./LogPane";
@@ -644,6 +645,7 @@ export default function App() {
               })
             )}
           </ul>
+          {known && <Asks onNotice={onNotice} />}
         </aside>
 
         <Stage
