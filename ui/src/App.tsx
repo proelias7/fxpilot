@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Action, DaemonDown, DrawingEnded, Env, Mode, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
+import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
 import GameSlot from "./GameSlot";
 import SimSlot from "./SimSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
@@ -38,6 +38,14 @@ const EMPTY_SIM: Record<Source, string> = {
   client2: "No lines. This log starts when player 2 joins the emulator.",
   nui2: "No console messages. They show up once player 2 joins the emulator.",
 };
+
+/** De quem são as telas no palco do emulador. */
+type SimPlayers = "1" | "2" | "both";
+const SIM_PLAYERS: { id: SimPlayers; label: string; title: string; players: Player[] }[] = [
+  { id: "1", label: "P1", title: "Show player 1", players: [1] },
+  { id: "2", label: "P2", title: "Show player 2", players: [2] },
+  { id: "both", label: "P1 + P2", title: "Show both players side by side", players: [1, 2] },
+];
 
 // O jogador 2 é opcional: "Start all" e "Restart all" cuidam só do ambiente principal.
 const MAIN = ["db", "server", "client"] as const;
@@ -127,6 +135,9 @@ export default function App() {
   const [offline, setOffline] = useState<string | null>(null);
   const [busy, setBusy] = useState<Target | null>(null);
   const [starting2, setStarting2] = useState(false);
+  // De quem são as telas no palco do emulador. Quem não está nele quase não desenha, mas os scripts dele seguem rodando.
+  const [simPlayers, setSimPlayers] = useState<SimPlayers>(() => SIM_PLAYERS.find((v) => v.id === localStorage.getItem("simPlayers"))?.id ?? "1");
+  useEffect(() => localStorage.setItem("simPlayers", simPlayers), [simPlayers]);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   const [source, setSource] = useState<Source>("server");
@@ -276,15 +287,18 @@ export default function App() {
     }
   };
 
-  // Emulator: o servidor emulado e o jogador dentro dele.
-  const runSim = async (what: "server" | "player" | "all", action: Action) => {
+  // Emulator: o servidor emulado e os jogadores dentro dele. Como no jogo, o jogador 2 só entra quando pedem por ele.
+  const runSim = async (what: "server" | Player | "all", action: Action) => {
+    const player = typeof what === "number" ? what : undefined;
     setBusy("sim");
     setNotice(null);
     try {
-      if (what !== "player" && action !== "start") await control("sim", "stop");
-      if (what === "player" && action !== "start") await leaveSim(1);
+      if (!player && action !== "start") await control("sim", "stop");
+      if (player && action !== "start") await leaveSim(player);
       if (what === "server" && action !== "stop") await control("sim", "start");
-      if (what !== "server" && action !== "stop") await joinSim(1);
+      if (what !== "server" && action !== "stop") await joinSim(player ?? 1);
+      // Quem acabou de entrar aparece.
+      if (player && action === "start") setSimPlayers((old) => (old === String(player) ? old : "both"));
       setStatus(await getStatus());
     } catch (e) {
       setNotice({ text: String((e as Error).message ?? e), error: true });
@@ -331,10 +345,10 @@ export default function App() {
   const logs2 = env === "sim" ? !!status?.sim?.players?.includes(2) : player2Up;
   const sources = logs2 || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
   const simUp = known?.sim?.running ?? false;
-  const inSim = known?.sim?.players?.includes(1) ?? false;
+  const inSim = (player: Player) => known?.sim?.players?.includes(player) ?? false;
   const allUp = !!known && MAIN.every((id) => known[id].running);
   const anyUp = !!known && PROCS.some(({ id }) => known[id]?.running);
-  const everyUp = emulated ? inSim : allUp;
+  const everyUp = emulated ? inSim(1) : allUp;
   const isClientLog = source === "client" || source === "client2";
 
   const commandName = `${env === "sim" ? "emulated " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
@@ -399,7 +413,9 @@ export default function App() {
             {emulated ? (
               <>
                 <ProcRow label="Server" state={!known ? undefined : simUp ? "emulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
-                <ProcRow label="Player" state={!known ? undefined : inSim ? "player 1 inside" : "stopped"} up={inSim} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("player", a)} />
+                {([1, 2] as const).map((n) => (
+                  <ProcRow key={n} label={`Player ${n}`} state={!known ? undefined : inSim(n) ? "inside" : "stopped"} up={inSim(n)} offline={!!offline} busy={busy !== null} onRun={(a) => runSim(n, a)} />
+                ))}
               </>
             ) : (
               PROCS.map(({ id, label }) => {
@@ -433,7 +449,26 @@ export default function App() {
 
         <main className="stage">
           <div className="slots">
-            {emulated && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
+            {emulated &&
+              SIM_PLAYERS.find((v) => v.id === simPlayers)!.players.map((n, i) => (
+                <SimSlot
+                  key={n}
+                  player={n}
+                  up={status?.sim?.running ?? false}
+                  onNotice={onNotice}
+                  picker={
+                    i === 0 && (
+                      <span role="group" aria-label="Players on screen">
+                        {SIM_PLAYERS.map((v) => (
+                          <button key={v.id} aria-pressed={simPlayers === v.id} title={v.title} onClick={() => setSimPlayers(v.id)}>
+                            {v.label}
+                          </button>
+                        ))}
+                      </span>
+                    )
+                  }
+                />
+              ))}
             {!emulated && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
             {!emulated && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
           </div>

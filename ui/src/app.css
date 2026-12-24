@@ -13,6 +13,8 @@
   --accent-hi: #f99a5c;
   --accent-ink: #2a1206;
   --brand: var(--accent);
+  --player1: #6cb6ff;
+  --player2: #c39bff;
   --up: #5fd39a;
   --down: #667075;
   --error: #ff7b8a;
@@ -410,8 +412,39 @@ button:disabled {
   text-decoration: none;
 }
 
-/* Planta 2D do simulador: ocupa o lugar todo, e as NUIs ficam no meio, em 16:9. */
-/* Tudo do simulador numa linha fina: nada pode ficar por cima da janela dele. */
+/* Cada jogador do emulador tem a cor dele, a mesma das abas de log. */
+.sim-slot {
+  container-type: inline-size;
+  --who: var(--player1);
+}
+
+.sim-slot[data-player="2"] {
+  --who: var(--player2);
+}
+
+.sim-slot .slot-name {
+  flex: none;
+  color: var(--who);
+}
+
+.sim-slot[data-docked] {
+  border-color: var(--line-2);
+}
+
+/* O teclado está com ele. */
+.sim-slot[data-playing] {
+  border-color: var(--who);
+}
+
+.sim-slot[data-playing] .slot-bar {
+  background: color-mix(in srgb, var(--who) 16%, var(--panel));
+}
+
+.sim-slot .sim-keys[data-on] {
+  color: var(--who);
+}
+
+/* Tudo do emulador numa linha fina: nada pode ficar por cima da janela dele. */
 .sim-bar {
   height: 24px;
   gap: 12px;
@@ -489,6 +522,28 @@ button:disabled {
 .sim-tools button:focus-visible {
   outline-offset: -2px;
   border-radius: 4px;
+}
+
+/* Lado a lado numa janela estreita, os botões vêm antes do resto. */
+@container (max-width: 620px) {
+  .sim-place,
+  .sim-keys:not([data-on]) {
+    display: none;
+  }
+}
+
+@container (max-width: 420px) {
+  .sim-keys {
+    display: none;
+  }
+
+  .sim-tools {
+    gap: 4px;
+  }
+
+  .sim-tools button {
+    padding: 0 3px;
+  }
 }
 
 @container (max-aspect-ratio: 1 / 1) {

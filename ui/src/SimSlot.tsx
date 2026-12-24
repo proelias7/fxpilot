@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, setSimView, undockScreen } from "./api";
 
 /** O maior 16:9 que cabe na área, em pixels da tela. */
@@ -11,13 +11,20 @@ function rectOf(area: HTMLElement): Rect {
   return { x: Math.round(left * k), y: Math.round(top * k), width: Math.round(width * k), height: Math.round(height * k) };
 }
 
+type Props = {
+  player: Player;
+  up: boolean;
+  /** Os botões que escolhem de quem é a tela: ficam no primeiro lugar do palco. */
+  picker?: ReactNode;
+  onNotice: (text: string, error: boolean) => void;
+};
+
 /**
- * Lugar do simulador no palco. A tela do jogador é uma janela do próprio simulador, com as NUIs de verdade sobre o
+ * Lugar de um jogador do emulador no palco. A tela dele é uma janela do próprio emulador, com as NUIs de verdade sobre o
  * mundo dele (sim/src/page/root.js): aqui ela só ganha lugar, e o mouse e o teclado vão do Windows direto para ela.
  */
-export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text: string, error: boolean) => void }) {
+export default function SimSlot({ player, up, picker, onNotice }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
-  const [player, setPlayer] = useState<Player>(1);
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [read, setScreen] = useState<SimScreen | null | undefined>(undefined);
   // Parado, a última leitura não vale mais.
@@ -88,9 +95,9 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
   const { interfaces = true, follow = true } = screen?.view ?? {};
 
   return (
-    <section className="slot" aria-label="Emulator" data-docked={screen ? "" : undefined}>
+    <section className="slot sim-slot" aria-label={`Player ${player}`} data-player={player} data-docked={screen ? "" : undefined} data-playing={screen?.playing || undefined}>
       <header className="slot-bar sim-bar">
-        <span className="slot-name">Emulator</span>
+        <span className="slot-name">Player {player}</span>
         {screen && (
           <span className="sim-place">
             <span className="sim-coords" title={`Player position (x, y, z, heading): ${place}`}>
@@ -112,13 +119,7 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
           </span>
         )}
         <span className="sim-tools">
-          <span role="group" aria-label="Player">
-            {([1, 2] as const).map((n) => (
-              <button key={n} aria-pressed={player === n} aria-label={`Player ${n}`} title={`Player ${n}`} onClick={() => setPlayer(n)}>
-                P{n}
-              </button>
-            ))}
-          </span>
+          {picker}
           <span role="group" aria-label="View">
             <button aria-pressed={interfaces} onClick={() => choose({ interfaces: !interfaces })} disabled={!screen} title="Show the script interfaces over the view">
               Interfaces

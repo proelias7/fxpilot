@@ -60,6 +60,7 @@ async function enter(player: number): Promise<unknown> {
   try {
     await simulator.connect(player, (client) => {
       const screen = Screen.open(simulator, client, devtools, {
+        player,
         app: settings.app,
         browser: settings.browser,
         profile: join(settings.work, `browser-${player}`),

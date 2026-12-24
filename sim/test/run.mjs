@@ -449,6 +449,31 @@ await test('numa janela pequena, clique, digitação, controle, lista, rolagem e
   equal([await focus(), (await page.world()).scene.game], [false, true])
   await page.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
 })
+await test('sem ninguém olhando, as NUIs desenham a metade dos quadros e os scripts seguem', async () => {
+  /** Quadros de uma NUI em meio segundo; o pedido cancelado não conta. */
+  const frames = () =>
+    call('nui_eval', {
+      resource: 'painel',
+      code: `new Promise((done) => {
+        let count = 0
+        let id
+        const step = () => { count++; id = requestAnimationFrame(step); cancelAnimationFrame(requestAnimationFrame(() => (count += 1000))) }
+        step()
+        setTimeout(() => { cancelAnimationFrame(id); done(count) }, 500)
+      })`,
+    })
+  const between = async (min, max) => {
+    const count = await frames()
+    if (count < min || count > max) throw new Error(`${count} quadros em meio segundo`)
+  }
+  await between(8, 17)
+  await lua('Turns = 0 CreateThread(function() while Turns < 1000 do Turns = Turns + 1 Wait(0) end end)')
+  await pause(300)
+  if ((await lua('return Turns')) < 15) throw new Error('os scripts pararam')
+  await api('/sim/screen?player=1')
+  await between(20, 33)
+  equal(await page.evaluate("getComputedStyle(document.body, '::after').content"), '"Player 1"')
+})
 await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
   const look = async () => (await api('/sim/screen?player=1')).json()
   const { x, view, window, playing } = await look()
