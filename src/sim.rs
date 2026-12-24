@@ -150,8 +150,9 @@ impl Simulator {
         self.bridge()?.sim("perf", &json!({ "full": true, "reset": reset })).await
     }
 
-    pub async fn connect(&self, player: Player) -> Result<Value> {
-        self.bridge()?.sim("connect", &json!({ "player": player.number() })).await
+    /// `new_account`: sem a conta e os personagens que o player de teste já tinha.
+    pub async fn connect(&self, player: Player, new_account: bool) -> Result<Value> {
+        self.bridge()?.sim("connect", &json!({ "player": player.number(), "new_account": new_account })).await
     }
 
     pub async fn disconnect(&self, player: Player) -> Result<Value> {

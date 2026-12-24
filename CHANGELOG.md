@@ -6,6 +6,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Emulador: as contas e os personagens que os players de teste criam ficam salvos entre reinícios e atualizações, com o que ganharam no jogo, em `.sim/players.json`; o banco real não muda. Um player de 2 a 4 sem personagem já entra com um pronto, copiado do mais completo do player 1, e a tela do servidor segue criando outros. `game_connect` com `new_account: true` entra como conta nova, sem personagem.
 - Interface: no Emulator, **Add player** na lateral cria mais um player, até quatro. O preview se divide entre eles, e as divisórias mudam o tamanho de cada tela (duplo clique volta ao igual); no Game, o mesmo vale para os dois FiveM. O ícone de expandir na barra de um player, ou o nome dele na lateral, o põe no preview inteiro, com botões para ir aos outros e voltar. Cada player tem as abas de log e o comando dele. **Restart all** traz de volta quem estava dentro. Precisa do daemon que informa `sim.max_players`; com um mais antigo, são dois.
 - Interface: a lateral recolhe para uma coluna de ícones.
 - Interface: FPS, CPU e RAM no canto superior esquerdo do preview do Emulator. O FPS é o de cada tela; a CPU e a RAM, que só a primeira tela mostra, somam esta janela, o daemon que ela usa, o emulador e os navegadores das telas, sem contar outras cópias do fxpilot abertas no PC. O medidor não recebe o mouse nem sai nas capturas do agente.

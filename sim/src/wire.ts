@@ -9,7 +9,8 @@ import { placeOf } from './world.ts'
 /** O que o fxpilot pede ao simulador além do que pediria a um servidor de verdade. */
 export interface Control {
   status(): unknown
-  connect(player: number): Promise<unknown>
+  /** `fresh`: como uma conta nova, sem o personagem guardado nem um pronto. */
+  connect(player: number, fresh: boolean): Promise<unknown>
   disconnect(player: number): unknown
   screen(player: number): Screen | undefined
   /** A janela do fxpilot está olhando a tela deste player, ou esperando por ela. */
@@ -98,7 +99,7 @@ export class Wire {
       case 'status':
         return this.#control.status()
       case 'connect':
-        return this.#control.connect(player)
+        return this.#control.connect(player, args.new_account === true)
       case 'disconnect':
         return this.#control.disconnect(player)
       case 'shutdown':
@@ -143,8 +144,12 @@ export class Wire {
         const report = this.#simulator.performance(only, args.reset === true)
         return args.full === true ? report : forAgent(report, only)
       }
-      case 'db_query':
-        return database.query(String(args.sql))
+      case 'db_query': {
+        const answer = database.query(String(args.sql))
+        // O que o agente dá a um player de teste também volta depois.
+        this.#simulator.keeper.wrote(String(args.sql))
+        return answer
+      }
       case 'db_snapshot':
         return database.snapshot(String(args.name))
       case 'db_restore':
