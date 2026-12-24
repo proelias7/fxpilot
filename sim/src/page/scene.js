@@ -6,7 +6,7 @@ const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /**
  * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
- * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
+ * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
  *   player?: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene

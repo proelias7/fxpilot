@@ -669,6 +669,84 @@ await test('quem vai numa moto aparece nela', async () => {
   equal([bikes.length, bikes[0]?.riders.map(({ self }) => self)], [1, [true]])
   await lua('TaskLeaveVehicle(PlayerPedId(), bati, 16) Wait(1500) DeleteEntity(bati)')
 })
+await test('o F entra e sai do carro, menos quando um script o desabilita ou tranca o carro', async () => {
+  const seat = () => lua('return { GetVehiclePedIsIn(PlayerPedId(), false) == sultan, GetPedInVehicleSeat(sultan, -1) == PlayerPedId(), GetIsVehicleEngineRunning(sultan) == 1 or GetIsVehicleEngineRunning(sultan) == true }')
+  const F = async (ms = 2500) => {
+    await page.press('f', 'KeyF', 70, ['keyDown'])
+    await pause(100)
+    await page.press('f', 'KeyF', 70, ['keyUp'])
+    await pause(ms)
+  }
+  await lua(`
+    antes = GetEntityCoords(PlayerPedId()) SetEntityCoords(PlayerPedId(), 150.0, 150.0, 30.0)
+    RequestModel('sultan') while not HasModelLoaded('sultan') do Wait(0) end
+    sultan = CreateVehicle('sultan', 154.0, 150.0, 30.0, 0.0, true, false) Wait(200)`)
+  // Trancado, ele vai até a porta e fica do lado de fora.
+  await lua('SetVehicleDoorsLocked(sultan, 2)')
+  await F()
+  equal(await seat(), [false, false, false])
+  await lua(`SetVehicleDoorsLocked(sultan, 1) SetEntityCoords(PlayerPedId(), 150.0, 150.0, 30.0)
+    preso = true CreateThread(function() while preso do DisableControlAction(0, 23, true) Wait(0) end end) Wait(100)`)
+  await F()
+  equal(await seat(), [false, false, false])
+  await lua('preso = false Wait(200)')
+  await F()
+  equal(await seat(), [true, true, true])
+  // Desabilitar o 75 é o que o cinto dos servidores faz.
+  await lua('preso = true CreateThread(function() while preso do DisableControlAction(0, 75, true) Wait(0) end end) Wait(100)')
+  await F(1000)
+  equal(await seat(), [true, true, true])
+  await lua('preso = false Wait(200)')
+  await F(1000)
+  equal(await seat(), [false, false, false])
+  const side = await lua('local o = GetOffsetFromEntityGivenWorldCoords(sultan, GetEntityCoords(PlayerPedId())) return { o.x, o.z }')
+  if (side[0] > -0.9 || side[0] < -2.5) throw new Error(`saiu a ${side[0]} m do meio do carro`)
+  // Longe de qualquer veículo, o F não faz nada.
+  await lua('SetEntityCoords(PlayerPedId(), 190.0, 150.0, 30.0) Wait(100)')
+  await F(500)
+  equal(await seat(), [false, false, false])
+})
+await test('ao volante: buzina, farol e freio de mão; a pé: pulo e agachar', async () => {
+  const hold = async (key, code, keyCode, during) => {
+    await page.press(key, code, keyCode, ['keyDown'])
+    await pause(150)
+    const result = await lua(during)
+    await page.press(key, code, keyCode, ['keyUp'])
+    await pause(150)
+    return result
+  }
+  await lua('SetPedIntoVehicle(PlayerPedId(), sultan, -1) Wait(300)')
+  equal(await hold('e', 'KeyE', 69, 'return { IsHornActive(sultan) and true, IsControlPressed(0, 86) and true }'), [true, true])
+  equal(await lua('return IsHornActive(sultan) and true'), false)
+  await page.press('h', 'KeyH', 72)
+  await pause(200)
+  equal(await lua('local _, on, high = GetVehicleLightsState(sultan) return { on, high }'), [1, 0])
+  const drove = async (brake) => {
+    if (brake) await page.press(' ', 'Space', 32, ['keyDown'])
+    await page.press('w', 'KeyW', 87, ['keyDown'])
+    await pause(700)
+    const speed = await lua('return GetEntitySpeed(sultan)')
+    await page.press('w', 'KeyW', 87, ['keyUp'])
+    await page.press(' ', 'Space', 32, ['keyUp'])
+    await lua('SetVehicleForwardSpeed(sultan, 0.0) Wait(300)')
+    return speed
+  }
+  const [free, braked] = [await drove(false), await drove(true)]
+  if (free < 1 || braked > 0.5) throw new Error(`andou a ${free} m/s solto e a ${braked} com o freio de mão`)
+  await lua('TaskLeaveVehicle(PlayerPedId(), sultan, 16) Wait(1000) SetEntityCoords(PlayerPedId(), 190.0, 150.0, 30.0) Wait(200)')
+  const up = await hold(' ', 'Space', 32, 'return { IsPedJumping(PlayerPedId()) and true, GetEntityCoords(PlayerPedId()).z > 30.3 }')
+  equal(up, [true, true])
+  await pause(1200)
+  equal(await lua('return { IsPedJumping(PlayerPedId()) and true, GetEntityCoords(PlayerPedId()).z }'), [false, 30])
+  const low = async () => (await page.world()).scene.actors.find(({ self }) => self).low
+  await page.press('Control', 'ControlLeft', 17)
+  await pause(200)
+  equal([await low(), await lua('return GetPedStealthMovement(PlayerPedId()) and true')], [true, true])
+  await page.press('Control', 'ControlLeft', 17)
+  await pause(200)
+  equal(await low(), false)
+  await lua('DeleteEntity(sultan) SetEntityCoords(PlayerPedId(), antes.x, antes.y, antes.z) Wait(300)')
+})
 await test('o servidor lê o que o client fez no veículo, e o blip dele aparece no client', async () => {
   const net = await lua("SetVehicleBodyHealth(kuruma, 640.0) SetVehicleDoorOpen(kuruma, 0, false, false) SetVehicleColours(kuruma, 12, 27) Wait(300) return VehToNet(kuruma)")
   const seen = await lua(

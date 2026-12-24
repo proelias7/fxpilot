@@ -73,6 +73,11 @@ const FIXES = {
         },`,
     ],
   ],
+  // As teclas dos controles vêm de sim/src/controls.ts: o motor só conhece parte delas.
+  'core/engine/world/input.ts': [
+    [`return CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`, `return this.keys?.get(control) ?? this.axes?.get(control) ?? CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`],
+    [`const axis = AXES.get(control)`, `const axis = (this.axes ?? AXES).get(control)`],
+  ],
   // As resources do player só começam com a loading screen já à vista: elas ocupam o emulador inteiro por segundos.
   'core/engine/session.ts': [
     [

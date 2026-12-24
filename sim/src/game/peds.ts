@@ -9,6 +9,7 @@ import { before, callerOf, contextSetterOf, kept, quiet, setterOf } from '../nat
 
 const hash = (name: string) => hashString(name) >>> 0
 const FEMALE = hash('mp_f_freemode_01')
+const CROUCHED = hash('move_ped_crouched')
 /** Os modelos de ped que são bichos. */
 const ANIMALS = new Set(
   ['boar', 'cat_01', 'chickenhawk', 'chimp', 'chimp_02', 'chop', 'chop_02', 'cormorant', 'cow', 'coyote', 'coyote_02', 'crow', 'deer', 'deer_02', 'dolphin', 'fish', 'hen',
@@ -21,6 +22,9 @@ const [RUNNING, NONE] = [1, 7]
 
 /** Se um ped está caído, sem controle do corpo. */
 export const ragdolled = (ped: ClientEntity, now: number): boolean => kept.get(ped, 'ragdoll', 0) > now
+
+/** Se um ped anda agachado: o andar furtivo do jogo, ou o clipset que os servidores usam para agachar. */
+export const crouched = (ped: ClientEntity): boolean => kept.get(ped, 'stealth', false) || kept.get(ped, 'clipset', 0) === CROUCHED
 
 /** As natives de peds que o motor não tem: queda, dano, grupos, cenários, cópias e fôlego. `walking` diz se um ped vai a algum lugar. */
 export function peds(client: ResourceManager, walking: (ped: ClientEntity) => boolean): void {

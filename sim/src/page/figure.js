@@ -30,6 +30,16 @@ function seated([a, b, h]) {
   return [a * 1.7, b + thigh * 0.9 - shin * 0.35, -0.05 - thigh * 0.42 - shin * 0.92]
 }
 
+/** Quem anda agachado: o quadril desce, os joelhos dobram e o tronco vai para a frente. */
+function crouching([a, b, h]) {
+  if (Math.abs(a) >= 0.19 || h > -0.05) {
+    const [sin, cos, up] = [Math.sin(0.38), Math.cos(0.38), h + 0.05]
+    return [a, b * cos + up * sin, -0.33 + up * cos - b * sin]
+  }
+  const [thigh, shin, foot] = [Math.min(0.43, -0.05 - h), Math.min(0.45, Math.max(0, -0.48 - h)), Math.max(0, -0.93 - h)]
+  return [a * 1.15, b + thigh * 0.748 - shin * 0.715, -0.33 - thigh * 0.664 - shin * 0.699 - foot]
+}
+
 /**
  * O passo de quem anda: as pernas e os braços balançam conforme o chão percorrido, então quem para, para no lugar. `sway`
  * é quanto do passo aparece, para ele começar e acabar aos poucos.
@@ -213,7 +223,8 @@ function corners({ sides, rings }, swing) {
  * @param {CanvasRenderingContext2D} g
  */
 export function drawFigure(g, actor, spot, put, nearest) {
-  const swing = actor.riding ? seated : stride(actor)
+  const step = stride(actor)
+  const swing = actor.riding ? seated : actor.low && !actor.dead ? (point) => crouching(step(point)) : step
   const at = (point) => spot(swing(point))
   const faces = []
   /** Uma face lisa, se está virada para a câmera. `inside` é um ponto dentro do corpo, que diz qual lado é o de fora. */
