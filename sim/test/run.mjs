@@ -21,6 +21,8 @@ mkdirSync(join(dir, 'server/resources/[demo]/painel/stream'))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/recorte.ytd'), ytd('radarmasksm', 64, 32, (_x, y) => (y < 4 ? 255 : 0)))
 // Uma caixa azul de 2 m, com a mesma textura nas seis faces: a máquina em que um script põe a tela.
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/maquina.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0x001f))
+// Uma luz pendurada: a base dela fica bem acima da origem.
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/luz.ydr'), boxYdr([-0.3, -0.3, 0.43], [0.3, 0.3, 0.6], 0x001f))
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
@@ -1122,6 +1124,22 @@ await test('o que um script cria na altura do player cai no chão dele, e a tela
   const out = await lua(`SetPedIntoVehicle(PlayerPedId(), carros[1], -1) Wait(300) TaskLeaveVehicle(PlayerPedId(), carros[1], 16) Wait(1200)
     local z = GetEntityCoords(PlayerPedId()).z for _, entity in ipairs(carros) do DeleteEntity(entity) end return z`)
   equal(Math.round(out * 100) / 100, 11.5)
+})
+await test('PlaceObjectOnGroundProperly assenta a base do modelo, e sem ele o objeto fica onde o script o pôs', async () => {
+  const bases = await lua(`
+    SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, 11.5, false, false, false)
+    local all = {}
+    for i, model in ipairs({ 'maquina', 'luz', 'luz' }) do
+      RequestModel(model) while not HasModelLoaded(model) do Wait(0) end
+      local at = GetOffsetFromEntityInWorldCoords(PlayerPedId(), 0.0, 2.2, 0.0)
+      local object = CreateObjectNoOffset(model, at.x, at.y, at.z, false, false, false)
+      if i < 3 then PlaceObjectOnGroundProperly(object) end
+      Wait(300)
+      all[i] = GetEntityCoords(object).z + GetModelDimensions(model).z
+      DeleteEntity(object)
+    end
+    return all`)
+  equal(bases.map((z) => Math.round(z * 100) / 100), [10.5, 10.5, 11.93])
 })
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })
