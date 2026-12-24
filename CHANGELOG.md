@@ -42,8 +42,9 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - Um `fxpilot mcp`/`call` com outro `fxpilot.toml` do mesmo `server.dir` e `daemon.listen` usa o daemon que já está no ar (token e desenhos dele), sem reiniciá-lo por diferença de versão.
 - Daemon: rota `POST /drawing?player=1|2`; os desenhos ficam em `drawings/`, só os 20 mais novos.
 - Plugin próprio do fxpilot para o Claude Code (`plugins/fxpilot`, `/plugin install fxpilot --marketplace proelias7/fxpilot`), que não precisa do fxmind: serve as tools do MCP, com `fxpilot_setup` para escrever o `fxpilot.toml` e baixar o fxpilot, e entrega os desenhos. Não repete as tools quando o pack FiveM do fxmind já as serve no projeto.
-- Desenho com recado direto para a conversa aberta do Claude Code (plugin do fxpilot): o daemon o entrega à usada por último (rotas `POST /agent/poll` e `/agent/result`, `sent_to` na resposta de `/drawing`; a mensagem levada já conta como vista, e volta a pendente com `delivered: false`) e se anuncia em `~/.fxpilot/daemons/<porta>.json`.
-- Desenho com recado para conversas na nuvem: sem conversa desta máquina que o pegue, a interface cola a imagem e o recado na janela do app do Claude usada por último e envia (nunca por cima de um rascunho).
+- Desenho com recado direto para a conversa aberta do Claude Code (plugin do fxpilot): o daemon o entrega à conversa escolhida na caixinha (campo `to` do `/drawing`, lista em `GET /agents`, rotas `POST /agent/poll` e `/agent/result`, `sent_to` na resposta de `/drawing`; a mensagem levada já conta como vista, e volta a pendente com `delivered: false`) e se anuncia em `~/.fxpilot/daemons/<porta>.json`.
+- Desenho com recado para conversas na nuvem: a interface cola a imagem e o recado na janela do app do Claude escolhida na caixinha e envia (nunca por cima de um rascunho).
+- A caixinha do desenho mostra para qual conversa o recado vai e deixa trocar; a escolha fica lembrada por servidor. Sem destino escolhido ou sem recado, nada é enviado.
 
 ### Alterado
 

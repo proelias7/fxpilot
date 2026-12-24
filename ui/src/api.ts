@@ -137,15 +137,19 @@ export const startDrawing = () => invoke<void>("start_drawing");
 export const drawingFrame = () => invoke<ArrayBuffer>("drawing_frame");
 export const showDrawing = () => invoke<void>("show_drawing");
 export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", ended);
-/** Cola as partes do texto no app do Claude, antes delas a imagem copiada se `image`, e envia. Devolve o título da janela que recebeu. */
-export const pasteInChat = (parts: string[], image: boolean) => invoke<string>("paste_in_chat", { parts, image });
-/** Marca o desenho ou o trecho de log como visto, para não voltar no resultado de uma tool. */
-export const drawingDelivered = (id: string) => call<{ ok: boolean }>("/agent/result", "POST", { id, delivered: true });
-/** Entrega ao agente a imagem desenhada (JPEG em base64) e o recado. */
-export const sendDrawing = (player: Player, image: string, note: string) => call<{ ok: boolean; path: string; sent_to?: string | null }>(`/drawing?player=${player}`, "POST", { image, note });
+/** Janelas abertas do app do Claude. */
+export const chatWindows = () => (inTauri ? invoke<{ id: number; title: string }[]>("chat_windows") : Promise.resolve([]));
+/** Conversas do Claude Code nesta máquina que podem receber (plugin do fxpilot), e o servidor deste daemon. */
+export const getConversations = () => call<{ server_dir: string; conversations: { session: string; title: string }[] }>("/agents");
+/** Cola as partes do texto, antes delas a imagem copiada se `image`, na janela escolhida do app do Claude e envia. Devolve o título dela. */
+export const pasteInChat = (id: number, title: string, parts: string[], image: boolean) => invoke<string>("paste_in_chat", { id, title, parts, image });
+/** Marca o desenho ou o trecho de log como entregue, para nenhum agente recebê-lo no resultado de uma tool, ou de volta como pendente. */
+export const drawingDelivered = (id: string, delivered: boolean) => call<{ ok: boolean }>("/agent/result", "POST", { id, delivered });
+/** Guarda a imagem desenhada (JPEG em base64) e o recado, e os entrega à conversa `to`; null = só guarda. */
+export const sendDrawing = (player: Player, image: string, note: string, to: string | null) => call<{ ok: boolean; path: string; sent_to?: string | null }>(`/drawing?player=${player}`, "POST", { image, note, to });
 
-/** Entrega ao agente um trecho do log e o recado. `block`: o trecho com a origem dele, pronto para um chat. */
-export const sendLogExcerpt = (excerpt: { source: Source; env: Env; text: string; note: string }) =>
+/** Guarda um trecho do log e o recado, e os entrega à conversa `to`; null = só guarda. `block`: o trecho com a origem dele, pronto para um chat. */
+export const sendLogExcerpt = (excerpt: { source: Source; env: Env; text: string; note: string; to: string | null }) =>
   call<{ id: string; block: string; sent_to?: string | null }>("/log-excerpt", "POST", excerpt);
 
 export type UpdateState = "disabled" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "error";
