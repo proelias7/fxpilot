@@ -96,6 +96,12 @@ export const getSimScreen = (player: Player) => call<SimScreen | null>(`/sim/scr
 /** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8. */
 export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
 
+/** O que o fxpilot inteiro gasta: ele, o emulador e os navegadores das janelas. `cpu` é da máquina toda, em %. */
+export type Usage = { cpu: number | null; memory_mb: number };
+export const getUsage = () => invoke<Usage>("usage");
+/** Mostra o medidor na tela do jogador, com o FPS que ela mesma mede. Some sozinho se ninguém o renova. */
+export const setMeter = (player: Player, usage: Partial<Usage>) => call<unknown>(`/sim/view?player=${player}`, "POST", { meter: usage });
+
 /** Põe o jogador no servidor simulado, subindo-o se preciso. */
 export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
 export const leaveSim = (player: Player) => call<{ ok: boolean }>(`/sim/disconnect?player=${player}`, "POST");

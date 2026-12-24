@@ -40,13 +40,6 @@ impl Conn {
     }
 }
 
-/// A página raiz no FiveM e no simulador, cujo navegador não tem o esquema nui://.
-const ROOT_URLS: [&str; 2] = ["nui://game/ui/root.html", "https://cfx-nui-game/ui/root.html"];
-
-fn is_root(target: &Value) -> bool {
-    target["url"].as_str().is_some_and(|url| ROOT_URLS.contains(&url))
-}
-
 pub enum Place {
     InServer,
     /// URL do WebSocket do DevTools da página do menu.
@@ -64,6 +57,8 @@ fn on_addr(url: &str, addr: &str) -> String {
 
 pub struct Cdp {
     addr: String,
+    /// URL da página raiz da NUI (Config::nui_root).
+    root: String,
     /// O que dizer quando nada responde em `addr`.
     closed: String,
     http: reqwest::Client,
@@ -77,9 +72,10 @@ fn resource_of(origin: &str) -> String {
 }
 
 impl Cdp {
-    pub fn new(addr: &str, closed: String) -> Self {
+    pub fn new(addr: String, root: String, closed: String) -> Self {
         Self {
-            addr: addr.to_string(),
+            addr,
+            root,
             closed,
             http: reqwest::Client::new(),
             conn: Mutex::new(None),
@@ -95,7 +91,7 @@ impl Cdp {
     pub async fn place(&self) -> Place {
         match self.targets().await {
             Err(_) => Place::Closed,
-            Ok(t) if t.iter().any(is_root) => Place::InServer,
+            Ok(t) if t.iter().any(|t| t["url"] == self.root) => Place::InServer,
             Ok(t) => t
                 .iter()
                 .find(|t| t["url"].as_str().is_some_and(|u| u.contains("nui-game-internal")))
@@ -117,7 +113,7 @@ impl Cdp {
         let targets = self.targets().await?;
         let url = targets
             .iter()
-            .find(|t| is_root(t))
+            .find(|t| t["url"] == self.root)
             .and_then(|t| t["webSocketDebuggerUrl"].as_str())
             .context("o client não está dentro de um servidor (tela inicial do FiveM); use game_connect")?;
         let (ws, _) = tokio_tungstenite::connect_async(on_addr(url, &self.addr)).await.context("não conectei no DevTools da NUI")?;

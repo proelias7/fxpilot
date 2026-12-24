@@ -1,16 +1,19 @@
-//! A tela de um jogador simulado: a página das NUIs dele num WebView2, dentro de uma janela sem borda que o
-//! simulador abre (`fxpilot-ui --screen`) no lugar de um navegador sem janela. O agente fala com a página pelo
+//! As telas dos jogadores simulados: a página das NUIs de cada um num WebView2, dentro de uma janela sem borda que o
+//! simulador pede (`fxpilot-ui --screens`) no lugar de um navegador sem janela. O agente fala com a página pelo
 //! DevTools, e a janela do fxpilot a encaixa no palco: é a mesma página para os dois, e o mouse, o teclado e o
 //! arrastar chegam a ela direto do Windows. Fora do palco ela continua viva, fora da área visível do monitor.
+//! Um processo só cuida de todas: elas dividem o navegador, e cada uma tem o próprio perfil, com a sua sessão.
 
+use std::collections::HashMap;
+use std::error::Error;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use tao::dpi::{PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
-use tao::window::WindowBuilder;
+use tao::window::{Window, WindowBuilder};
 use webview2_com::FocusChangedEventHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_8, ICoreWebView2Controller3};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -21,36 +24,127 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows_core::Interface;
-use wry::{NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
-/// Título da janela. O fxpilot o confere antes de encaixar e, ao procurar a própria interface entre os processos
-/// (src/ui.rs), sabe que esta não é ela.
+/// Título das janelas. O fxpilot o confere antes de encaixar e, ao procurar a própria interface entre os processos
+/// (src/ui.rs), sabe que estas não são ela.
 const TITLE: &str = "fxpilot screen";
-/// Tamanho da tela simulada, o mesmo de SCREEN em sim/src/drawn.ts. Encaixada menor, a própria página encolhe as NUIs.
+/// Tamanho da tela simulada, o mesmo de SCREEN em sim/src/window.ts. Encaixada menor, a própria página encolhe as NUIs.
 const SIZE: (i32, i32) = (1920, 1080);
 /// Longe de qualquer monitor. Escondida de verdade, a página pararia de animar.
 const AWAY: i32 = -20_000;
 
-/// `--screen <pasta do perfil> <argumentos do navegador>...`
+/// Uma linha da entrada, do simulador (sim/src/window.ts).
+enum Order {
+    /// `open <nome> <url>`: uma tela nova.
+    Open(String, String),
+    /// `close <nome>`
+    Close(String),
+}
+
+impl Order {
+    fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split_whitespace();
+        match (words.next()?, words.next()?, words.next()) {
+            ("open", name, Some(url)) => Some(Self::Open(name.into(), url.into())),
+            ("close", name, None) => Some(Self::Close(name.into())),
+            _ => None,
+        }
+    }
+}
+
+struct Screen {
+    core: ICoreWebView2_8,
+    // Nesta ordem: a página fecha antes da janela dela.
+    _webview: WebView,
+    window: Window,
+}
+
+impl Screen {
+    /// Som, só para quem está vendo.
+    fn mute(&self) {
+        unsafe {
+            let _ = self.core.SetIsMuted(!is_docked(handle(&self.window)));
+        }
+    }
+}
+
+fn handle(window: &Window) -> HWND {
+    HWND(window.hwnd() as *mut _)
+}
+
+/// `--screens <pasta do perfil> <argumentos do navegador>...`
 pub fn requested() -> Option<(PathBuf, String)> {
     let mut args = std::env::args_os().skip(1);
-    if args.next()? != "--screen" {
+    if args.next()? != "--screens" {
         return None;
     }
     let profile = PathBuf::from(args.next()?);
     Some((profile, args.collect::<Vec<OsString>>().join(" ".as_ref()).to_string_lossy().into_owned()))
 }
 
-/// Abre a tela e vive até a entrada fechar: o simulador morreu. Na saída vai uma linha de JSON com o número da
-/// janela e, depois, uma a cada vez que ela ganha ou perde o teclado.
-pub fn run(profile: PathBuf, browser_args: &str) -> Result<(), Box<dyn std::error::Error>> {
+/// Abre e fecha as telas que a entrada pede, até ela fechar: o simulador morreu. Na saída vai uma linha de JSON por
+/// tela, com o número da janela ou o motivo de não ter aberto, e uma a cada vez que ela ganha ou perde o teclado.
+pub fn run(profile: PathBuf, browser_args: &str) -> Result<(), Box<dyn Error>> {
     // Quem abriu o fxpilot pode ser outro programa de WebView2, que passa estas variáveis adiante. Mesmo vazias elas
-    // valem mais do que o que se pede aqui: a tela cairia na pasta da janela do fxpilot, e o WebView2 a recusa.
+    // valem mais do que o que se pede aqui: as telas cairiam na pasta da janela do fxpilot, e o WebView2 a recusa.
     for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("WEBVIEW2_")) {
         // SAFETY: na partida, antes de qualquer outra thread.
         unsafe { std::env::remove_var(name) };
     }
-    let events = EventLoop::new();
+    let events = EventLoopBuilder::<Order>::with_user_event().build();
+    let orders = events.create_proxy();
+    std::thread::spawn(move || {
+        for order in std::io::stdin().lock().lines().map_while(Result::ok).filter_map(|line| Order::parse(&line)) {
+            let _ = orders.send_event(order);
+        }
+        std::process::exit(0);
+    });
+    let browser_args = browser_args.to_string();
+    let mut context = WebContext::new(Some(profile));
+    let mut screens = HashMap::<String, Screen>::new();
+    events.run(move |event, target, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(Order::Open(name, url)) => {
+                let told = match open(target, &mut context, &browser_args, &name, &url) {
+                    Ok(screen) => {
+                        let window = handle(&screen.window).0 as isize;
+                        screens.insert(name.clone(), screen);
+                        serde_json::json!({ "page": name, "window": window })
+                    }
+                    Err(e) => serde_json::json!({ "page": name, "error": e.to_string() }),
+                };
+                tell(&told);
+            }
+            Event::UserEvent(Order::Close(name)) => drop(screens.remove(&name)),
+            Event::WindowEvent { window_id, event, .. } => {
+                let Some(screen) = screens.values().find(|s| s.window.id() == window_id) else { return };
+                match event {
+                    WindowEvent::Resized(_) | WindowEvent::Moved(_) => screen.mute(),
+                    // Alt+F4 com o teclado na tela é para o fxpilot, e não para o jogador simulado.
+                    WindowEvent::CloseRequested => unsafe {
+                        let hwnd = handle(&screen.window);
+                        let root = GetAncestor(hwnd, GA_ROOT);
+                        if root != hwnd {
+                            let _ = PostMessageW(Some(root), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+fn open(
+    target: &EventLoopWindowTarget<Order>,
+    context: &mut WebContext,
+    browser_args: &str,
+    name: &str,
+    url: &str,
+) -> Result<Screen, Box<dyn Error>> {
     let window = WindowBuilder::new()
         .with_title(TITLE)
         .with_decorations(false)
@@ -62,17 +156,16 @@ pub fn run(profile: PathBuf, browser_args: &str) -> Result<(), Box<dyn std::erro
         .with_drag_and_drop(false)
         .with_inner_size(PhysicalSize::new(SIZE.0, SIZE.1))
         .with_position(PhysicalPosition::new(AWAY, AWAY))
-        .build(&events)?;
-    let hwnd = HWND(window.hwnd() as *mut _);
-    let mut context = WebContext::new(Some(profile));
-    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .build(target)?;
+    let webview = WebViewBuilder::new_with_web_context(context)
         .with_additional_browser_args(browser_args)
+        .with_profile_name(name)
         .with_browser_accelerator_keys(false)
         .with_default_context_menus(false)
         .with_general_autofill_enabled(false)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_focused(false)
-        .with_url("about:blank")
+        .with_url(url)
         .build(&window)?;
     let controller: ICoreWebView2Controller3 = webview.controller().cast()?;
     let core: ICoreWebView2_8 = webview.webview().cast()?;
@@ -81,8 +174,9 @@ pub fn run(profile: PathBuf, browser_args: &str) -> Result<(), Box<dyn std::erro
         controller.SetShouldDetectMonitorScaleChanges(false)?;
         controller.SetRasterizationScale(1.0)?;
         for focused in [true, false] {
+            let line = serde_json::json!({ "page": name, "focused": focused });
             let told = FocusChangedEventHandler::create(Box::new(move |_, _| {
-                tell(&format!("{{\"focused\":{focused}}}"));
+                tell(&line);
                 Ok(())
             }));
             let mut token = 0;
@@ -92,37 +186,14 @@ pub fn run(profile: PathBuf, browser_args: &str) -> Result<(), Box<dyn std::erro
                 controller.add_LostFocus(&told, &mut token)?
             };
         }
-        park(hwnd);
+        park(handle(&window));
     }
-    // Som, só para quem está vendo.
-    let mute = move || unsafe {
-        let _ = core.SetIsMuted(!is_docked(hwnd));
-    };
-    mute();
-    tell(&format!("{{\"window\":{}}}", hwnd.0 as isize));
-    std::thread::spawn(|| {
-        let _ = std::io::stdin().read_to_end(&mut Vec::new());
-        std::process::exit(0);
-    });
-    events.run(move |event, _, flow| {
-        // Vivos enquanto a janela estiver.
-        let _ = (&webview, &window);
-        *flow = ControlFlow::Wait;
-        match event {
-            Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::Moved(_), .. } => mute(),
-            // Alt+F4 com o teclado na tela é para o fxpilot, e não para o jogador simulado.
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => unsafe {
-                let root = GetAncestor(hwnd, GA_ROOT);
-                if root != hwnd {
-                    let _ = PostMessageW(Some(root), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
-            },
-            _ => {}
-        }
-    });
+    let screen = Screen { core, _webview: webview, window };
+    screen.mute();
+    Ok(screen)
 }
 
-fn tell(line: &str) {
+fn tell(line: &serde_json::Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}").and_then(|()| out.flush());
 }

@@ -29,6 +29,15 @@
     content: ""; position: fixed; z-index: 2147483647; inset: 0; pointer-events: none;
     border-radius: var(--r); box-shadow: 0 0 0 var(--r) #131821;
   }
+  /* FPS, CPU e RAM (root.js). O mouse passa por ele, e ele não sai nas capturas. */
+  #meter {
+    --px: calc(var(--ratio, 1) * 1px);
+    position: fixed; z-index: 2147483647; left: calc(8 * var(--px)); top: calc(8 * var(--px)); display: flex; gap: calc(10 * var(--px));
+    padding: calc(3 * var(--px)) calc(9 * var(--px)); border-radius: calc(99 * var(--px)); background: rgb(13 15 20 / .62); color: #eef1ef;
+    font: calc(11 * var(--px))/1.5 "Geist Mono", Consolas, monospace; white-space: pre; pointer-events: none;
+  }
+  #meter b { margin-right: calc(4 * var(--px)); color: #98a2a6; font-weight: 400 }
+  #meter[hidden], .shot #meter { display: none }
   /* O console do F8. */
   #console {
     --px: calc(var(--ratio, 1) * 1px);
@@ -43,6 +52,7 @@
   #console input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: #e6edf3; font: inherit }
 </style>
 <canvas></canvas>
+<div id="meter" hidden></div>
 <form id="console" hidden>
   <output></output>
   <label>&gt; <input autocomplete="off" spellcheck="false" placeholder="Command, as in the F8 console. Esc closes" aria-label="Command"></label>

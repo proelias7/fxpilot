@@ -9,9 +9,8 @@ import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
 /** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/window.ts. */
 const WIDTH = 1920
 const HEIGHT = 1080
-/** Pixels por metro numa tela de 1920: ao entrar, a vista tem uns 100 m de largura. */
-const START = 20
-const CLOSEST = 80
+/** Pixels por metro do mapa numa tela de 1920, ao abrir e no mais perto que ele chega: uns 720 m de largura, os quarteirões em volta. */
+const CLOSEST = WIDTH / 720
 /** A do mapa do menu de pausa: uns 3 km de largura. */
 const PAUSED = 0.6
 /** Graus que a câmera gira por pixel arrastado. */
@@ -44,7 +43,7 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 const view = { interfaces: true, follow: true }
 /** O ponto no meio do mapa; sem um, ele acompanha o player. */
 let center
-let zoom = START
+let zoom = CLOSEST
 /** Pixels da tela por pixel de CSS na janela do fxpilot, para os textos do mundo. */
 let ratio = 1
 let world
@@ -180,7 +179,7 @@ async function read(camera) {
   world.plan = plan = world.plan ?? plan
   if (world.paused === paused) return
   center = undefined
-  zoom = world.paused ? PAUSED : START
+  zoom = world.paused ? PAUSED : CLOSEST
   // Fechar o menu volta para o player, mesmo que antes dele se visse o mapa.
   if (!world.paused && !view.follow) change({ follow: true })
 }
@@ -221,19 +220,20 @@ async function watch(on) {
     }
     if (repaints > STILL) await wait(20)
     await nextFrame()
+    turns++
   }
 }
 
 /** Uma escolha dos botões da janela. */
-function change({ interfaces, follow, city, ratio: scale, console: opened }) {
+function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent }) {
+  if (spent) return void measure(spent)
   if (opened) __console(true)
   if (scale > 0) document.body.style.setProperty('--ratio', String((ratio = scale)))
   if (interfaces !== undefined) view.interfaces = interfaces
   if (follow !== undefined) {
     view.follow = follow
     center = undefined
-    // Voltando da cidade inteira, o player seria só um ponto.
-    if (zoom < 2) zoom = START
+    zoom = CLOSEST
   }
   if (city) {
     view.follow = false
@@ -241,6 +241,45 @@ function change({ interfaces, follow, city, ratio: scale, console: opened }) {
   }
   document.body.classList.toggle('bare', !view.interfaces)
   tell({ type: 'view', view })
+}
+
+// O medidor de FPS, CPU e RAM. A janela do fxpilot manda a CPU e a RAM dele a cada poucos segundos (SimSlot.tsx).
+const meter = document.querySelector('#meter')
+/** Sem notícia da janela por tanto tempo, em ms, ninguém está vendo: ele some e para de contar. */
+const FORGOTTEN = 8000
+/** As voltas de `watch` desde a última conta: cada uma é um quadro do mundo. */
+let turns = 0
+let spent = {}
+let heard = 0
+
+async function measure(news) {
+  spent = news
+  heard = performance.now()
+  if (!meter.hidden) return
+  meter.hidden = false
+  while (performance.now() - heard < FORGOTTEN) {
+    const start = performance.now()
+    turns = 0
+    let ticks = 0
+    for (; performance.now() - start < 1000; ticks++) await nextFrame()
+    // Parado, ou com a loading screen, o mundo não é desenhado: vale o ritmo da página, que é o das interfaces.
+    const drawn = repaints > STILL || covered() || !watched ? ticks : Math.min(ticks, turns)
+    show(Math.round((drawn * 1000) / (performance.now() - start)))
+  }
+  meter.hidden = true
+}
+
+function show(fps) {
+  const parts = [['FPS', fps]]
+  if (spent.cpu != null) parts.push(['CPU', `${Math.round(spent.cpu)}%`])
+  if (spent.memory_mb) parts.push(['RAM', `${(spent.memory_mb / 1024).toFixed(1)} GB`])
+  meter.replaceChildren(...parts.map(([name, value]) => {
+    const part = document.createElement('span')
+    const label = document.createElement('b')
+    label.textContent = name
+    part.append(label, String(value))
+    return part
+  }))
 }
 
 let pressed
