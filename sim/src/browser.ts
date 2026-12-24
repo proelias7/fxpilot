@@ -37,6 +37,8 @@ export const UNWATCHED = 3000
 const [QUIET, AGAIN] = [10_000, 300_000]
 
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
+/** O que a thread de leitura manda já comprimido (sim/src/aside.ts). */
+const PACKED = [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'X-Packed', value: '1' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
 const JSON_TYPE = [{ name: 'Content-Type', value: 'application/json' }]
 const SCRIPTS: Record<string, string> = {
@@ -558,7 +560,7 @@ export class Screen {
       if (file === 'root.html') return void (await fulfill(200, HTML, page))
       if (SCRIPTS[file] !== undefined) return void (await fulfill(200, SCRIPT, SCRIPTS[file]))
       if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
-      const bytes = (read: Uint8Array | undefined) => fulfill(read === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], read ?? '')
+      const bytes = (read: Uint8Array | undefined) => fulfill(read === undefined ? 404 : 200, PACKED, read ?? '')
       if (file.startsWith('prop/')) return void (await bytes(await reader.read('shape', models.shapeOrder(Number.parseInt(file.slice(5), 10)))))
       if (file.startsWith('paint/')) {
         const order = models.paintOrder(decodeURIComponent(file.slice(6)))

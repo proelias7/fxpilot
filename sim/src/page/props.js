@@ -12,6 +12,8 @@ const [SPARE, HOLD] = [96 * 1024 * 1024, 60_000]
 const IDLE = 10_000
 /** A distância do que está mais perto e mais longe que ela desenha, em metros. */
 const [NEAREST, FARTHEST] = [0.08, 400]
+/** Onde a neblina começa e onde ela cobre tudo, em metros: o mesmo FARTHEST das peças em sim/src/geometry/map.ts. */
+const HAZE = '30.0, 150.0'
 
 const VERTEX = `#version 300 es
 layout(location = 0) in vec3 point;
@@ -55,7 +57,9 @@ void main() {
   if (dot(n, ray) > 0.0) n = -n;
   float light = 0.62 + 0.3 * max(0.0, dot(n, normalize(vec3(0.45, -0.35, 0.8)))) + 0.12 * n.z;
   float a = (cut >= 0.0 ? 1.0 : base.a) * alpha;
-  color = vec4(min(base.rgb * light, 1.0) * a, a);
+  // A neblina do chão (hazeAt, em ground.js), que fecha onde as peças de mapa acabam.
+  float haze = smoothstep(${HAZE}, length(ray));
+  color = vec4(mix(min(base.rgb * light, 1.0), vec3(200.0, 214.0, 224.0) / 255.0, haze) * a, a);
 }`
 
 /** Só a profundidade: `DEEP` a passa para a tela, e com `limit` pinta o que está mais perto que ele. */
@@ -203,7 +207,9 @@ export async function load(path, late) {
   try {
     if (late?.() === false) return undefined
     const response = await fetch(path)
-    return response.ok ? await response.arrayBuffer() : undefined
+    if (!response.ok) return undefined
+    const packed = response.headers.has('X-Packed')
+    return await (packed ? new Response(response.body.pipeThrough(new DecompressionStream('deflate-raw'))) : response).arrayBuffer()
   } finally {
     busy--
     // A vez passa direto para o próximo.
