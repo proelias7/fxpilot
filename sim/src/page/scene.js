@@ -630,5 +630,7 @@ export function captionOf({ actors }) {
   const peds = actors.filter(({ type }) => type === 'ped')
   if (peds.length === 0) return actors.every(({ shape }) => shape) ? '' : 'Stand-in vehicle: real size, not the real model'
   if (peds.every(({ hidden }) => hidden)) return 'Stand-in figure, see-through because a script has it hidden'
-  return 'Stand-in figure: not the real model or clothes'
+  const standIns = peds.filter(({ whole, worn = [] }) => !whole || worn.length === 0)
+  if (standIns.length === 0) return ''
+  return standIns.every(({ worn = [] }) => worn.length > 0) ? 'Real clothes from your resources: the rest of the figure is a stand-in' : 'Stand-in figure: not the real model or clothes'
 }
