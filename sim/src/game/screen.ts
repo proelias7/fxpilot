@@ -5,6 +5,8 @@ import type { NativePointer } from '../../engine/src/core/natives/types.ts'
 import { LETTER } from '../drawn.ts'
 import { before, callerOf, contextSetterOf, kept, quiet, setterOf, vector } from '../natives.ts'
 import type { Scene } from '../scene.ts'
+import { SCREEN } from '../window.ts'
+import { SAFE_ZONE } from './radar.ts'
 
 /**
  * As natives do que se vê e se ouve no jogo. Nada disto aparece aqui, mas os scripts criam, perguntam se existe e
@@ -96,7 +98,13 @@ export function screen(client: ResourceManager, scene: Scene): void {
     width.set(1280)
     height.set(720)
   })
-  set('GetSafeZoneSize', 'float', '', () => 1)
+  // A tela do emulador é sempre 16:9. Sem isto a conta dos HUDs que se ajustam a telas largas dividiria por zero.
+  set('GetActiveScreenResolution', 'void', 'int* width, int* height', (width: NativePointer<number>, height: NativePointer<number>) => {
+    width.set(SCREEN.width)
+    height.set(SCREEN.height)
+  })
+  set('GetAspectRatio', 'float', 'BOOL physical', () => SCREEN.width / SCREEN.height)
+  set('GetSafeZoneSize', 'float', '', () => SAFE_ZONE)
   set('GetRenderedCharacterHeight', 'float', 'float scale, int font', (scale: number) => scale * LETTER.height)
   let [scale, font] = [0.5, 0]
   const { text } = world

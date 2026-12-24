@@ -26,13 +26,16 @@ const COMPONENTS: readonly (readonly [string, Component])[] = [
   ['minimap', { alignX: 'L', alignY: 'B', x: -0.0045, y: 0.002, w: 0.15, h: 0.188888 }],
   ['bigmap', { alignX: 'L', alignY: 'B', x: -0.003975, y: 0.022, w: 0.364, h: 0.460417 }],
 ]
-/** Quanto do componente se vê: a moldura dele fica fora da máscara. */
-const VISIBLE = [0.9375, 0.933] as const
+/** O GetSafeZoneSize de um jogo recém-instalado: a margem que o minimapa e os HUDs deixam até a borda da tela. */
+export const SAFE_ZONE = 0.97
+const MARGIN = (1 - SAFE_ZONE) / 2
+/** A parte do componente em que se vê o mapa, medida numa captura do FiveM. Embaixo ficam as barras de vida e colete. */
+const VISIBLE = { x: 0.03125, y: 0.0455, w: 0.9375, h: 0.847 }
 
 /** Metros que cabem na largura do radar: a pé, dirigindo e o que cada m/s acrescenta. Medidas aproximadas, tiradas do jogo a olho. */
 const [ON_FOOT, DRIVING, FASTER, WIDEST] = [190, 260, 5, 480]
-/** Metros de largura por unidade de SetRadarZoom, em que 0 deixa o jogo escolher. */
-const PER_ZOOM = 0.27
+/** Metros de largura por unidade de SetRadarZoom, em que 0 deixa o jogo escolher. Medido na mesma captura: 220 m com 1100. */
+const PER_ZOOM = 0.2
 /** O mapa grande mostra mais cidade na mesma escala, e com o segundo argumento de SetBigmapActive, a ilha inteira. */
 const [BIGGER, WHOLE] = [2.4, 12_000]
 
@@ -101,9 +104,8 @@ export class Radar {
   /** O lugar em que ele se vê na tela, em frações dela. */
   #at() {
     const { alignX, alignY, x, y, w, h } = this.#places.get(this.#big ? 'bigmap' : 'minimap')!
-    const start = (align: string, size: number) => (/^[RB]$/i.test(align) ? 1 - size : /^C$/i.test(align) ? (1 - size) / 2 : 0)
-    const [across, down] = VISIBLE
-    return { x: start(alignX, w) + x + (w * (1 - across)) / 2, y: start(alignY, h) + y + (h * (1 - down)) / 2, w: w * across, h: h * down }
+    const start = (align: string, size: number) => (/^[RB]$/i.test(align) ? 1 - MARGIN - size : /^C$/i.test(align) ? (1 - size) / 2 : MARGIN)
+    return { x: start(alignX, w) + x + w * VISIBLE.x, y: start(alignY, h) + y + h * VISIBLE.y, w: w * VISIBLE.w, h: h * VISIBLE.h }
   }
 
   /** Metros que cabem na largura. */
@@ -126,8 +128,10 @@ export class Radar {
       width: Math.round(width),
       /** O rumo que fica para cima. */
       heading: Math.round((this.#angle ?? this.#scene.heading) * 10) / 10,
-      /** Dirigindo o mapa deita, para mostrar mais do que vem à frente. */
+      /** Dirigindo, o mapa deita. */
       tilted: vehicle !== undefined && !this.#big && !this.#frame.flat,
+      /** O mapa grande tem o player no meio; o normal, embaixo, para mostrar mais do que vem à frente. */
+      centered: this.#big,
       bare: this.#frame.bare,
       mask: this.mask?.id,
       player: { x: cm(ped.x), y: cm(ped.y), heading: Math.round(headingOf((vehicle ?? ped).rotation) * 10) / 10 },
