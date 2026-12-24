@@ -154,6 +154,18 @@ await test('snapshot e restore do banco', async () => {
   await call('db_restore', { name: 'antes' })
   equal(await saldo(), 380)
 })
+await test('o restore devolve datas, bytes e números como estavam', async () => {
+  const sql = (sql) => call('db_query', { sql })
+  await sql('CREATE TABLE tipos (id BIGINT PRIMARY KEY, quando DATETIME, em TIMESTAMP NULL, dia DATE, hora TIME, ligado TINYINT(1), bits BIT(1), bytes BLOB, dados JSON, preco DECIMAL(10,2), media DOUBLE, tipo ENUM("a","b"), vazio TEXT)')
+  await sql(`INSERT INTO tipos VALUES (9007199254740993, '2026-12-22 08:42:32', '2026-01-02 03:04:05', '2026-12-24', '13:05:00', 1, b'1', X'00FF80', '{"a":[1,"é"]}', 12.30, 0.1, 'b', NULL)`)
+  const all = 'SELECT CONCAT(id) id, CONCAT(quando) quando, CONCAT(em) em, CONCAT(dia) dia, CONCAT(hora) hora, ligado + 0 ligado, bits + 0 bits, HEX(bytes) bytes, CONCAT(dados) dados, CONCAT(preco) preco, media, tipo, vazio FROM tipos'
+  const { rows: before } = await sql(all)
+  equal([before[0].quando, before[0].bytes, before[0].bits], ['2026-12-22 08:42:32', '00FF80', 1])
+  await call('db_snapshot', { name: 'tipos' })
+  await sql('DELETE FROM tipos')
+  await call('db_restore', { name: 'tipos' })
+  equal((await sql(all)).rows, before)
+})
 await test('o dump do MariaDB entra sem erro', async () => {
   equal((await call('env_status')).sim.start.seedErrors, [])
   equal((await call('db_query', { sql: 'SELECT nome FROM itens ORDER BY id' })).rows, [{ nome: 'água\nSET NAMES' }, { nome: 'pão' }])
@@ -173,6 +185,11 @@ await test('Escape chega à NUI com foco', async () => {
   await run({ do: 'nui_key', key: 'Escape' }, { do: 'sleep', ms: 100 })
   equal(await lua('return IsNuiFocused()'), false)
 })
+await test('uma tabela que o JSON não carrega volta mesmo assim', async () => {
+  for (const side of ['client', 'server']) {
+    equal(await lua("return { 'x', a = 1, [7] = { 'y', 'z' }, fim = math.huge }", { side }), { 1: 'x', 7: ['y', 'z'], a: 1, fim: 'inf' })
+  }
+})
 await test('controles chegam a IsControlJustPressed', async () => {
   await run({ do: 'controls', controls: [{ id: 38, value: 1 }], ms: 100 })
   equal((await run({ do: 'command', command: 'apertou' }, { do: 'lua', code: 'return LocalPlayer.state.apertou' })).result, true)
@@ -181,7 +198,20 @@ await test('floats chegam inteiros às natives de andar e de raio', async () => 
   await run({ do: 'lua', code: 'SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0)' }, { do: 'go_to', x: 10, y: -10.5, z: 30 })
   const { y } = (await call('game_state')).coords
   if (Math.abs(y + 10.5) > 1.3) throw new Error(`parou em y = ${y}`)
-  equal(await lua('local _, z = GetGroundZFor_3dCoord(1.5, 2.5, 33.25, false) return z'), 33.25)
+})
+await test('sem mapa, o chão é o de quem está em pé ali', async () => {
+  const ground = (x, z, before = '') => lua(`${before} local found, z = GetGroundZFor_3dCoord(${x}, 12.5, ${z}, false) return { found, z }`)
+  const put = (z) => lua(`SetEntityCoords(PlayerPedId(), 10.0, 10.0, ${z}) return GetEntityCoords(PlayerPedId()).z`)
+  equal(await put('30.0'), 30)
+  equal(await ground('11.5', '40.0'), [1, 29])
+  equal(await ground('200.0', '33.25'), [1, 33.25])
+  equal(await ground('5000.0', '33.25'), [false, 0])
+  equal(await ground('5000.0', '120.0', 'RequestCollisionAtCoord(5000.0, 12.5, 20.5)'), [1, 20.5])
+  // Com os pés no chão, ou na altura de quem está em pé nele: nenhum dos dois o tira do lugar.
+  equal(await put('29.0'), 30)
+  equal(await put('30.0'), 30)
+  equal(await put('80.0'), 80)
+  equal(await lua('SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) RequestModel(`a_m_y_business_01`) while not HasModelLoaded(`a_m_y_business_01`) do Wait(0) end local p = CreatePed(4, `a_m_y_business_01`, 12.0, 10.0, 29.0, 0.0, false, false) local z = GetEntityCoords(p).z DeleteEntity(p) return z'), 30)
 })
 await test('um minuto de Wait passa em menos de 5 s', async () => {
   const start = performance.now()

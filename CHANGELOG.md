@@ -44,6 +44,11 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Corrigido
 
+- `game_lua` e o passo `lua` ficavam sem resposta quando o script devolvia uma tabela que o JSON não carrega (lista com nomes misturados, infinito). Agora ela volta como objeto, no jogo e no simulador.
+- Simulador: sem o mapa do GTA, `GetGroundZFor_3dCoord` respondia a própria altura perguntada, e quem procura o chão de cima para baixo (o spawn do ecco) deixava o personagem 10 m no ar. O chão agora é o de quem está em pé ali perto, ou a altura em que o script pediu a colisão; longe do que o jogo teria carregado, não há chão, como no jogo. `SetEntityCoords` e `CreatePed` põem os pés do ped na altura pedida quando ela é o chão.
+- Simulador: `db_restore` falhava em tabelas com data ou bytes e deixava o banco pela metade.
+- Simulador: o que alguém leva na mão aparecia como uma caixa que escondia o personagem.
+- Simulador: quando o servidor para quem entra num cartão da tela de conexão, o erro diz o texto dele.
 - Interface: com o servidor parado e a aba "Server" aberta, cada consulta ao log esperava até 90 s; elas se empilhavam, e os estados e o mapa do simulador paravam de atualizar.
 - O daemon, o servidor e o banco caíam quando o app do Claude no Windows se atualizava: iniciados pelo MCP, eles faziam parte do pacote do app, e o Windows encerra o pacote inteiro na atualização. O daemon e a interface agora abrem pelo Explorer (`fxpilot-daemon.lnk` e `fxpilot-ui.lnk`, ao lado do `fxpilot.toml`), fora dele.
 - Interface: com o daemon fora do ar, a janela seguia mostrando "running" e nunca o religava. Agora mostra "unknown", sobe o daemon de novo sozinha (ou por "Start it again") e recomeça o log.

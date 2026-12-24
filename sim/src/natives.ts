@@ -44,6 +44,12 @@ export function callerOf(manager: ResourceManager, name: string): (ctx: NativeCo
   return (known(manager, name).impl ?? (() => undefined)) as (ctx: NativeContext, ...args: unknown[]) => unknown
 }
 
+/** Troca os argumentos de uma native pelos que `run` devolve. */
+export function adapt(manager: ResourceManager, name: string, run: (...args: never[]) => unknown[]): void {
+  const original = callerOf(manager, name)
+  manager.natives.register({ ...known(manager, name), impl: (ctx: NativeContext, ...args: never[]) => original(ctx, ...run(...args)) })
+}
+
 /** Roda `run`, com os argumentos dela, antes do que a native já faz. */
 export function before(manager: ResourceManager, name: string, run: (...args: never[]) => void): void {
   const native = known(manager, name)

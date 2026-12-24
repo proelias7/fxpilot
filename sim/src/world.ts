@@ -6,7 +6,7 @@ import { apply, fromHeading, headingOf } from '../engine/src/core/engine/world/r
 import { LuaVector } from '../engine/src/core/lua/index.ts'
 import type { NativePointer } from '../engine/src/core/natives/types.ts'
 import type { Hit } from './geometry/collision.ts'
-import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
+import { type GameMap, PED_HEIGHT, STEP } from './geometry/map.ts'
 import type { Vec3 } from './geometry/rsc.ts'
 import { Drawn } from './drawn.ts'
 import { anims } from './game/anims.ts'
@@ -17,7 +17,7 @@ import { vehicles } from './game/vehicles.ts'
 import { weapons } from './game/weapons.ts'
 import { type Box, type ModelNames, vehicleBox } from './models.ts'
 import { mappedKey } from './keys.ts'
-import { before, kept, setterOf } from './natives.ts'
+import { adapt, before, kept, setterOf } from './natives.ts'
 import { Scene } from './scene.ts'
 import { missing } from './state.ts'
 
@@ -26,6 +26,10 @@ const MOVE_Y = 31
 const GRAVITY = 9.8
 /** Metros por segundo de cada ritmo das tasks: 1 anda, 2 corre, 3 dispara. */
 const PACES = [1.4, 1.4, 5, 7]
+/** Metros em volta de alguém em pé, onde o chão dele vale para um lugar sem mapa. */
+const NEARBY = 30
+/** Metros em volta do player, ou de onde um script pediu, em que o jogo tem a colisão carregada. */
+const LOADED = 300
 /** Flags dos shape tests: o que o raio pode acertar. */
 const FLAG = { world: 1, vehicle: 2, ped: 4 | 8, object: 16 } as const
 /** Meia largura, meio comprimento, base e topo da caixa de cada tipo, a partir da origem, para os modelos sem medida conhecida. */
@@ -35,9 +39,16 @@ const BOXES: Record<number, readonly [number, number, number, number]> = {
   [EntityType.object]: [0.4, 0.4, -0.1, 0.9],
 }
 
+/** O que se leva na mão ou no corpo: o modelo não diz o tamanho, mas a caixa de um móvel esconderia quem o leva. */
+const CARRIED: Box = [-0.12, -0.12, -0.1, 0.12, 0.12, 0.14]
+
+const carried = ({ type, attachedTo }: ClientEntity) =>
+  entityTypeOf(type) === EntityType.object && attachedTo !== undefined && entityTypeOf(attachedTo.type) === EntityType.ped
+
 /** A caixa de uma entidade: a do modelo, se é um veículo do jogo, ou a do tipo. */
 function boxOf(entity: ClientEntity): Box {
   const type = entityTypeOf(entity.type)
+  if (carried(entity)) return CARRIED
   const known = type === EntityType.vehicle ? vehicleBox(entity.model) : undefined
   if (known !== undefined) return known
   const [w, l, low, high] = BOXES[type]!
@@ -65,6 +76,8 @@ export class Body {
   readonly #map: GameMap
   readonly #tasks = new Map<ClientEntity, Task>()
   readonly #rays = new Map<number, RayHit | undefined>()
+  /** Onde os scripts pediram a colisão, os últimos. */
+  readonly #asked: Vec3[] = []
   #lastRay = 0
   /** Controles de SetControlNormal: valem para o frame seguinte ao que os pôs, como os do jogo. */
   #next = new Map<number, number>()
@@ -247,6 +260,44 @@ export class Body {
     ped.moveTo(ped.x, ped.y, Math.fround(Math.max(ground, feet - this.#fall * seconds) + PED_HEIGHT))
   }
 
+  /**
+   * O chão de um lugar sem mapa, até a altura `z`: os pés de quem está mais perto, ou a altura em que um script pediu a
+   * colisão. O mapa do GTA não está aqui, mas onde alguém está em pé há chão.
+   */
+  #standing(x: number, y: number, z: number): number | undefined {
+    let floor: number | undefined
+    let near = NEARBY
+    const see = (px: number, py: number, pz: number) => {
+      const distance = Math.hypot(px - x, py - y)
+      if (distance < near && pz <= z) [near, floor] = [distance, pz]
+    }
+    for (const entity of this.#world.entities) {
+      if (entityTypeOf(entity.type) === EntityType.object || entity.vehicle !== undefined || entity.attachedTo !== undefined) continue
+      see(entity.x, entity.y, entity.z + boxOf(entity)[2])
+    }
+    for (const place of this.#asked) see(...place)
+    return floor
+  }
+
+  /** O chão abaixo de um ponto, como GetGroundZ: onde o jogo não teria a colisão carregada, nenhum. */
+  #ground(x: number, y: number, z: number): number | undefined {
+    const found = this.#map.ground(x, y, z) ?? this.#standing(x, y, z)
+    if (found !== undefined) return found
+    const { playerPed } = this.#world
+    const loaded = [[playerPed.x, playerPed.y], ...this.#asked].some(([px, py]) => Math.hypot(px! - x, py! - y) < LOADED)
+    // Sem nada por perto que diga a altura, o chão é onde o script pergunta: é o que deixa os scripts seguirem.
+    return loaded ? z : undefined
+  }
+
+  /**
+   * A altura da origem de um ped que um script põe em `z`. O jogo põe os pés ali, e a gravidade faz o resto; aqui, só
+   * perto de um chão conhecido dá para saber se `z` é o chão ou a altura de quem já estava em pé nele.
+   */
+  #upright(x: number, y: number, z: number): number {
+    const floor = this.#map.ground(x, y, z + STEP) ?? this.#standing(x, y, z + STEP)
+    return floor !== undefined && z - floor < PED_HEIGHT / 2 ? z + PED_HEIGHT : z
+  }
+
   #goTo(ped: ClientEntity | undefined, to: Vec3, pace: number, find: boolean): void {
     if (ped === undefined) return
     const feet: Vec3 = [ped.x, ped.y, ped.z - PED_HEIGHT]
@@ -317,12 +368,24 @@ export class Body {
       })
     }
 
+    adapt(this.#client, 'SetEntityCoords', (handle: number, x: number, y: number, z: number, ...rest: unknown[]) => {
+      const found = entity(handle)
+      return [handle, x, y, found !== undefined && entityTypeOf(found.type) === EntityType.ped ? this.#upright(x, y, z) : z, ...rest]
+    })
+    adapt(this.#client, 'CreatePed', (type: number, model: number, x: number, y: number, z: number, ...rest: unknown[]) => [type, model, x, y, this.#upright(x, y, z), ...rest])
+    const ask = (x: number, y: number, z: number) => {
+      const again = this.#asked.findIndex((place) => place[0] === x && place[1] === y && place[2] === z)
+      if (again >= 0) this.#asked.splice(again, 1)
+      else if (this.#asked.length === 16) this.#asked.shift()
+      this.#asked.push([x, y, z])
+    }
+    for (const name of ['RequestCollisionAtCoord', 'RequestAdditionalCollisionAtCoord']) set(name, 'void', TO, ask)
+    for (const name of ['SetFocusPosAndVel', 'NewLoadSceneStart', 'NewLoadSceneStartSphere']) before(this.#client, name, ask)
     const ground = (x: number, y: number, z: number, out: NativePointer<number>, normal?: NativePointer<LuaVector>) => {
-      // Sem mapa ali, o chão é onde o script pergunta: é o que deixa os scripts seguirem.
-      const found = this.#map.ground(x, y, z)
-      out.set(Math.fround(found ?? z))
-      normal?.set(new LuaVector('vector3', 0, 0, 1))
-      return true
+      const found = this.#ground(x, y, z)
+      out.set(Math.fround(found ?? 0))
+      normal?.set(new LuaVector('vector3', 0, 0, found === undefined ? 0 : 1))
+      return found !== undefined
     }
     set('GetGroundZFor_3dCoord', 'BOOL', `${TO}, float* ground, BOOL water`, (x: number, y: number, z: number, out: NativePointer<number>) => ground(x, y, z, out))
     set('GetGroundZAndNormalFor_3dCoord', 'BOOL', `${TO}, float* ground, Vector3* normal`, ground)
@@ -462,7 +525,8 @@ export function describeWorld(
       heading: Math.round(headingOf(entity.rotation)),
       box: boxOf(entity),
       name: entity === ped ? name : (names.get(entity) ?? ''),
-      model: type === 'ped' ? '' : (models.of(entity.model) ?? ''),
+      // O nome do que alguém leva ficaria por cima dele.
+      model: type === 'ped' || carried(entity) ? '' : (models.of(entity.model) ?? ''),
       plate: entity.plate.trim(),
       hidden: !entity.visible || entity.alpha === 0,
       dead: type === 'ped' && entity.health < 100,

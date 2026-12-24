@@ -78,6 +78,21 @@ export interface Client {
 
 type Pace = keyof typeof QUIET
 
+/** O que um cartão da tela de conexão (deferrals.presentCard) diz a quem entra. */
+function cardText(json: string | undefined): string | undefined {
+  if (json === undefined) return undefined
+  const said: string[] = []
+  try {
+    JSON.parse(json, (key, value: unknown) => {
+      if ((key === 'text' || key === 'title') && typeof value === 'string' && value.trim() !== '') said.push(value.trim())
+      return value
+    })
+  } catch {
+    return undefined
+  }
+  return said.length === 0 ? undefined : `o servidor mostrou um cartão e parou nele: ${said.join(' | ')}`
+}
+
 /** Os dois players são a mesma pessoa, como no jogo; do que falta de cada tipo, um inventado. */
 function identifiersOf(name: string, number: number, real: readonly string[]): string[] {
   const invented = [licenseOf(name), `steam:11000010000000${number}`, `discord:10000000000000000${number}`]
@@ -274,7 +289,7 @@ export class Simulator {
     if (player.state !== 'joined') {
       this.#clients.delete(number)
       if (player.state === 'connecting' && this.crash === undefined) this.#survive(() => player.quit('Exiting'))
-      const reason = this.crash ?? player.rejection ?? player.message ?? `ficou em "${player.state}"`
+      const reason = this.crash ?? player.rejection ?? cardText(player.card) ?? player.message ?? `ficou em "${player.state}"`
       const database = this.#options.seedProblem === undefined ? '' : `. O banco simulado está vazio: ${this.#options.seedProblem}`
       throw new Error(`o player ${number} não entrou no servidor simulado: ${reason}${database}`)
     }
