@@ -104,6 +104,7 @@ export class Wire {
         setTimeout(() => this.#control.shutdown(), 50)
         return { ok: true }
       case 'map':
+        await this.#simulator.mapped
         return map.report
       case 'screen': {
         const client = clients.get(player)
@@ -119,6 +120,7 @@ export class Wire {
         return { data: await screen.shoot() }
       }
       case 'coords': {
+        await this.#simulator.mapped
         const radius = Math.min(50, Number(args.radius) || 15)
         const points = args.points as { x: number; y: number; z: number }[]
         return {

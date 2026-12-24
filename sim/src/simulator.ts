@@ -16,7 +16,8 @@ import {
 import { normalizePath } from '../engine/src/core/engine/glob.ts'
 import { LuaFatalError } from '../engine/src/core/lua/index.ts'
 import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
-import { Database, readable } from './database.ts'
+import { aside, type Portable } from './aside.ts'
+import { Database } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap } from './geometry/map.ts'
 import { findMask } from './geometry/textures.ts'
@@ -128,7 +129,9 @@ function identifiersOf(name: string, number: number, real: readonly string[]): s
  */
 export class Simulator {
   readonly engine: Engine
-  readonly map: GameMap
+  readonly map = new GameMap()
+  /** Os mapas das resources já foram lidos. */
+  mapped: Promise<void> = Promise.resolve()
   readonly database: Database
   readonly tables: Tables
   readonly serverLog: Log
@@ -152,9 +155,8 @@ export class Simulator {
   skipped = 0
   crash: string | undefined
 
-  private constructor(engine: Engine, map: GameMap, parts: Parts, options: SimulatorOptions) {
+  private constructor(engine: Engine, parts: Parts, options: SimulatorOptions) {
     this.engine = engine
-    this.map = map
     this.database = parts.database
     const tables = parts.tables
     this.tables = tables
@@ -216,6 +218,11 @@ export class Simulator {
       log?.push(entryOf(line))
     })
     const open = sqliteDatabase(assets.sqlite)
+    const { seed } = options
+    // Importar o dump leva segundos: começa já, e o banco abre com ele pronto.
+    const seeded = () => (seed === undefined ? undefined : aside('database', { sqlite: assets.sqlite, path: seed }))
+    let seeding = seeded()
+    seeding?.catch(() => {})
     const http: HttpClient = options.http
       ? (request) => track(fetchHttpClient(request))
       : async ({ url }) => {
@@ -242,12 +249,15 @@ export class Simulator {
         http,
         watchdog: { timeoutMs: 15_000 },
         oneSync: !lines.some((line) => /^set\s+onesync\s+"?(off|false|0)\b/i.test(line)),
-        database: (connection) =>
-          track(
-            open(connection).then((client) => {
+        database: (connection) => {
+          const ready = seeding ?? seeded()
+          seeding = undefined
+          return track(
+            Promise.all([open(connection), ready]).then(([client, copy]) => {
               database.opened(client)
-              if (options.seed === undefined) return tables.wrap(client)
-              seedErrors.push(...client.seed([{ path: 'seed', sql: readable(readFileSync(options.seed, 'utf8')) }]))
+              if (copy === undefined) return tables.wrap(client)
+              ;(client as typeof client & Portable).adopt(copy)
+              seedErrors.push(...copy.errors)
               notes.push({
                 channel: 'server oxmysql',
                 text: options.createTables
@@ -257,13 +267,13 @@ export class Simulator {
               Object.assign(client, { seeded: true })
               return tables.wrap(client)
             }),
-          ),
+          )
+        },
       },
     })
     const { server } = engine
     const simulator = new Simulator(
       engine,
-      new GameMap(),
       { database, tables, serverLog, notes, clientLogs, pending, files },
       options,
     )
@@ -279,8 +289,12 @@ export class Simulator {
       run('ensure agent_bridge')
       server.endInitialConfiguration()
     })
-    const map = options.map ? GameMap.load(simulator.#started(), join(options.dir, 'resources')) : simulator.map
-    ;(simulator as { map: GameMap }).map = map
+    if (options.map) {
+      simulator.mapped = aside('map', { resources: simulator.#started(), root: join(options.dir, 'resources') }).then(
+        (index) => simulator.map.fill(index),
+        (error: Error) => notes.push({ channel: 'map', text: `the maps of the resources were not read: ${error.message}` }),
+      )
+    }
     while (engine.clock.now < STARTUP && simulator.crash === undefined) {
       await Promise.allSettled([...pending])
       simulator.#survive(() => engine.advance(50))
@@ -333,7 +347,8 @@ export class Simulator {
     starting.beforeStart = (run) => {
       starting.beforeStart = undefined
       done()
-      void Promise.race([cover().catch(() => {}), sleep(COVER)]).then(() =>
+      const covered = Promise.race([cover().catch(() => {}), sleep(COVER)])
+      void Promise.all([covered, this.mapped]).then(() =>
         manager.enqueue(() => {
           run()
           started = true
