@@ -761,6 +761,11 @@ await test('AddReplaceTexture troca a textura de um modelo por uma página ou po
   equal(await colors('maquina-foto', ...points), ['vermelho', 'vermelho', 'vermelho', 'vermelho', 'mundo', 'mundo'])
   await lua("RemoveReplaceTexture('maquina', 'pintura') Wait(300)")
   equal(await colors('maquina-depois', ...points), ['azul', 'azul', 'azul', 'azul', 'mundo', 'mundo'])
+  // O arquivo salvo por cima vale para o objeto que já está em cena, sem sair do servidor.
+  writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/maquina.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
+  await call('server_command', { command: 'refresh' })
+  await lua('Wait(500)')
+  equal(await colors('maquina-trocada', ...points), ['vermelho', 'vermelho', 'vermelho', 'vermelho', 'mundo', 'mundo'])
   await lua('DeleteEntity(_G.Maquina) DestroyDui(_G.Dui) _G.Dui = nil')
 })
 await test('as peças de um objeto sem modelo que se encostam viram uma caixa só', async () => {

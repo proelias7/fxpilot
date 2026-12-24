@@ -508,7 +508,7 @@ export class Screen {
       if (SCRIPTS[file] !== undefined) return void (await fulfill(200, SCRIPT, SCRIPTS[file]))
       if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
       if (file.startsWith('prop/')) {
-        const shape = models.shapeOf(Number(file.slice(5)))
+        const shape = models.shapeOf(Number.parseInt(file.slice(5), 10))
         return void (await fulfill(shape === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], shape ?? ''))
       }
       if (file === 'radar-mask') {
