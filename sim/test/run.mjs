@@ -465,6 +465,17 @@ await test('numa janela pequena, clique, digitação, controle, lista, rolagem e
   equal([await focus(), (await page.world()).scene.game], [false, true])
   await page.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
 })
+await test('a NUI que ninguém usou sai da memória e volta no primeiro uso, com a mensagem e o foco', async () => {
+  const there = (name) => page.evaluate(`[...document.querySelectorAll('iframe')].some(({ name }) => name === '${name}')`)
+  // Carregou como no jogo e ficou calada.
+  for (let i = 0; (await there('guardada')) && i < 80; i++) await pause(250)
+  equal([await there('guardada'), await there('avisa'), await there('painel')], [false, true, true])
+  await run({ do: 'command', command: 'guardada' }, { do: 'nui_wait', resource: 'guardada', text: 'Aberta 7' })
+  equal(await page.evaluate('document.activeElement.name'), 'guardada')
+  await run({ do: 'command', command: 'guardada' })
+  // Uma tool do agente também a traz.
+  equal(await call('nui_eval', { resource: 'guardada', player: 2, code: 'document.title' }), 'guardada')
+})
 await test('sem ninguém olhando, as NUIs desenham a metade dos quadros e os scripts seguem', async () => {
   /** Quadros de uma NUI em meio segundo; o pedido cancelado não conta. */
   const frames = () =>
@@ -1258,6 +1269,9 @@ await test('até 4 players no emulador, cada um com a sua conta, cor, tela e log
 
   // As telas dividem um navegador, e o que uma guarda as outras não veem.
   const pages = await Promise.all([1, 2, 3, 4].map(open))
+  // A NUI que já se mostrou calada nem carrega para quem entra depois; a que chama os scripts, sim.
+  const framed = (name) => Promise.all([2, 3].map((i) => pages[i].evaluate(`document.querySelector('iframe[name=${name}]') !== null`)))
+  equal([await framed('guardada'), await framed('avisa')], [[false, false], [true, true]])
   const note = "new URLSearchParams(location.search).get('player')"
   for (const it of pages) await it.evaluate(`localStorage.setItem('quem', ${note}), document.cookie = 'quem=' + ${note}`)
   equal(await Promise.all(pages.map((it) => it.evaluate("localStorage.getItem('quem') + document.cookie"))), ['1quem=1', '2quem=2', '3quem=3', '4quem=4'])
