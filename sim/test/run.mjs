@@ -1303,25 +1303,33 @@ await test('com a arma na mão, o botão direito mira, o esquerdo atira e o R re
   await pause(500)
   const aiming = await page.world()
   equal([await gun(), aiming.sights, Math.round(aiming.scene.camera.fov)], [[12, 30, 1, 0], { reticle: true, hit: false, reloading: false, ammo: [12, 18] }, 45])
-  // Meio segundo de gatilho são dois tiros de pistola.
+  // Muitos servidores tiram o HUD do jogo da tela uma vez só, pondo cada parte dele longe, em vez de escondê-lo a cada frame.
+  const counted = async () => (await page.world()).sights.ammo
+  await lua('SetHudComponentPosition(2, 1000.0001, 1000.0001) Wait(100)')
+  const away = await counted()
+  await lua('ResetHudComponentValues(2) DisplayHud(false) Wait(100)')
+  const off = await counted()
+  await lua('DisplayHud(true) Wait(100)')
+  equal([away, off, await counted()], [undefined, undefined, [12, 18]])
+  // Meio segundo de gatilho são uns três tiros de pistola: o relógio do jogo corre um pouco depois de cada comando do agente.
   await button(page, 'left', true, 3)
   await pause(500)
   await button(page, 'left', false, 2)
   const [clip, total] = await gun()
-  equal([clip === 10, total === 28, await lua('return tiros')], [true, true, 2])
+  equal([clip < 12, 30 - total, await lua('return tiros')], [true, 12 - clip, 12 - clip])
   // Um script que não deixa atirar, e o jogador ainda mira.
   await lua('calado = true CreateThread(function() while calado do DisablePlayerFiring(PlayerId(), true) Wait(0) end end) Wait(50)')
   await button(page, 'left', true, 3)
   await pause(500)
   await button(page, 'left', false, 2)
   await lua('calado = false')
-  equal(await gun(), [10, 28, 1, 0])
+  equal(await gun(), [clip, total, 1, 0])
   await button(page, 'right', false, 0)
   await page.press('r', 'KeyR', 82)
   await pause(200)
   equal((await gun())[3], 1)
   await pause(1600)
-  equal([await gun(), await lua('local n = tiros tiros = false return n')], [[12, 28, 0, 0], 2])
+  equal([await gun(), await lua('local n = tiros tiros = false return n')], [[12, total, 0, 0], 12 - clip])
   clearInterval(looking)
 })
 await test('o tiro de um player tira a vida do outro conforme onde pega, e os scripts dos dois e do servidor ficam sabendo', async () => {
@@ -1409,6 +1417,107 @@ await test('uma explosão fere os dois players, o servidor pode barrá-la para o
   equal(await health(), [124, 162])
   await lua('barra = false', { side: 'server' })
   for (const player of [1, 2]) await lua('SetEntityHealth(PlayerPedId(), 200) ClearPedTasksImmediately(PlayerPedId())', { player })
+})
+await test('cada tela mostra o outro player como a dele: caído, desacordado, de pé, armado, no carro, escondido', async () => {
+  const pages = { 1: page, 2: await open(2) }
+  const see = 'function ver(ped) local car = GetVehiclePedIsIn(ped, false) local r, g, b = 0, 0, 0 if car ~= 0 then r, g, b = GetVehicleCustomPrimaryColour(car) end local sim = function(value) return (value == true or value == 1) and 1 or 0 end ' +
+    'return { GetEntityHealth(ped), GetPedArmour(ped), sim(IsPedRagdoll(ped)), sim(IsEntityPlayingAnim(ped, "mini@repair", "fixing_a_ped", 3)), sim(IsEntityVisible(ped)), sim(IsEntityPositionFrozen(ped)), sim(GetEntityCollisionDisabled(ped)), ' +
+    'sim(GetPedStealthMovement(ped)), GetSelectedPedWeapon(ped), GetPedDrawableVariation(ped, 11), sim(IsPedUsingAnyScenario(ped)), car ~= 0 and sim(GetPedInVehicleSeat(car, 0) == ped) or 0, r, g, b, car ~= 0 and math.ceil(GetVehicleDoorAngleRatio(car, 1)) or 0 } end '
+  const other = 'local ped for _, id in ipairs(GetActivePlayers()) do if id ~= PlayerId() then ped = GetPlayerPed(id) end end return ver(ped)'
+  for (const player of [1, 2]) await lua(`${see} RequestAnimDict('mini@repair') NetworkSetFriendlyFireOption(false) RemoveAllPedWeapons(PlayerPedId(), true) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)`, { player })
+  // Um de frente para o outro, cada um na câmera dos dois.
+  const place = (who) => `SetEntityCoordsNoOffset(PlayerPedId(), ${who === 1 ? '900.0, 900.0' : '901.5, 903.0'}, 31.0, false, false, false) SetEntityHeading(PlayerPedId(), ${who === 1 ? 0 : 180}.0) SetGameplayCamRelativeHeading(0.0) `
+  for (const player of [1, 2]) await lua(place(player), { player })
+  const drawn = (actor) => actor && Object.fromEntries(['dead', 'low', 'hidden', 'alpha', 'weapon', 'reloading', 'female', 'outfit', 'player', 'model'].map((key) => [key, actor[key]]).concat([['mira', actor.aim !== undefined], ['noAr', actor.air > 0.2], ['anda', actor.sway > 0.5]]))
+  const carOf = (scene) => scene.actors.filter(({ type }) => type === 'vehicle').map(({ paint, doors, model }) => ({ paint, doors, model }))
+  /** O que a tela de quem faz e a de quem vê mostram de quem faz, e o que os scripts dos dois leem dele. */
+  const views = async (who) => {
+    const [mine, theirs] = await Promise.all([who, 3 - who].map(async (player) => (await pages[player].world()).scene))
+    return {
+      drawn: [drawn(mine.actors.find(({ self }) => self)), drawn(theirs.actors.find(({ player }) => player === who))],
+      cars: [carOf(mine), carOf(theirs)],
+      read: [await lua('return ver(PlayerPedId())', { player: who }), await lua(other, { player: 3 - who })],
+    }
+  }
+  const loop = (body) => `laco = (laco or 0) + 1 CreateThread(function() local meu = laco while meu == laco do ${body} Wait(0) end end)`
+  const stop = 'laco = (laco or 0) + 1 '
+  const states = {
+    'de pé': ['', { dead: false, low: false, hidden: false }],
+    'armado': ['GiveWeaponToPed(PlayerPedId(), `WEAPON_PISTOL`, 30, false, true)', { dead: false, weapon: { group: 'GROUP_PISTOL', model: 'w_pi_pistol' } }],
+    'caído com a vida cheia': ['SetPedToRagdoll(PlayerPedId(), 60000, 60000, 0, false, false, false)', { dead: true }],
+    'levantado': ['ClearPedTasksImmediately(PlayerPedId())', { dead: false }],
+    // Como o ecco mantém quem morreu: ressuscitado com 100 de vida, com a arma na mão, caindo a cada frame.
+    'desacordado': [`NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) SetEntityHealth(PlayerPedId(), 100) ${loop('SetEntityHealth(PlayerPedId(), 100) SetPedCanRagdoll(PlayerPedId(), true) SetPedToRagdoll(PlayerPedId(), 1000, 1000, 0, false, false, false)')}`, { dead: true }],
+    'revivido': [`${stop} SetEntityHealth(PlayerPedId(), 200) ClearPedTasks(PlayerPedId()) Wait(1200)`, { dead: false }],
+    'morto': ['SetEntityHealth(PlayerPedId(), 0)', { dead: true }],
+    'de volta': ['NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) ClearPedTasksImmediately(PlayerPedId()) RemoveAllPedWeapons(PlayerPedId(), true)', { dead: false, weapon: undefined }],
+    'ferido, com colete e outra roupa': ['SetEntityHealth(PlayerPedId(), 150) SetPedArmour(PlayerPedId(), 40) SetPedComponentVariation(PlayerPedId(), 11, 7, 0, 0)', {}],
+    'numa animação': ['TaskPlayAnim(PlayerPedId(), "mini@repair", "fixing_a_ped", 8.0, -8.0, -1, 1, 0.0, false, false, false)', {}, 3],
+    'num cenário': ['ClearPedTasks(PlayerPedId()) TaskStartScenarioInPlace(PlayerPedId(), "WORLD_HUMAN_SMOKING", 0, true)', {}, 10],
+    'agachado': ['ClearPedTasksImmediately(PlayerPedId()) SetPedStealthMovement(PlayerPedId(), true, "DEFAULT_ACTION")', { low: true }, 7],
+    'congelado e sem colisão': ['SetPedStealthMovement(PlayerPedId(), false, "DEFAULT_ACTION") FreezeEntityPosition(PlayerPedId(), true) SetEntityCollision(PlayerPedId(), false, false)', { low: false }, 5],
+    'solto': ['FreezeEntityPosition(PlayerPedId(), false) SetEntityCollision(PlayerPedId(), true, true)', {}],
+  }
+  /** Espera as duas telas concordarem: a rede leva alguns frames. */
+  const agree = async (who, name, wanted, read) => {
+    let seen
+    for (const end = performance.now() + 2500; performance.now() < end; await pause(60)) {
+      seen = await views(who)
+      const ready = Object.entries(wanted).every(([key, value]) => JSON.stringify(seen.drawn[0]?.[key]) === JSON.stringify(value)) && (read === undefined || seen.read[0][read] === 1)
+      if (ready && [seen.drawn, seen.cars, seen.read].every(([a, b]) => JSON.stringify(a) === JSON.stringify(b))) return
+    }
+    throw new Error(`player ${who} ${name}: ${JSON.stringify(seen)}, e era ${JSON.stringify(wanted)}`)
+  }
+  for (const who of [1, 2]) {
+    for (const [name, [code, wanted, read]] of Object.entries(states)) {
+      await lua(code, { player: who })
+      await agree(who, name, wanted, read)
+    }
+    // Com as teclas e o mouse dele: mirar, atirar, recarregar e pular.
+    await lua('GiveWeaponToPed(PlayerPedId(), `WEAPON_PISTOL`, 30, false, true)', { player: who })
+    const looking = setInterval(() => api(`/sim/screen?player=${who}`), 1000)
+    await api(`/sim/screen?player=${who}`)
+    await pause(300)
+    await button(pages[who], 'right', true, 2)
+    await agree(who, 'mirando', { mira: true, reloading: undefined })
+    const during = async (keys, act) => {
+      const found = keys.map(() => [false, false])
+      await act()
+      for (const end = performance.now() + 1500; performance.now() < end && found.flat().includes(false); await pause(20)) {
+        const scenes = await Promise.all([who, 3 - who].map(async (player) => (await pages[player].world()).scene.actors.find((actor) => actor.player === who)))
+        keys.forEach((key, i) => scenes.forEach((actor, screen) => (found[i][screen] ||= actor?.[key] > (key === 'air' ? 0.4 : -1))))
+      }
+      return found
+    }
+    equal(await during(['shot'], () => button(pages[who], 'left', true, 3)), [[true, true]])
+    await button(pages[who], 'left', false, 2)
+    await button(pages[who], 'right', false, 0)
+    await pages[who].press('r', 'KeyR', 82)
+    await agree(who, 'recarregando', { mira: false, reloading: true })
+    await pause(1600)
+    await agree(who, 'recarregada', { reloading: undefined })
+    equal(await during(['air'], () => pages[who].press(' ', 'Space', 32)), [[true, true]])
+    await pause(900)
+    await agree(who, 'no chão', { noAr: false })
+    clearInterval(looking)
+    // Escondido, ninguém o vê: nem ele, nem o outro.
+    await lua('SetEntityVisible(PlayerPedId(), false, false)', { player: who })
+    await agree(who, 'invisível', {})
+    equal((await views(who)).drawn, [undefined, undefined])
+    await lua('SetEntityVisible(PlayerPedId(), true, false)', { player: who })
+    await agree(who, 'visível', { hidden: false })
+    // De carona num carro pintado, com uma porta aberta: o carro é igual nas duas telas.
+    await lua(`RequestModel('sultan') while not HasModelLoaded('sultan') do Wait(0) end
+      carro = CreateVehicle(\`sultan\`, GetOffsetFromEntityInWorldCoords(PlayerPedId(), -2.5, 2.0, 0.0), 0.0, true, false)
+      SetVehicleCustomPrimaryColour(carro, 200, 40, 10) SetVehicleDoorOpen(carro, 1, false, true) SetPedIntoVehicle(PlayerPedId(), carro, 0)`, { player: who })
+    let car
+    for (const end = performance.now() + 2500; performance.now() < end && JSON.stringify(car?.cars?.[1]?.[0]?.paint) !== '[200,40,10]'; await pause(60)) car = await views(who)
+    equal([car.drawn, car.cars[0], car.read[0].slice(11)], [[undefined, undefined], car.cars[1], [1, 200, 40, 10, 1]])
+    equal([car.cars[0][0].doors, car.read[1]], [[1], car.read[0]])
+    await lua('TaskLeaveVehicle(PlayerPedId(), carro, 16) Wait(100) DeleteEntity(carro) Wait(100) ' + place(who), { player: who })
+    await agree(who, 'fora do carro', {})
+  }
+  pages[2].close()
 })
 await test('dois players perto pisam no mesmo chão em todas as telas, e quem está noutro andar fica nele', async () => {
   const put = async (one, two) => {

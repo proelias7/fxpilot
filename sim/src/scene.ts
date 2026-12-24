@@ -6,9 +6,10 @@ import { apply, fromEuler, headingOf, IDENTITY, toEuler } from '../engine/src/co
 import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import { Attachments } from './game/attachments.ts'
-import { crouched, ragdolled } from './game/peds.ts'
-import { placeOfPart, placeOfSeat } from './game/vehicles.ts'
+import { crouched } from './game/peds.ts'
 import type { Motion, Posture } from './game/motion.ts'
+import { placeOfPart, placeOfSeat } from './game/vehicles.ts'
+import { fallen } from './game/wounds.ts'
 import { vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
 import { type Outfits, outfitOf } from './outfits.ts'
@@ -219,6 +220,16 @@ export class Scene {
     return [dx / length, dy / length, dz / length]
   }
 
+  /** Se um script escondeu a entidade: aqui ou no client que a move (game/mirror.ts). */
+  hides(entity: ClientEntity): boolean {
+    return hidden(entity)
+  }
+
+  /** Se um script escondeu um player, mesmo longe demais para este client conhecer o ped dele. */
+  hidesPlayer(netId: number): boolean {
+    return this.#playerOf(netId)?.posture?.hidden === true
+  }
+
   /**
    * Quem a câmera mostra, do mais perto para o mais longe. Quem um script escondeu a janela desenha translúcido: na
    * câmera do jogo só o player vem assim, para nunca sumir de quem testa; na de um script, qualquer ped, que pode ser
@@ -289,11 +300,11 @@ export class Scene {
     return {
       ...this.#place(entity),
       type: 'ped' as const,
-      dead: entity.health < 100 || ragdolled(entity, this.#client.time()),
+      dead: fallen(entity, this.#client.time()),
       ...this.#motion.step(entity),
       air: Math.round(this.#motion.air(entity) * 1000) / 1000,
       landing: Math.round(this.#motion.landing(entity) * 100) / 100,
-      low: crouched(entity) || owner?.posture?.low === true,
+      low: crouched(entity),
       ...this.armed(entity),
       female: entity.model === FEMALE,
       player: owner?.number,

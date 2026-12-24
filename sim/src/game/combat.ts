@@ -12,10 +12,10 @@ import type { Scene } from '../scene.ts'
 import { clipOf, hash, load, loaded, spend, type Weapon, weaponOf } from './arsenal.ts'
 import type { Blow, Field, Mark } from './field.ts'
 import { damageOf, hitBody, type Part, type Pose, scattered } from './hits.ts'
-import { ragdolled } from './peds.ts'
+import { crouched, ragdolled } from './peds.ts'
 import { DEFAULT_BOX, glassAt, placeOfSeat, TWO_WHEELS } from './vehicles.ts'
 import { silenced } from './weapons.ts'
-import { inside, radiusOf, turned, Wounds } from './wounds.ts'
+import { fallen, inside, radiusOf, turned, Wounds } from './wounds.ts'
 
 /** Os controles do jogo: mirar, atirar e recarregar a pé; ao volante e de carona, mirar e atirar; e o golpe de mão. */
 const [AIM, ATTACK, RELOAD] = [25, 24, 45]
@@ -103,9 +103,8 @@ export interface Arena {
   readonly field: Field
   /** O que uma reta acerta primeiro no mapa, num veículo ou num objeto, fora o que `skip` diz. */
   solid(from: Vec3, to: Vec3, skip: (entity: ClientEntity) => boolean): { readonly point: Vec3; readonly distance: number; readonly entity: ClientEntity | undefined } | undefined
-  /** Onde a tela deste client mostra uma entidade, e se ela está agachada. */
+  /** Onde a tela deste client mostra uma entidade. */
   place(entity: ClientEntity): Vec3
-  low(entity: ClientEntity): boolean
   goTo(ped: ClientEntity, to: Vec3, pace: number): void
   walking(ped: ClientEntity): boolean
   stop(ped: ClientEntity): void
@@ -151,9 +150,12 @@ export class Combat {
   #aiming = false
   #target: ClientEntity | undefined
   #hitAt = -Infinity
-  /** O que os scripts escondem da tela neste frame e no anterior. */
+  /** O que os scripts escondem da tela neste frame e no anterior, e onde eles puseram cada parte dela, em frações da tela. */
   #hid = new Set<number>()
   #wasHid = new Set<number>()
+  readonly #moved = new Map<number, readonly [x: number, y: number]>()
+  /** DisplayHud: sem o HUD do jogo não há munição nem mira. */
+  hud = true
 
   constructor(client: ResourceManager, arena: Arena) {
     this.#client = client
@@ -200,7 +202,7 @@ export class Combat {
   /** A arma na mão de um ped e o que ele faz com ela, para o desenho: há quantos ms foram o último tiro e o último golpe, se ainda aparecem. */
   look(ped: ClientEntity): object {
     const stance = this.stanceOf(ped)
-    const weapon = kept.get(this.#field.own(ped), 'weaponHidden', false) ? undefined : weaponOf(ped.weapon)
+    const weapon = kept.get(ped, 'weaponHidden', false) ? undefined : weaponOf(ped.weapon)
     const since = (name: string, at = -Infinity) => (this.#field.now - at > FLASH ? {} : { [name]: Math.max(0, Math.round(this.#field.now - at)) })
     return {
       ...(weapon === undefined || weapon.model === '' ? {} : { weapon: { group: weapon.group, model: weapon.model } }),
@@ -223,7 +225,8 @@ export class Combat {
     const ped = this.#world.playerPed
     const weapon = weaponOf(ped.weapon)
     const held = ped.weapons.get(ped.weapon)
-    const hidden = (part: number) => this.#hid.has(part) || this.#wasHid.has(part)
+    // Muitos servidores não escondem o HUD do jogo a cada frame: o põem uma vez longe, fora da tela.
+    const hidden = (part: number) => !this.hud || this.#hid.has(part) || this.#wasHid.has(part) || this.#moved.get(part)?.some((at) => Math.abs(at) >= 1) === true
     if (weapon === undefined || held === undefined || !alive(ped) || weapon.clip === 0) return undefined
     const clip = loaded(held, ped.weapon, this.#endless(ped, weapon))
     return {
@@ -464,8 +467,7 @@ export class Combat {
       const [x, y, z] = placeOfSeat(vehicle, ped.seat)
       return { at: add(this.#arena.place(vehicle), apply(vehicle.rotation, x, y, z)), rotation: vehicle.rotation, pose: 'standing' }
     }
-    const down = !alive(ped) || ragdolled(this.#field.own(ped) ?? ped, this.#client.time())
-    return { at: this.#arena.place(ped), rotation: ped.rotation, pose: down ? 'down' : this.#arena.low(ped) ? 'low' : 'standing' }
+    return { at: this.#arena.place(ped), rotation: ped.rotation, pose: fallen(ped, this.#client.time()) ? 'down' : crouched(ped) ? 'low' : 'standing' }
   }
 
   /** O que uma bala de `from` para `ahead` acerta primeiro, até `range` metros. */
@@ -624,6 +626,9 @@ export class Combat {
     set('TaskReloadWeapon', 'void', 'Ped ped, BOOL unused', reload)
     set('SetPedCurrentWeaponVisible', 'void', 'Ped ped, BOOL visible, BOOL deselect, BOOL p3, BOOL p4', (handle: number, on: boolean) => kept.set(of(handle), 'weaponHidden', !on))
     set('HideHudComponentThisFrame', 'void', 'int id', (id: number) => void this.#hid.add(id))
+    set('SetHudComponentPosition', 'void', 'int id, float x, float y', (id: number, x: number, y: number) => void this.#moved.set(id, [x, y]))
+    set('GetHudComponentPosition', 'Vector3', 'int id', (id: number) => vector([...(this.#moved.get(id) ?? [0, 0]), 0]))
+    set('ResetHudComponentValues', 'void', 'int id', (id: number) => void this.#moved.delete(id))
     set('DisplayAmmoThisFrame', 'void', 'BOOL display', (on: boolean) => void (on ? this.#hid.delete(AMMO) : this.#hid.add(AMMO)))
 
     const power = (name: string, params: string, change: (value: number) => void) => set(name, 'void', params, (...args: number[]) => change(Math.max(0, args.at(-1)!)))

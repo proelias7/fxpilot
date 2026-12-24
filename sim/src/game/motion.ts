@@ -23,7 +23,6 @@ interface Track {
 
 /** O que só o client dono de um ped sabe do corpo dele, e o jogo conta aos outros. */
 export interface Posture {
-  readonly low: boolean
   /** A altura do chão embaixo dele, se ele está no ar. */
   readonly under: number | undefined
   /** A altura do chão dele, pisando nele ou no ar; sem valor para quem não está solto a pé. */

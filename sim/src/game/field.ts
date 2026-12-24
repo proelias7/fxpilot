@@ -58,6 +58,7 @@ export class Field {
   readonly #server: ResourceManager
   readonly #sides: () => Iterable<Side>
   readonly #time: () => number
+  readonly #owned = new WeakMap<ClientEntity, ClientEntity>()
   #marks: Mark[] = []
   #last = 0
 
@@ -87,7 +88,18 @@ export class Field {
   /** A mesma entidade no client que a move, com o que os scripts de lá puseram nela. */
   own(entity: ClientEntity | undefined): ClientEntity | undefined {
     if (entity?.owner === undefined || entity.objectId === undefined) return entity
-    return this.#side(entity.owner)?.manager.world!.byObjectId(entity.objectId)
+    const world = this.#side(entity.owner)?.manager.world
+    const known = this.#owned.get(entity)
+    // A procura olha todas as entidades do outro client, e o espelho pergunta por todas a cada frame.
+    if (known?.objectId === entity.objectId && world?.byHandle(known.handle) === known) return known
+    const own = world?.byObjectId(entity.objectId)
+    if (own !== undefined) this.#owned.set(entity, own)
+    return own
+  }
+
+  /** A hora do client de um player. */
+  clockOf(netId: number): number {
+    return this.#side(netId)?.manager.time() ?? 0
   }
 
   /** Como luta uma entidade que outro client move: só ele sabe. */

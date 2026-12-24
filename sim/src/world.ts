@@ -19,6 +19,7 @@ import { Combat } from './game/combat.ts'
 import { entities } from './game/entities.ts'
 import type { Field } from './game/field.ts'
 import { Motion, type Posture, type PostureOf } from './game/motion.ts'
+import { Mirror } from './game/mirror.ts'
 import { ofMenus, Pause } from './game/pause.ts'
 import { crouched, peds, ragdolled } from './game/peds.ts'
 import { colorOf, Radar } from './game/radar.ts'
@@ -26,7 +27,7 @@ import { screen } from './game/screen.ts'
 import { Tasks } from './game/tasks.ts'
 import { glassAt, vehicles } from './game/vehicles.ts'
 import { weapons } from './game/weapons.ts'
-import { inside } from './game/wounds.ts'
+import { fallen, inside } from './game/wounds.ts'
 import { type Box, type ModelNames, vehicleBox, vehicleModel } from './models.ts'
 import { mappedKey } from './keys.ts'
 import { adapt, before, callerOf, contextSetterOf, kept, setterOf, vector } from './natives.ts'
@@ -123,6 +124,7 @@ export class Body {
   readonly #map: GameMap
   readonly #motion: Motion
   readonly #postureOf: PostureOf
+  readonly #mirror: Mirror
   readonly #tasks = new Map<ClientEntity, Task>()
   readonly #errands: Tasks
   readonly #rays = new Map<number, RayHit | undefined>()
@@ -156,6 +158,7 @@ export class Body {
     this.#map = map
     this.#postureOf = (netId) => playerOf(netId)?.posture
     this.#motion = new Motion(this.#world, this.#postureOf)
+    this.#mirror = new Mirror(client, field)
     this.scene = new Scene(client, map, this.#motion, playerOf, outfits)
     this.drawn = new Drawn(client, this.scene)
     missing(client)
@@ -181,7 +184,6 @@ export class Body {
       field,
       solid: (from, to, skip) => this.#solid(from, to, skip),
       place: (entity) => [...this.#motion.place(entity)],
-      low: (entity) => crouched(entity) || (entity.owner !== undefined && playerOf(entity.owner)?.posture?.low === true),
       goTo: (ped, to, pace) => this.#route(ped, to, pace, true),
       walking: (ped) => this.#tasks.has(ped),
       stop: (ped) => {
@@ -202,6 +204,7 @@ export class Body {
     })
     this.radar = new Radar(client, this.scene, this.pause, texture)
     before(client, 'HideHudAndRadarThisFrame', () => this.combat.hide())
+    before(client, 'DisplayHud', (on: boolean) => void (this.combat.hud = on))
     // O radar olha só para a máscara dele; as outras são dos modelos.
     before(client, 'AddReplaceTexture', (dict: string | null, name: string | null, ...by: [string | null, string | null]) => this.drawn.pictures.replace(dict, name, by))
     before(client, 'RemoveReplaceTexture', (dict: string | null, name: string | null) => this.drawn.pictures.replace(dict, name))
@@ -214,7 +217,7 @@ export class Body {
   /** Como o player está, para os outros clients. */
   get posture(): Posture {
     const ped = this.#world.playerPed
-    return { low: crouched(ped), under: this.#under, floor: loose(ped) && ped.vehicle === undefined ? this.floor : undefined }
+    return { under: this.#under, floor: loose(ped) && ped.vehicle === undefined ? this.floor : undefined, hidden: !ped.visible }
   }
 
   /** O chão do player: o que ele pisa ou, no ar, o que está embaixo dele. */
@@ -257,6 +260,7 @@ export class Body {
     this.#last = now
     this.#frame++
     this.#seconds = seconds
+    this.#mirror.turn()
     this.drawn.turn()
     this.radar.turn()
     this.scene.turn(seconds)
@@ -835,8 +839,8 @@ export function describeWorld(
       // O nome do que alguém leva ficaria por cima dele.
       model: type === 'ped' || carried(entity) ? '' : (models.of(entity.model) ?? ''),
       plate: entity.plate.trim(),
-      hidden: !entity.visible || entity.alpha === 0,
-      dead: type === 'ped' && entity.health < 100,
+      hidden: scene.hides(entity),
+      dead: type === 'ped' && fallen(entity, client.time()),
       inside: entity.vehicle !== undefined,
     }
   })

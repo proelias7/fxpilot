@@ -9,6 +9,7 @@ import { vehicleBox, vehicleModel } from '../models.ts'
 import { kept, setterOf } from '../natives.ts'
 import { hash } from './arsenal.ts'
 import type { Blow, Field } from './field.ts'
+import { ragdolled } from './peds.ts'
 import { DEFAULT_BOX, partOf, placeOfPart, TWO_WHEELS } from './vehicles.ts'
 
 /** O que cada tipo de explosão do jogo tem de diferente: até onde vai, em metros, e quanto tira no meio dela. */
@@ -25,6 +26,9 @@ const TYRES = [[0, 'wheel_lf'], [1, 'wheel_rf'], [4, 'wheel_lr'], [5, 'wheel_rr'
 const TYRE = 0.38
 /** Quanto do dano de um golpe de mão um veículo sente. */
 const DENT = 0.2
+
+/** Se um ped está no chão: morto, ou caído sem controle do corpo, como fica quem os servidores mantêm desacordado. */
+export const fallen = (ped: ClientEntity, now: number): boolean => ped.health < PED_DEATH_HEALTH || ragdolled(ped, now)
 
 /** O raio de uma explosão, para desenhá-la. */
 export const radiusOf = (type: number): number => (WEAK[type] ?? [RADIUS])[0]
