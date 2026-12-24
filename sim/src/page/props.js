@@ -57,10 +57,10 @@ void main() {
 /** Quantas imagens dos scripts ficam na placa. */
 const KEPT = 32
 
-/** @typedef {{ model: number, state: 'loading' | 'ready' | 'missing', dicts: number[], parts: any[], textures: WebGLTexture[], bytes: number, used: number, planes?: Promise<void> }} Shape */
+/** @typedef {{ model: string, state: 'loading' | 'ready' | 'missing', dicts: number[], parts: any[], textures: WebGLTexture[], bytes: number, used: number, planes?: Promise<void> }} Shape */
 /** Uma textura que um script trocou (AddReplaceTexture): o .ytd ou o modelo dela, o nome, e a imagem que entrou no lugar.
  * @typedef {{ dict: number, name: string, image: string }} Swap */
-/** @type {Map<number, Shape>} */
+/** @type {Map<string, Shape>} */
 const shapes = new Map()
 /** @type {WebGL2RenderingContext | null | undefined} */
 let gl

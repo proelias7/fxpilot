@@ -674,7 +674,7 @@ export function describeWorld(
       z: cm(entity.z),
       heading: Math.round(headingOf(entity.rotation)),
       box: boxOf(entity),
-      ...(type === 'object' ? { m: entity.rotation.map((value) => Math.round(value * 1e4) / 1e4), shape: knownBox(entity) === undefined ? 0 : entity.model >>> 0, alpha: entity.alpha / 255 } : {}),
+      ...(type === 'object' ? { m: entity.rotation.map((value) => Math.round(value * 1e4) / 1e4), shape: knownBox(entity) === undefined ? '' : props.nameOf(entity.model), alpha: entity.alpha / 255 } : {}),
       name: entity === ped ? name : (names.get(entity) ?? ''),
       // O nome do que alguém leva ficaria por cima dele.
       model: type === 'ped' || carried(entity) ? '' : (models.of(entity.model) ?? ''),
@@ -699,7 +699,7 @@ export function describeWorld(
       y: cm(y!),
       z: cm(z!),
       heading: 0,
-      ...(type === 'object' ? { m: [...IDENTITY], shape: 0, alpha: 1 } : {}),
+      ...(type === 'object' ? { m: [...IDENTITY], shape: '', alpha: 1 } : {}),
       box: (type === 'vehicle' ? vehicleBox(entity.state.model) : undefined) ?? [-0.5, -0.5, 0, 0.5, 0.5, 1],
       name: player ?? '',
       model: type === 'ped' ? '' : (models.of(entity.state.model) ?? ''),

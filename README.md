@@ -378,7 +378,7 @@ Every game, NUI, server, log and database tool takes `env`, and acts on the emul
 
 1. `game_connect` starts it and joins. `player: 2`, `3` or `4` joins another player, up to four.
 2. Use the same tools you would use on the game. For the real one, pass `env: "game"`.
-3. After editing a script, `server_command` with `restart <resource>` reads it from disk again.
+3. After editing a script, `server_command` with `restart <resource>` reads it from disk again. For a model or texture in a `stream` folder, `refresh` is enough: objects already in the scene change too.
 4. `env_control` with `target: sim` starts, stops or restarts it. It is not part of `all`.
 
 What it does:
