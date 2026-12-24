@@ -79,7 +79,7 @@ impl Bridge {
         // No simulador a bridge já sobe com ele: se não responde, ele é que não está no ar.
         if self.cfg.simulated {
             bail!(
-                "o simulador em {} não respondeu; suba-o com env_control (sim, start) ou game_connect com env \"sim\"",
+                "o simulador em {} não respondeu; suba-o com env_control (sim, start) ou game_connect. Para agir no FiveM e no servidor de verdade, passe env \"game\"",
                 self.cfg.server.endpoint
             );
         }

@@ -57,7 +57,7 @@ export default function UpdateBar({ status }: { status: Status | null }) {
     }
   };
 
-  const owned = status ? Object.values(status).some((p) => p.running && p.owned) : false;
+  const owned = status ? Object.values(status).some((p) => typeof p === "object" && p.running && p.owned) : false;
   const restart = async () => {
     setRestarting("Restarting fxpilot…");
     try {
