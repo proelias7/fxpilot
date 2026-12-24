@@ -288,7 +288,8 @@ export class Simulator {
     const folders = simulator.#started().map(({ path }) => path)
     learnVehicles(folders)
     learnWeapons(folders)
-    props.learn(() => simulator.#started().map(({ path }) => path))
+    // Uma resource parada ainda diz como é o modelo que o script de outra cria.
+    props.learn(() => [...simulator.#started(), ...simulator.#placed([...engine.server.resources])].map(({ path }) => path))
     simulator.#survey(false)
     simulator.started.seedErrors.push(...seedErrors)
     simulator.started.resources = simulator.#started().length
@@ -304,9 +305,12 @@ export class Simulator {
 
   /** Resources no ar (e, com `starting`, as que estão subindo), com a pasta delas no disco. */
   #started(starting = false): { name: string; path: string }[] {
-    return [...this.engine.server.resources]
-      .filter(({ state }) => state === 'started' || (starting && state === 'starting'))
-      .map(({ name, path }) => ({ name, path: join(this.#options.dir, normalizePath(path)) }))
+    return this.#placed([...this.engine.server.resources].filter(({ state }) => state === 'started' || (starting && state === 'starting')))
+  }
+
+  /** Resources com o caminho delas no disco. */
+  #placed(resources: readonly { name: string; path: string }[]): { name: string; path: string }[] {
+    return resources.map(({ name, path }) => ({ name, path: join(this.#options.dir, normalizePath(path)) }))
   }
 
   /**

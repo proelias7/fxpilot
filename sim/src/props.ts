@@ -23,13 +23,15 @@ export class Props {
   #index: Index | undefined
   readonly #boxes = new Map<number, Box | undefined>()
 
-  /** De onde vêm as pastas das resources, das que mandam mais para as que mandam menos; os arquivos só são procurados quando aparece o primeiro objeto. */
+  /** De onde vêm as pastas das resources, das que mandam mais para as que mandam menos. */
   learn(folders: () => readonly string[]): void {
     this.#folders = folders
     this.forget()
+    // Já: procurar no meio do jogo pararia todos os players por um instante.
+    this.#files()
   }
 
-  /** Os arquivos ou as resources mudaram: procura tudo de novo. */
+  /** Os arquivos ou as resources mudaram: procura tudo de novo quando alguém perguntar. */
   forget(): void {
     this.#index = undefined
     this.#boxes.clear()
@@ -92,7 +94,7 @@ export class Props {
     if (this.#index !== undefined) return this.#index
     const files: Index['files'] = { ydr: new Map(), ydd: new Map(), yft: new Map(), ytd: new Map() }
     const archetypes = new Map<number, Archetype>()
-    for (const folder of this.#folders()) {
+    for (const folder of new Set(this.#folders())) {
       for (const [file, name, extension] of streamed(join(folder, 'stream'))) {
         // De dois com o mesmo nome vale o primeiro.
         if (extension !== 'ytyp') {
