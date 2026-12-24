@@ -8,6 +8,7 @@ import type { NativePointer } from '../engine/src/core/natives/types.ts'
 import type { Hit } from './geometry/collision.ts'
 import { type GameMap, PED_HEIGHT, STEP } from './geometry/map.ts'
 import type { Vec3 } from './geometry/rsc.ts'
+import type { Mask } from './geometry/textures.ts'
 import { Drawn } from './drawn.ts'
 import { learnControls } from './controls.ts'
 import { Actions } from './game/actions.ts'
@@ -16,6 +17,7 @@ import { entities } from './game/entities.ts'
 import { Motion } from './game/motion.ts'
 import { ofMenus, Pause } from './game/pause.ts'
 import { crouched, peds, ragdolled } from './game/peds.ts'
+import { colorOf, Radar } from './game/radar.ts'
 import { screen } from './game/screen.ts'
 import { vehicles } from './game/vehicles.ts'
 import { weapons } from './game/weapons.ts'
@@ -80,6 +82,7 @@ export class Body {
   readonly scene: Scene
   readonly pause: Pause
   readonly actions: Actions
+  readonly radar: Radar
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
@@ -103,7 +106,7 @@ export class Body {
   /** Duração do último frame. */
   #seconds = 1 / 60
 
-  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf) {
+  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, texture: (dict: string, name: string) => Mask | undefined) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
@@ -127,6 +130,7 @@ export class Body {
       stop: (ped) => this.#stop(ped),
       jump: () => this.#jump(),
     })
+    this.radar = new Radar(client, this.scene, this.pause, texture)
     const tick = this.#world.tick.bind(this.#world)
     // Quem está caído não anda, nem quem está no menu de pausa ou na porta de um carro.
     this.#world.tick = (now, keysInGame = true) =>
@@ -168,6 +172,7 @@ export class Body {
     this.#last = now
     this.#seconds = seconds
     this.drawn.turn()
+    this.radar.turn()
     this.scene.turn(seconds)
     // Antes do menu: a tecla que o fecha não é de mais ninguém.
     this.actions.turn(now, this.pause.open)
@@ -530,13 +535,6 @@ function rayBox(entity: ClientEntity, [x0, y0, z0, x1, y1, z1]: Box, from: Vec3,
 }
 
 /** Cor de cada blip do jogo que os scripts mais usam, pelo número dela. */
-const BLIP_COLORS: Record<number, string> = {
-  0: '#fefefe', 1: '#e03232', 2: '#71cb71', 3: '#5db6e5', 4: '#fefefe', 5: '#eec64e', 6: '#c25050', 7: '#9c6eaf', 8: '#fe7ac3', 9: '#f59d79',
-  11: '#abedab', 17: '#ff8555', 18: '#a5dcff', 25: '#2a8b4a', 26: '#7ac3fe', 27: '#b36ef7', 29: '#475da5', 30: '#2f5c73', 38: '#2c6db8',
-  40: '#4c4c4c', 43: '#b0eeaf', 46: '#ecf029', 47: '#f59629', 48: '#f644a5', 49: '#c93e3e', 50: '#896ce2', 57: '#5db6e5', 59: '#e03232',
-  60: '#eec64e', 66: '#eec64e', 69: '#71cb71', 81: '#f59629',
-}
-
 const cm = (value: number) => Math.round(value * 100) / 100
 
 /** Onde o player está, e se ali algum mapa diz o que é chão e o que é parede. */
@@ -552,7 +550,7 @@ export function placeOf(client: ResourceManager, map: GameMap) {
 export function describeWorld(
   engine: Engine,
   client: ResourceManager,
-  { drawn, scene, pause }: Body,
+  { drawn, scene, pause, radar }: Body,
   name: string,
   players: ReadonlyMap<number, string>,
   map: GameMap,
@@ -619,14 +617,15 @@ export function describeWorld(
     paused: pause.open,
     fade: Math.round(world.screen.level(client.time()) * 100) / 100,
     entities,
-    blips: [...world.blips.all].map((blip) => ({
+    blips: [...world.blips.all].filter((blip) => blip !== radar.north).map((blip) => ({
       x: blip.coords[0],
       y: blip.coords[1],
       name: blip.name ?? '',
-      color: BLIP_COLORS[blip.colour] ?? '#ffd166',
+      color: colorOf(blip),
       radius: blip.shape.kind === 'radius' ? blip.shape.radius : 0,
     })),
     drawn: drawn.describe(),
+    radar: radar.describe(),
     scene: scene.describe(),
     ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, feet, radius) } }),
   }

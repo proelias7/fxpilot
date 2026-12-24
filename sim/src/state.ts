@@ -48,11 +48,6 @@ export function missing(client: ResourceManager): void {
     return handle
   })
 
-  let bigmap = { on: false, full: false }
-  set('SetBigmapActive', 'void', 'BOOL on, BOOL full', (on: boolean, full: boolean) => void (bigmap = { on, full }))
-  set('IsBigmapActive', 'BOOL', '', () => bigmap.on)
-  set('IsBigmapFull', 'BOOL', '', () => bigmap.on && bigmap.full)
-
   // Decorators: valores presos a uma entidade, só depois de registrados com o tipo.
   const types = new Map<string, number>()
   const decors = new WeakMap<ClientEntity, Map<string, number | boolean>>()
