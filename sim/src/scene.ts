@@ -7,6 +7,7 @@ import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import { Attachments } from './game/attachments.ts'
 import { crouched } from './game/peds.ts'
+import { playing } from './game/anims.ts'
 import type { Motion, Posture } from './game/motion.ts'
 import { placeOfPart, placeOfSeat } from './game/vehicles.ts'
 import { fallen } from './game/wounds.ts'
@@ -305,6 +306,7 @@ export class Scene {
       air: Math.round(this.#motion.air(entity) * 1000) / 1000,
       landing: Math.round(this.#motion.landing(entity) * 100) / 100,
       low: crouched(entity),
+      ...playing(entity, this.#client.time()),
       ...this.armed(entity),
       female: entity.model === FEMALE,
       player: owner?.number,

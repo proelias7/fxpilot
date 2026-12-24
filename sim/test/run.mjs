@@ -1428,7 +1428,7 @@ await test('cada tela mostra o outro player como a dele: caído, desacordado, de
   // Um de frente para o outro, cada um na câmera dos dois.
   const place = (who) => `SetEntityCoordsNoOffset(PlayerPedId(), ${who === 1 ? '900.0, 900.0' : '901.5, 903.0'}, 31.0, false, false, false) SetEntityHeading(PlayerPedId(), ${who === 1 ? 0 : 180}.0) SetGameplayCamRelativeHeading(0.0) `
   for (const player of [1, 2]) await lua(place(player), { player })
-  const drawn = (actor) => actor && Object.fromEntries(['dead', 'low', 'hidden', 'alpha', 'weapon', 'reloading', 'female', 'outfit', 'player', 'model'].map((key) => [key, actor[key]]).concat([['mira', actor.aim !== undefined], ['noAr', actor.air > 0.2], ['anda', actor.sway > 0.5]]))
+  const drawn = (actor) => actor && Object.fromEntries(['dead', 'low', 'hidden', 'alpha', 'weapon', 'reloading', 'female', 'outfit', 'player', 'model'].map((key) => [key, actor[key]]).concat([['toca', actor.anim && [actor.anim.dict, actor.anim.name, actor.anim.flags, actor.anim.rate]], ['mira', actor.aim !== undefined], ['noAr', actor.air > 0.2], ['anda', actor.sway > 0.5]]))
   const carOf = (scene) => scene.actors.filter(({ type }) => type === 'vehicle').map(({ paint, doors, model }) => ({ paint, doors, model }))
   /** O que a tela de quem faz e a de quem vê mostram de quem faz, e o que os scripts dos dois leem dele. */
   const views = async (who) => {
@@ -1452,7 +1452,7 @@ await test('cada tela mostra o outro player como a dele: caído, desacordado, de
     'morto': ['SetEntityHealth(PlayerPedId(), 0)', { dead: true }],
     'de volta': ['NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) ClearPedTasksImmediately(PlayerPedId()) RemoveAllPedWeapons(PlayerPedId(), true)', { dead: false, weapon: undefined }],
     'ferido, com colete e outra roupa': ['SetEntityHealth(PlayerPedId(), 150) SetPedArmour(PlayerPedId(), 40) SetPedComponentVariation(PlayerPedId(), 11, 7, 0, 0)', {}],
-    'numa animação': ['TaskPlayAnim(PlayerPedId(), "mini@repair", "fixing_a_ped", 8.0, -8.0, -1, 1, 0.0, false, false, false)', {}, 3],
+    'numa animação': ['TaskPlayAnim(PlayerPedId(), "mini@repair", "fixing_a_ped", 8.0, -8.0, -1, 1, 1.0, false, false, false)', { toca: ['mini@repair', 'fixing_a_ped', 1, 1] }, 3],
     'num cenário': ['ClearPedTasks(PlayerPedId()) TaskStartScenarioInPlace(PlayerPedId(), "WORLD_HUMAN_SMOKING", 0, true)', {}, 10],
     'agachado': ['ClearPedTasksImmediately(PlayerPedId()) SetPedStealthMovement(PlayerPedId(), true, "DEFAULT_ACTION")', { low: true }, 7],
     'congelado e sem colisão': ['SetPedStealthMovement(PlayerPedId(), false, "DEFAULT_ACTION") FreezeEntityPosition(PlayerPedId(), true) SetEntityCollision(PlayerPedId(), false, false)', { low: false }, 5],

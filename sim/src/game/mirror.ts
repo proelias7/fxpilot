@@ -1,8 +1,9 @@
 import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
-import type { ClientEntity, PedAnim } from '../../engine/src/core/engine/world/client.ts'
+import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf } from '../../engine/src/core/engine/world/entity.ts'
 import { VehicleParts } from '../../engine/src/core/engine/world/vehicle.ts'
 import { kept } from '../natives.ts'
+import type { Playing } from './anims.ts'
 import type { Field } from './field.ts'
 
 type Values = Record<string, unknown>
@@ -70,7 +71,7 @@ export class Mirror {
     const ahead = this.#client.time() - this.#field.clockOf(entity.owner!)
     changed(last, 'ragdoll', kept.get(own, 'ragdoll', 0), (until) => kept.set(entity, 'ragdoll', until + ahead))
     for (const slot of ['anim', 'secondaryAnim'] as const) {
-      changed<PedAnim | undefined>(last, slot, own[slot], (anim) => (entity[slot] = anim && { ...anim, until: anim.until + ahead }))
+      changed(last, slot, own[slot] as Playing | undefined, (anim) => (entity[slot] = anim && ({ ...anim, until: anim.until + ahead, start: anim.start + ahead } as Playing)))
     }
   }
 }
