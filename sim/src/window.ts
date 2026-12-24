@@ -81,7 +81,8 @@ async function openWindows(app: string, port: number, profile: string): Promise<
     async open(name) {
       const window = await new Promise<number>((resolve, reject) => {
         waiting.set(name, { resolve, reject })
-        setTimeout(() => reject(new Error('não abriu em 20 s')), 20_000).unref()
+        // A partida do servidor prende esta thread: a resposta pode ter chegado e ainda não ter sido lida.
+        setTimeout(() => setImmediate(() => reject(new Error('não abriu em 20 s'))), 20_000).unref()
         child.stdin.write(`open ${name} ${BLANK}${name}\n`)
       })
       let target: Target | undefined
@@ -258,13 +259,42 @@ export class Browser {
   /** Páginas abertas ou abrindo. */
   #pages = 0
   #opened = 0
+  /** A página de quem ainda vai entrar. */
+  #early: { readonly player: number; readonly page: Promise<Page> } | undefined
 
   constructor(options: BrowserOptions) {
     this.#options = options
     this.#headless = options.app === undefined
   }
 
-  async open(player: number): Promise<Page> {
+  /**
+   * Já abre a página de um player que vai entrar assim que o servidor subir: a janela leva segundos, e o servidor também.
+   * Espera só o pedido sair, porque a partida do servidor ocupa esta thread.
+   */
+  async prepare(player: number): Promise<void> {
+    const page = this.#open(player)
+    // O erro é de quem a pedir.
+    page.catch(() => {})
+    this.#early = { player, page }
+    await Promise.race([this.#shell?.catch(() => {}), sleep(1000)])
+    await sleep(0)
+  }
+
+  open(player: number): Promise<Page> {
+    const early = this.#early
+    if (early?.player !== player) return this.#open(player)
+    this.#early = undefined
+    return early.page
+  }
+
+  /** O emulador está parando: fecha a página que ninguém chegou a usar. */
+  async close(): Promise<void> {
+    const early = this.#early
+    this.#early = undefined
+    await early?.page.then((page) => page.close(), () => {})
+  }
+
+  async #open(player: number): Promise<Page> {
     this.#pages++
     let left = false
     const leave = async () => {

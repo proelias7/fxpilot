@@ -3,7 +3,8 @@
 <meta charset="utf-8">
 <title>fxpilot: jogo emulado</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #14161a }
+  html, body { margin: 0; height: 100%; overflow: hidden }
+  html { background: #14161a }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none }
   canvas.still { cursor: default }
   /* Para as NUIs a tela tem sempre 1920 x 1080: numa janela menor elas encolhem inteiras (root.js). */
@@ -13,7 +14,9 @@
   }
   /* O mouse só é da NUI que um script pôs em foco (SetNuiFocus). */
   iframe.focused { pointer-events: auto }
-  .bare iframe { opacity: 0; pointer-events: none }
+  .bare iframe:not(.dui) { opacity: 0; pointer-events: none }
+  /* Uma página usada como textura fica do tamanho que o script pediu, onde ele a desenha (duis.js). */
+  iframe.dui { scale: none }
   /* A loading screen cobre tudo; fechada pelos scripts, só segue à vista de quem está olhando (root.js). */
   iframe[name="loadingScreen"] { z-index: 2147483646 }
   iframe.closing { pointer-events: none }

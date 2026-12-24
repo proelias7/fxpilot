@@ -1,8 +1,14 @@
 import type { NuiFrame, NuiResponse } from '../engine/src/core/engine/index.ts'
+import duis from './page/duis.js?raw'
 import figure from './page/figure.js?raw'
 import page from './page/game.html?raw'
 import ground from './page/ground.js?raw'
+import hud from './page/hud.js?raw'
+import markers from './page/markers.js?raw'
+import pictures from './page/pictures.js?raw'
 import plan from './page/plan.js?raw'
+import planes from './page/planes.js?raw'
+import props from './page/props.js?raw'
 import radar from './page/radar.js?raw'
 import root from './page/root.js?raw'
 import scene from './page/scene.js?raw'
@@ -12,6 +18,7 @@ import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
+import { props as models } from './props.ts'
 import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
 
 /** Metros à volta do player cujas paredes a página desenha. */
@@ -22,7 +29,9 @@ export const UNWATCHED = 3000
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
 const JSON_TYPE = [{ name: 'Content-Type', value: 'application/json' }]
-const SCRIPTS: Record<string, string> = { 'figure.js': figure, 'ground.js': ground, 'icons.js': icons, 'plan.js': plan, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles }
+const SCRIPTS: Record<string, string> = {
+  'duis.js': duis, 'figure.js': figure, 'ground.js': ground, 'hud.js': hud, 'icons.js': icons, 'markers.js': markers, 'pictures.js': pictures, 'plan.js': plan, 'planes.js': planes, 'props.js': props, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles,
+}
 
 /** O que o CEF do FiveM dá às páginas, e o que o simulador precisa saber de cada uma: o teclado e o mouse chegam direto a elas. */
 const FRAME_SCRIPT = `(() => {
@@ -103,7 +112,52 @@ const FRAME_SCRIPT = `(() => {
   window.addEventListener('keydown', (event) => {
     if (/^F\\d+$/.test(event.key) || (event.ctrlKey && !event.altKey && !/^[azyxcv]$/i.test(event.key) && event.key.length === 1)) event.preventDefault()
   })
-  if (window.parent !== window && window.parent === window.top) {
+  // Uma página de CreateDui é uma textura (duis.js): nenhum clique de verdade chega a ela, só os que o script manda.
+  if (window.name.startsWith('dui:') && window.parent === window.top) {
+    let solid = false
+    const opaque = (element) => {
+      if (!element) return false
+      const { backgroundColor, backgroundImage } = getComputedStyle(element)
+      return backgroundImage !== 'none' || !/^transparent$|, 0(\\.\\d+)?\\)$/.test(backgroundColor)
+    }
+    const look = () => {
+      const now = opaque(document.body) || opaque(document.documentElement)
+      if (now !== solid) window.top.postMessage({ __solid: (solid = now) }, '*')
+    }
+    window.addEventListener('load', () => {
+      look()
+      // O estilo pode vir de um script, ou mudar com uma mensagem.
+      setInterval(look, 500)
+    })
+    let pressed
+    const at = { clientX: 0, clientY: 0 }
+    const make = (Event, type, target, more) => target.dispatchEvent(new Event(type, { bubbles: true, cancelable: true, composed: true, view: window, ...at, ...more }))
+    const mouse = ({ type, button, x, y }) => {
+      if (type !== 'wheel') Object.assign(at, { clientX: x, clientY: y })
+      const target = document.elementFromPoint(at.clientX, at.clientY) ?? document.documentElement
+      if (type === 'wheel') {
+        // No jogo os valores crescem para cima e para a esquerda.
+        const [deltaX, deltaY] = [-x, -y]
+        if (!make(WheelEvent, 'wheel', target, { deltaX, deltaY })) return
+        let moved = target
+        while (moved.parentElement && moved.scrollHeight <= moved.clientHeight) moved = moved.parentElement
+        return moved.scrollBy(deltaX, deltaY)
+      }
+      const which = { left: 0, middle: 1, right: 2 }[button] ?? 0
+      const more = { button: which, buttons: type === 'down' ? [1, 4, 2][which] : 0 }
+      make(PointerEvent, 'pointer' + type, target, { ...more, pointerId: 1, isPrimary: true, pointerType: 'mouse' })
+      make(MouseEvent, 'mouse' + type, target, more)
+      if (type === 'down') {
+        pressed = target
+        target.closest('input, textarea, select, button, [tabindex]')?.focus()
+      } else if (type === 'up' && pressed === target) which === 0 ? make(MouseEvent, 'click', target, more) : which === 2 && make(MouseEvent, 'contextmenu', target, more)
+    }
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.top || event.data?.__mouse === undefined) return
+      event.stopImmediatePropagation()
+      mouse(event.data.__mouse)
+    }, true)
+  } else if (window.parent !== window && window.parent === window.top) {
     const resource = window.name
     window.GetParentResourceName = () => resource
     let at
@@ -256,6 +310,9 @@ export class Screen {
     }
     const create = (frame: NuiFrame) => tell({ type: 'create', name: frame.resource, url: hosted(frame.url) })
     for (const frame of nui.frames) create(frame)
+    const { duis } = this.#client.body.drawn.pictures
+    duis.onEvent = (event) => tell({ type: 'dui', event: 'url' in event ? { ...event, url: hosted(event.url) } : event })
+    for (const page of duis.pages) duis.onEvent({ do: 'open', ...page })
     nui.onCreate.connect(create)
     nui.onDestroy.connect((name) => tell({ type: 'destroy', name }))
     nui.onMessage.connect((name, json) => tell({ type: 'message', name, json }))
@@ -303,10 +360,10 @@ export class Screen {
     this.#tell({ ...view, type: 'view' })
   }
 
-  /** JPEG (base64) da tela inteira: as NUIs sobre o mundo. */
-  shoot(): Promise<string> {
+  /** JPEG (base64) da tela inteira: as NUIs sobre o mundo ou, sem `interfaces`, só o cenário. */
+  shoot(interfaces = true): Promise<string> {
     return this.#alone(async () => {
-      await this.#run('__shoot(true)')
+      await this.#run(`__shoot(true, ${interfaces})`)
       try {
         const { data } = (await this.#call('Page.captureScreenshot', { format: 'jpeg', quality: 70 })) as { data: string }
         return data
@@ -314,11 +371,6 @@ export class Screen {
         await this.#run('__shoot(false)').catch(() => {})
       }
     })
-  }
-
-  /** JPEG (base64) do cenário simulado, sem a NUI. */
-  picture(): Promise<string> {
-    return this.#alone(async () => (await this.#run('__picture()')) as string)
   }
 
   #alone<T>(run: () => Promise<T>): Promise<T> {
@@ -455,10 +507,19 @@ export class Screen {
       if (file === 'root.html') return void (await fulfill(200, HTML, page))
       if (SCRIPTS[file] !== undefined) return void (await fulfill(200, SCRIPT, SCRIPTS[file]))
       if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
+      if (file.startsWith('prop/')) {
+        const shape = models.shapeOf(Number(file.slice(5)))
+        return void (await fulfill(shape === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], shape ?? ''))
+      }
       if (file === 'radar-mask') {
         const { mask } = this.#client.body.radar
         const size = mask === undefined ? '' : `${mask.width}x${mask.height}`
         return void (await fulfill(mask === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'X-Size', value: size }], mask?.alpha ?? ''))
+      }
+      if (file.startsWith('picture/')) {
+        const picture = this.#client.body.drawn.pictures.read(decodeURIComponent(file.slice(8)))
+        const size = picture?.size === undefined ? [] : [{ name: 'X-Size', value: picture.size.join('x') }, { name: 'X-Format', value: picture.format ?? 'rgba' }]
+        return void (await fulfill(picture === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }, ...size], picture?.bytes ?? ''))
       }
       if (file.startsWith('map/')) {
         const { url: at, token } = this.#options.map
@@ -488,7 +549,7 @@ export class Screen {
       }
       const picture = url.host === 'agent_bridge' && body.subarray(0, 24).toString().startsWith('{"action":"screenshot"')
       if (picture) {
-        const data = JSON.stringify({ data: await this.picture() })
+        const data = JSON.stringify({ data: await this.shoot(false) })
         return void (await fulfill(200, [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }], data))
       }
       response = await this.#simulator.request(this.#client, url.host, {

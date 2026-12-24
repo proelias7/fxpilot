@@ -2,7 +2,7 @@ import type { Engine, ResourceManager } from '../engine/src/core/engine/index.ts
 import type { ClientEntity, ClientWorld } from '../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/world/entity.ts'
 import { fromSector } from '../engine/src/core/engine/world/quantize.ts'
-import { apply, fromHeading, headingOf } from '../engine/src/core/engine/world/rotation.ts'
+import { apply, fromHeading, headingOf, IDENTITY } from '../engine/src/core/engine/world/rotation.ts'
 import { LuaVector } from '../engine/src/core/lua/index.ts'
 import type { NativePointer } from '../engine/src/core/natives/types.ts'
 import type { Hit } from './geometry/collision.ts'
@@ -10,28 +10,41 @@ import { type GameMap, PED_HEIGHT, STEP } from './geometry/map.ts'
 import type { Vec3 } from './geometry/rsc.ts'
 import type { Mask } from './geometry/textures.ts'
 import { Drawn } from './drawn.ts'
+import { learnControls } from './controls.ts'
+import { Actions } from './game/actions.ts'
 import { anims } from './game/anims.ts'
 import { entities } from './game/entities.ts'
-import { Motion } from './game/motion.ts'
+import { Motion, type Posture, type PostureOf } from './game/motion.ts'
 import { ofMenus, Pause } from './game/pause.ts'
-import { peds, ragdolled } from './game/peds.ts'
+import { crouched, peds, ragdolled } from './game/peds.ts'
 import { colorOf, Radar } from './game/radar.ts'
 import { screen } from './game/screen.ts'
 import { vehicles } from './game/vehicles.ts'
 import { weapons } from './game/weapons.ts'
-import { type Box, type ModelNames, vehicleBox } from './models.ts'
+import { type Box, type ModelNames, vehicleBox, vehicleModel } from './models.ts'
 import { mappedKey } from './keys.ts'
 import { adapt, before, kept, setterOf } from './natives.ts'
+import type { Outfits } from './outfits.ts'
+import { props } from './props.ts'
 import { type PlayerOf, Scene } from './scene.ts'
 import { missing } from './state.ts'
 
 const MOVE_X = 30
 const MOVE_Y = 31
 const GRAVITY = 9.8
+/** A velocidade com que um pulo sai do chão, em m/s: uns 0,9 m de altura. Agachado, anda-se à metade. */
+const LEAP = 4.2
+const CROUCHED = 0.5
 /** Metros por segundo de cada ritmo das tasks: 1 anda, 2 corre, 3 dispara. */
 const PACES = [1.4, 1.4, 5, 7]
 /** Metros em volta de alguém em pé, onde o chão dele vale para um lugar sem mapa. */
 const NEARBY = 30
+/** Sem mapa, dois players tão perto assim, em metros, pisam no mesmo chão; mais longe, ele pode ter subido ou descido. */
+const TOGETHER = 15
+/** Até quantos metros do chão algo solto se assenta nele, e a velocidade com que cai, em m/s. */
+const [SETTLES, SINKS] = [1.2, 4]
+/** Os veículos que não ficam no chão. */
+const ALOFT = new Set(['HELI', 'PLANE', 'BLIMP', 'BOAT', 'SUBMARINE', 'SUBMARINECAR', 'AMPHIBIOUS_AUTOMOBILE', 'AMPHIBIOUS_QUADBIKE', 'TRAIN'])
 /** Metros em volta do player, ou de onde um script pediu, em que o jogo tem a colisão carregada. */
 const LOADED = 300
 /** Flags dos shape tests: o que o raio pode acertar. */
@@ -49,12 +62,25 @@ const CARRIED: Box = [-0.12, -0.12, -0.1, 0.12, 0.12, 0.14]
 const carried = ({ type, attachedTo }: ClientEntity) =>
   entityTypeOf(type) === EntityType.object && attachedTo !== undefined && entityTypeOf(attachedTo.type) === EntityType.ped
 
-/** A caixa de uma entidade: a do modelo, se é um veículo do jogo, ou a do tipo. */
+/** Onde fica a base de uma entidade, a partir da origem dela: a de um objeto sem modelo conhecido é a própria origem. */
+const baseOf = ({ type, model }: ClientEntity): number =>
+  entityTypeOf(type) === EntityType.object ? (props.boxOf(model)?.[2] ?? 0) : ((entityTypeOf(type) === EntityType.vehicle ? vehicleBox(model)?.[2] : undefined) ?? BOXES[entityTypeOf(type)]![2])
+
+/** Se a gravidade vale para uma entidade. */
+const loose = ({ frozen, collision, attachedTo }: ClientEntity) => !frozen && collision && attachedTo === undefined
+/** Se um veículo é dos que ficam no chão, e nada o prende. */
+const grounded = (vehicle: ClientEntity) => loose(vehicle) && !ALOFT.has(vehicleModel(vehicle.model)?.kind ?? 'CAR')
+
+/** A caixa do modelo de uma entidade, se ele é um veículo do jogo ou veio numa resource. */
+const knownBox = ({ type, model }: ClientEntity): Box | undefined =>
+  entityTypeOf(type) === EntityType.vehicle ? (vehicleBox(model) ?? props.boxOf(model)) : entityTypeOf(type) === EntityType.object ? props.boxOf(model) : undefined
+
+/** A caixa de uma entidade: a do modelo ou, sem ela, a do tipo. */
 function boxOf(entity: ClientEntity): Box {
-  const type = entityTypeOf(entity.type)
-  if (carried(entity)) return CARRIED
-  const known = type === EntityType.vehicle ? vehicleBox(entity.model) : undefined
+  const known = knownBox(entity)
   if (known !== undefined) return known
+  if (carried(entity)) return CARRIED
+  const type = entityTypeOf(entity.type)
   const [w, l, low, high] = BOXES[type]!
   return [-w, -l, low, w, l, high]
 }
@@ -76,11 +102,13 @@ export class Body {
   readonly drawn: Drawn
   readonly scene: Scene
   readonly pause: Pause
+  readonly actions: Actions
   readonly radar: Radar
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
   readonly #motion: Motion
+  readonly #postureOf: PostureOf
   readonly #tasks = new Map<ClientEntity, Task>()
   readonly #rays = new Map<number, RayHit | undefined>()
   /** Onde os scripts pediram a colisão, os últimos. */
@@ -92,17 +120,23 @@ export class Body {
   #previous = new Map<number, number>()
   /** Para onde a câmera olhava quando o movimento injetado começou: "frente" é em relação a ela. */
   #camera = 0
+  /** A velocidade da queda, em m/s; na subida de um pulo, negativa. */
   #fall = 0
+  /** Um pulo em curso: a altura dos pés de onde ele saiu, que é o chão onde não há mapa, e a do ped no último frame. */
+  #leap: { readonly floor: number; z: number } | undefined
+  /** O chão embaixo do player, se ele está no ar. */
+  #under: number | undefined
   #last = 0
   /** Duração do último frame. */
   #seconds = 1 / 60
 
-  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, texture: (dict: string, name: string) => Mask | undefined) {
+  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, outfits: Outfits, texture: (dict: string, name: string) => Mask | undefined) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
-    this.#motion = new Motion(this.#world)
-    this.scene = new Scene(client, map, this.#motion, playerOf)
+    this.#postureOf = (netId) => playerOf(netId)?.posture
+    this.#motion = new Motion(this.#world, this.#postureOf)
+    this.scene = new Scene(client, map, this.#motion, playerOf, outfits)
     this.drawn = new Drawn(client, this.scene)
     missing(client)
     this.#controlsOf()
@@ -114,19 +148,43 @@ export class Body {
     entities(client, this.scene, { boxOf, nameOf })
     screen(client, this.scene)
     this.pause = new Pause(client)
+    this.actions = new Actions(client, {
+      map,
+      goTo: (ped, to) => this.#goTo(ped, to, 2, true),
+      walking: (ped) => this.#tasks.has(ped),
+      stop: (ped) => this.#stop(ped),
+      land: (vehicle, floor) => grounded(vehicle) && this.#rest(vehicle, Infinity, floor),
+      jump: () => this.#jump(),
+    })
     this.radar = new Radar(client, this.scene, this.pause, texture)
+    // O radar olha só para a máscara dele; as outras são dos modelos.
+    before(client, 'AddReplaceTexture', (dict: string | null, name: string | null, ...by: [string | null, string | null]) => this.drawn.pictures.replace(dict, name, by))
+    before(client, 'RemoveReplaceTexture', (dict: string | null, name: string | null) => this.drawn.pictures.replace(dict, name))
     const tick = this.#world.tick.bind(this.#world)
-    // Quem está caído não anda, nem quem está no menu de pausa.
-    this.#world.tick = (now, keysInGame = true) => this.#tick(now, () => tick(now, keysInGame && !this.pause.open && !ragdolled(this.#world.playerPed, now)))
+    // Quem está caído não anda, nem quem está no menu de pausa ou na porta de um carro.
+    this.#world.tick = (now, keysInGame = true) =>
+      this.#tick(now, () => this.actions.brake(() => tick(now, keysInGame && !this.pause.open && !this.actions.busy && !ragdolled(this.#world.playerPed, now))))
   }
 
-  /** Se o ped do player está no ar. */
+  /** Como o player está, para os outros clients. */
+  get posture(): Posture {
+    const ped = this.#world.playerPed
+    return { low: crouched(ped), under: this.#under, floor: loose(ped) && ped.vehicle === undefined ? this.floor : undefined }
+  }
+
+  /** O chão do player: o que ele pisa ou, no ar, o que está embaixo dele. */
+  get floor(): number {
+    return this.#under ?? this.#world.playerPed.z - PED_HEIGHT
+  }
+
+  /** Se o ped do player está caindo. */
   get falling(): boolean {
     return this.#fall > 0
   }
 
   #controlsOf(): void {
     const { input } = this.#world
+    learnControls(input)
     const bind = input.map.bind(input)
     input.map = (resource, command, description, mapper, key) => bind(resource, command, description, mapper, mapper.toLowerCase() === 'keyboard' ? mappedKey(key) : key)
     const { normal, pressed, justPressed, justReleased } = {
@@ -156,15 +214,18 @@ export class Body {
     this.drawn.turn()
     this.radar.turn()
     this.scene.turn(seconds)
+    // Antes do menu: a tecla que o fecha não é de mais ninguém.
+    this.actions.turn(now, this.pause.open)
     this.pause.turn(this.#world.input)
     const ped = this.#world.playerPed
     this.#previous = this.#controls
     this.#controls = this.#next
     this.#next = new Map()
-    const asked = this.pause.open ? ([0, 0] as const) : ([this.#controls.get(MOVE_X) ?? 0, this.#controls.get(MOVE_Y) ?? 0] as const)
+    const still = this.pause.open || this.actions.busy
+    const asked = still ? ([0, 0] as const) : ([this.#controls.get(MOVE_X) ?? 0, this.#controls.get(MOVE_Y) ?? 0] as const)
     const steering = asked[0] !== 0 || asked[1] !== 0
     // Pelo teclado, "frente" é para onde a câmera olha; com o mapa visto de cima na janela, o norte já é para cima.
-    const keyed = !steering && ped.vehicle === undefined && !this.scene.above
+    const keyed = !steering && !still && ped.vehicle === undefined && !this.scene.above
     const [x, y] = keyed ? [this.#world.input.normal(MOVE_X, false), this.#world.input.normal(MOVE_Y, false)] : asked
     const turned = x !== 0 || y !== 0
     if (turned) {
@@ -196,16 +257,26 @@ export class Body {
       else this.#drive(mover, from)
     }
     for (const [entity, task] of this.#tasks) this.#follow(entity, task, seconds)
+    this.#settle(seconds)
     if (mover === ped) this.#drop(ped, seconds)
-    this.#motion.turn(now)
+    else [this.#fall, this.#leap, this.#under] = [0, undefined, undefined]
+    this.#motion.turn(now, this.#under)
+    this.scene.lift(this.#leap === undefined ? 0 : Math.max(0, ped.z - PED_HEIGHT - this.#leap.floor), seconds)
   }
 
   /** Leva o ped de `from` a (x, y) com colisão. */
   #walk(ped: ClientEntity, from: Vec3, x: number, y: number): void {
+    if (crouched(ped)) {
+      ped.speed *= CROUCHED
+      ;[x, y] = [from[0] + (x - from[0]) * CROUCHED, from[1] + (y - from[1]) * CROUCHED]
+    }
     const feet: Vec3 = [from[0], from[1], from[2] - PED_HEIGHT]
     if (this.#map.empty || !ped.collision) return ped.moveTo(Math.fround(x), Math.fround(y), Math.fround(from[2]))
     const { at } = this.#map.walk(feet, x, y)
-    ped.moveTo(Math.fround(at[0]), Math.fround(at[1]), Math.fround(at[2] + PED_HEIGHT))
+    // No ar ele só sobe com o chão, não desce até ele.
+    const z = this.#leap !== undefined && ped === this.#world.playerPed ? Math.max(at[2], feet[2]) : at[2]
+    ped.moveTo(Math.fround(at[0]), Math.fround(at[1]), Math.fround(z + PED_HEIGHT))
+    if (this.#leap !== undefined && ped === this.#world.playerPed) this.#leap.z = ped.z
   }
 
   #drive(vehicle: ClientEntity, from: Vec3): void {
@@ -220,7 +291,7 @@ export class Body {
       return
     }
     const ground = this.#map.ground(vehicle.x, vehicle.y, from[2] + 1)
-    if (ground !== undefined) vehicle.moveTo(vehicle.x, vehicle.y, Math.fround(ground + 0.6))
+    if (ground !== undefined) vehicle.moveTo(vehicle.x, vehicle.y, Math.fround(ground - baseOf(vehicle)))
   }
 
   #follow(ped: ClientEntity, task: Task, seconds: number): void {
@@ -256,21 +327,90 @@ export class Body {
     if (this.#tasks.delete(ped)) ped.speed = 0
   }
 
+  #jump(): void {
+    const ped = this.#world.playerPed
+    if (this.#fall !== 0 || this.#leap !== undefined) return
+    this.#tasks.delete(ped)
+    this.#leap = { floor: ped.z - PED_HEIGHT, z: ped.z }
+    this.#fall = -LEAP
+  }
+
   #drop(ped: ClientEntity, seconds: number): void {
-    if (this.#map.empty || ped.frozen || !ped.collision || ped.attachedTo !== undefined) {
+    this.#under = undefined
+    // Um script o pôs noutro lugar no meio do pulo.
+    if (this.#leap !== undefined && this.#leap.z !== ped.z) [this.#fall, this.#leap] = [0, undefined]
+    if (!loose(ped)) {
       this.#fall = 0
+      this.#leap = undefined
       return
     }
     const feet = ped.z - PED_HEIGHT
-    const ground = this.#map.ground(ped.x, ped.y, feet + 0.55)
-    // Sem chão conhecido embaixo (o mapa base do GTA não está aqui), fica na altura em que o script o pôs.
-    if (ground === undefined || feet - ground < 0.02) {
-      if (ground !== undefined && ground !== feet) ped.moveTo(ped.x, ped.y, Math.fround(ground + PED_HEIGHT))
+    const ground = this.#map.ground(ped.x, ped.y, feet + 0.55) ?? this.#shared(ped, this.#leap?.floor ?? feet)
+    // Sem chão conhecido embaixo (o mapa base do GTA não está aqui) nem outro player por perto, fica na altura em que o script o pôs.
+    if (this.#fall >= 0 && feet - ground < 0.02) {
+      if (ground !== feet) ped.moveTo(ped.x, ped.y, Math.fround(ground + PED_HEIGHT))
       this.#fall = 0
+      this.#leap = undefined
       return
     }
+    this.#under = ground
     this.#fall += GRAVITY * seconds
-    ped.moveTo(ped.x, ped.y, Math.fround(Math.max(ground, feet - this.#fall * seconds) + PED_HEIGHT))
+    const next = feet - this.#fall * seconds
+    ped.moveTo(ped.x, ped.y, Math.fround((this.#fall < 0 ? next : Math.max(ground, next)) + PED_HEIGHT))
+    if (this.#leap !== undefined) this.#leap.z = ped.z
+  }
+
+  /**
+   * O chão de um player onde não há mapa, a partir da altura `floor` que se sabe dele. Os scripts põem cada um numa altura
+   * um pouco diferente, e no jogo todos cairiam no mesmo chão: aqui, quem está mais alto desce ao de quem está mais baixo.
+   */
+  #shared(ped: ClientEntity, floor: number): number {
+    let lowest = floor
+    for (const other of this.#world.entities) {
+      if (other.type !== NetObjType.player || other.owner === undefined || Math.hypot(other.x - ped.x, other.y - ped.y) > TOGETHER) continue
+      // A altura exata de quem é o dono dele: a da rede vem arredondada para baixo, e os dois desceriam para sempre.
+      const its = this.#postureOf(other.owner)?.floor
+      if (its !== undefined && floor - its < PED_HEIGHT) lowest = Math.min(lowest, its)
+    }
+    return lowest
+  }
+
+  /**
+   * Os carros e os peds deste client que os scripts criaram perto de alguém caem até o chão dele, ou sobem do meio dele.
+   * Quase todo script os cria na altura do player, que é a do meio do corpo.
+   */
+  #settle(seconds: number): void {
+    const { playerPed } = this.#world
+    for (const entity of this.#world.entities) {
+      if (entity.owner !== undefined || entity === playerPed || entity.vehicle !== undefined) continue
+      const type = entityTypeOf(entity.type)
+      if (type === EntityType.vehicle ? grounded(entity) : type === EntityType.ped && loose(entity)) this.#rest(entity, SINKS * seconds, this.#near(entity))
+    }
+  }
+
+  /** O chão de quem está mais perto de uma entidade, a pé e pouco acima ou abaixo da base dela. */
+  #near(entity: ClientEntity): number | undefined {
+    const base = entity.z + baseOf(entity)
+    let found: number | undefined
+    let near = TOGETHER
+    for (const other of this.#world.entities) {
+      const mine = other === this.#world.playerPed
+      if (other.type !== NetObjType.player || (!mine && other.owner === undefined)) continue
+      const distance = Math.hypot(other.x - entity.x, other.y - entity.y)
+      const floor = distance < near ? (mine ? this.posture : this.#postureOf(other.owner!))?.floor : undefined
+      if (floor !== undefined && Math.abs(base - floor) < SETTLES) [found, near] = [floor, distance]
+    }
+    return found
+  }
+
+  /** Leva a base de uma entidade até o chão, no máximo `most` metros de cada vez: o do mapa ou, sem ele, `floor`. */
+  #rest(entity: ClientEntity, most: number, floor: number | undefined): boolean {
+    const base = entity.z + baseOf(entity)
+    const ground = this.#map.ground(entity.x, entity.y, base + 1) ?? floor
+    if (ground === undefined || Math.abs(ground - base) >= SETTLES) return false
+    const left = ground - base
+    if (Math.abs(left) > 0.005) entity.moveTo(entity.x, entity.y, Math.fround(entity.z + Math.max(-most, Math.min(most, left))))
+    return true
   }
 
   /**
@@ -404,11 +544,15 @@ export class Body {
     set('GetGroundZAndNormalFor_3dCoord', 'BOOL', `${TO}, float* ground, Vector3* normal`, ground)
     const settle = (handle: number) => {
       const object = entity(handle)
-      const found = object && this.#map.ground(object.x, object.y, object.z + 1)
-      if (object !== undefined && found !== undefined) object.moveTo(object.x, object.y, Math.fround(found))
+      const found = object && (this.#map.ground(object.x, object.y, object.z + 1) ?? this.#near(object))
+      if (object !== undefined && found !== undefined) object.moveTo(object.x, object.y, Math.fround(found - baseOf(object)))
       return object !== undefined
     }
     for (const name of ['PlaceObjectOnGroundProperly', 'PlaceObjectOnGroundProperly_2']) set(name, 'BOOL', 'Object object', settle)
+    set('SetVehicleOnGroundProperly', 'BOOL', 'Vehicle vehicle', (handle: number) => {
+      const vehicle = entity(handle)
+      return vehicle !== undefined && this.#rest(vehicle, Infinity, this.#near(vehicle))
+    })
     set('GetEntityHeightAboveGround', 'float', 'Entity entity', (handle: number) => {
       const found = entity(handle)
       const below = found && this.#map.ground(found.x, found.y, found.z)
@@ -417,7 +561,8 @@ export class Body {
     // Scripts multiplicam por ela: com zero, a animação e o temporizador deles não andam.
     set('GetFrameTime', 'float', '', () => Math.fround(this.#seconds))
     set('IsPedFalling', 'BOOL', 'Ped ped', (handle: number) => entity(handle) === world.playerPed && this.falling)
-    set('IsEntityInAir', 'BOOL', 'Entity entity', (handle: number) => entity(handle) === world.playerPed && this.falling)
+    set('IsPedJumping', 'BOOL', 'Ped ped', (handle: number) => entity(handle) === world.playerPed && this.#leap !== undefined)
+    set('IsEntityInAir', 'BOOL', 'Entity entity', (handle: number) => entity(handle) === world.playerPed && (this.falling || this.#leap !== undefined))
 
     const start = (from: Vec3, to: Vec3, flags: number, ignore: number) => {
       // Um script que nunca lê o resultado não acumula raios.
@@ -506,7 +651,7 @@ export function placeOf(client: ResourceManager, map: GameMap) {
 export function describeWorld(
   engine: Engine,
   client: ResourceManager,
-  { drawn, scene, pause, radar }: Body,
+  { drawn, scene, pause, radar, floor }: Body,
   name: string,
   players: ReadonlyMap<number, string>,
   map: GameMap,
@@ -516,7 +661,6 @@ export function describeWorld(
 ) {
   const world = client.world!
   const ped = world.playerPed
-  const feet = ped.z - PED_HEIGHT
   const names = new Map([...world.players.values()].map(({ netId, name }) => [world.pedOf(netId), name]))
   const KIND: Record<number, 'ped' | 'vehicle' | 'object'> = { [EntityType.ped]: 'ped', [EntityType.vehicle]: 'vehicle', [EntityType.object]: 'object' }
   const entities = [...world.entities].map((entity) => {
@@ -530,6 +674,7 @@ export function describeWorld(
       z: cm(entity.z),
       heading: Math.round(headingOf(entity.rotation)),
       box: boxOf(entity),
+      ...(type === 'object' ? { m: entity.rotation.map((value) => Math.round(value * 1e4) / 1e4), shape: knownBox(entity) === undefined ? 0 : entity.model >>> 0, alpha: entity.alpha / 255 } : {}),
       name: entity === ped ? name : (names.get(entity) ?? ''),
       // O nome do que alguém leva ficaria por cima dele.
       model: type === 'ped' || carried(entity) ? '' : (models.of(entity.model) ?? ''),
@@ -554,6 +699,7 @@ export function describeWorld(
       y: cm(y!),
       z: cm(z!),
       heading: 0,
+      ...(type === 'object' ? { m: [...IDENTITY], shape: 0, alpha: 1 } : {}),
       box: (type === 'vehicle' ? vehicleBox(entity.state.model) : undefined) ?? [-0.5, -0.5, 0, 0.5, 0.5, 1],
       name: player ?? '',
       model: type === 'ped' ? '' : (models.of(entity.state.model) ?? ''),
@@ -566,7 +712,7 @@ export function describeWorld(
   // Objetos por baixo, depois veículos e peds; o player por cima de todos.
   const layer = { object: 0, vehicle: 1, ped: 2 }
   entities.sort((a, b) => Number(a.self) - Number(b.self) || layer[a.type] - layer[b.type])
-  const at = [ped.x, ped.y, feet] as const
+  const at = [ped.x, ped.y, floor] as const
   const seen = known?.length === 3 && Math.hypot(at[0] - known[0]!, at[1] - known[1]!) < 40 && Math.abs(at[2] - known[2]!) < 0.4
   return {
     ...placeOf(client, map),
@@ -583,6 +729,6 @@ export function describeWorld(
     drawn: drawn.describe(),
     radar: radar.describe(),
     scene: scene.describe(),
-    ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, feet, radius) } }),
+    ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, floor, radius) } }),
   }
 }
