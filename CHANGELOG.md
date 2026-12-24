@@ -40,7 +40,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Alterado
 
-- Interface: aparência de editor, em cartões arredondados. A barra do topo tem o modo (Emulator ou Game) de um lado e iniciar, reiniciar e parar tudo do outro. A lateral ficou mais estreita, recolhe até virar uma coluna de ícones, mostra o estado no próprio ícone e os botões de cada processo ao passar o mouse. O nome e a explicação de cada ícone aparecem na dica. O banco abre pelo ícone de tabela na linha Database, com ele rodando.
+- Interface: aparência de editor, em cartões arredondados. A barra do topo tem o modo (Emulator ou Game) de um lado e iniciar (sempre em destaque), reiniciar e parar tudo do outro. A lateral ficou mais estreita, recolhe até virar uma coluna de ícones, mostra o estado no próprio ícone e os botões de cada processo ao passar o mouse. O nome e a explicação de cada ícone aparecem na dica. O banco abre pelo ícone de tabela na linha Database, com ele rodando.
 - Interface: um clique na posição do player a copia como `x, y, z, h`. O aviso de lugar sem colisão saiu da barra dele: segue na legenda da captura que o agente vê.
 - Interface: os logs têm três abas (Server, Client e NUI) e, com mais de um player, os números escolhem de quem são. Filtro de erros, seguir e limpar viraram ícones.
 - Interface: Draw é um botão só, no pé da lateral. Congela todas as telas do preview de uma vez, e o agente recebe a do player em que você desenhou, ou a imagem inteira se desenhou em mais de uma. Nada mais fica por cima da tela do emulador: saíram o lápis e a etiqueta do player.

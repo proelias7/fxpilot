@@ -225,6 +225,40 @@ input {
   gap: 2px;
 }
 
+/* O play da barra da janela: o botão de maior destaque, sempre cheio. */
+.play {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 30px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #000;
+  cursor: pointer;
+  transition: background-color 150ms;
+}
+
+.play:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
+  background: var(--accent-hi);
+}
+
+.play:is([aria-disabled="true"], [aria-busy="true"]) {
+  cursor: default;
+}
+
+.play .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.play .spinner {
+  border-color: rgba(0, 0, 0, 0.25);
+  border-top-color: #000;
+}
+
 /* Escolha de um só: Emulator ou Game, Camera ou Map. */
 .modes,
 .seg {
@@ -1269,16 +1303,9 @@ html[data-view] #root {
 }
 
 .btn.small {
-  display: flex;
-  align-items: center;
-  gap: 5px;
   height: 28px;
   padding: 0 14px;
   font-size: 13px;
-}
-
-.btn.small:has(> .icon) {
-  padding-left: 10px;
 }
 
 .spinner {
