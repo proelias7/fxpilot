@@ -774,10 +774,11 @@ fn end_drawing(app: AppHandle, sent: bool, copied: bool, sent_to: Option<String>
     close_drawing(&app, DrawingEnded { sent, copied, sent_to, problem });
 }
 
-/// Cola a imagem copiada e o recado no app do Claude e envia; devolve o título da janela que recebeu.
+/// Cola o recado, em partes, no app do Claude (com `image`, antes dele a imagem copiada) e envia; devolve o título da
+/// janela que recebeu.
 #[tauri::command]
-async fn paste_in_chat(text: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || chat::send(&text)).await.map_err(|e| e.to_string())?
+async fn paste_in_chat(parts: Vec<String>, image: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || chat::send(&parts, image)).await.map_err(|e| e.to_string())?
 }
 
 /// Devolve a janela do game ao estilo, dono e posição originais.

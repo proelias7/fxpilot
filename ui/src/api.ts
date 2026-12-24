@@ -108,12 +108,16 @@ export const startDrawing = (player: Player) => invoke<void>("start_drawing", { 
 export const drawingFrame = () => invoke<ArrayBuffer>("drawing_frame");
 export const showDrawing = () => invoke<void>("show_drawing");
 export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", ended);
-/** Cola a imagem copiada e o texto no app do Claude e envia. Devolve o título da janela que recebeu. */
-export const pasteInChat = (text: string) => invoke<string>("paste_in_chat", { text });
-/** Marca o desenho como visto, para não voltar no resultado de uma tool. */
+/** Cola as partes do texto no app do Claude, antes delas a imagem copiada se `image`, e envia. Devolve o título da janela que recebeu. */
+export const pasteInChat = (parts: string[], image: boolean) => invoke<string>("paste_in_chat", { parts, image });
+/** Marca o desenho ou o trecho de log como visto, para não voltar no resultado de uma tool. */
 export const drawingDelivered = (id: string) => call<{ ok: boolean }>("/agent/result", "POST", { id, delivered: true });
 /** Entrega ao agente a imagem desenhada (JPEG em base64) e o recado. */
 export const sendDrawing = (player: Player, image: string, note: string) => call<{ ok: boolean; path: string; sent_to?: string | null }>(`/drawing?player=${player}`, "POST", { image, note });
+
+/** Entrega ao agente um trecho do log e o recado. `block`: o trecho com a origem dele, pronto para um chat. */
+export const sendLogExcerpt = (excerpt: { source: Source; env: Env; text: string; note: string }) =>
+  call<{ id: string; block: string; sent_to?: string | null }>("/log-excerpt", "POST", excerpt);
 
 export type UpdateState = "disabled" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "error";
 export type UpdateInfo = { current: string; latest: string | null; state: UpdateState; error: string | null; reason: string | null };

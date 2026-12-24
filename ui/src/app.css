@@ -800,6 +800,15 @@ html[data-view] #root {
   color: var(--accent-ink);
 }
 
+/* O trecho do log a que o recado se refere, enquanto o cursor está no recado. */
+::highlight(excerpt) {
+  background-color: rgba(247, 129, 53, 0.3);
+}
+
+.log-note {
+  z-index: 1;
+}
+
 .swatch {
   display: grid;
   place-items: center;
@@ -854,6 +863,7 @@ html[data-view] #root {
 
 /* Logs */
 .logs {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;

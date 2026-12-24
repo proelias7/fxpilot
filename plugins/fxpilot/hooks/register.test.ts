@@ -90,7 +90,7 @@ describe('fxpilot drawings', () => {
     expect(seen.results).toEqual([{ id: 'shot', delivered: true }])
     expect(seen.polls.length).toBe(3)
     expect(seen.tokens[0]).toBe('t0k')
-    expect(seen.polls[0]).toEqual({ session: 's1', title: 'server', active_at: 1000 })
+    expect(seen.polls[0]).toEqual({ session: 's1', title: 'server', active_at: 1000, logs: true })
   })
 
   test('a second session start stacks no second loop', async ($, on) => {
@@ -107,6 +107,25 @@ describe('fxpilot drawings', () => {
     await clock.advance(1000)
     expect(seen.results).toEqual([{ id: 'shot', delivered: false }])
     expect(seen.toasts.join()).toContain('user_drawing')
+  })
+
+  const LOG = { id: 'lines', kind: 'log', player: 1, note: 'why?', path: 'F:/x/fxpilot/drawings/lines.txt', text: 'why?\n\n[Sent from fxpilot: ...]\nboom\n[End of the log lines]' }
+
+  test('a log message is submitted as it came, as the person\'s', async ($, on) => {
+    const { seen, clock } = engine(on, { message: LOG })
+    await start($)
+    await clock.advance(3000)
+    expect(seen.submitted.map(s => s.text)).toEqual([LOG.text])
+    expect(seen.submitted[0]?.origin).toMatchObject({ kind: 'plugin', asUser: true })
+    expect(seen.results).toEqual([{ id: 'lines', delivered: true }])
+  })
+
+  test('a dropped log is reported undelivered, with its own toast', async ($, on) => {
+    const { seen, clock } = engine(on, { message: LOG, drop: true })
+    await start($)
+    await clock.advance(1000)
+    expect(seen.results).toEqual([{ id: 'lines', delivered: false }])
+    expect(seen.toasts.join()).toContain('your message did not get into the chat')
   })
 
   test('the desktop app, which reports no surface, gets the drawing', async ($, on) => {

@@ -405,6 +405,8 @@ Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude C
 
 If no conversation on this PC picks it up (you are talking to Claude in the cloud, or the plugin is not installed), fxpilot pastes the image and your message in the Claude desktop app window you used last and sends them. It takes the keyboard for a few seconds, never touches a draft you left in the chat, and tells you when it could not send. In that case the drawing stays pending and the agent reads it with `user_drawing`.
 
+Log lines work the same way: select them in the log panel, type in the balloon that opens next to them and press Enter. The agent gets the lines, which log they came from (server, client or NUI, player 1 or 2, simulator or real game) and your message. Ctrl+C still copies the selection.
+
 The plugin finds the daemon through `~/.fxpilot/daemons/<port>.json` (`%USERPROFILE%` on Windows), written when the daemon starts. It holds the local API token, so do not share it.
 
 A remote agent (for example one that reaches your PC through Portspace and runs `fxpilot mcp` or `fxpilot call`) has no plugin to receive prompts, so the drawing comes back in tool results instead:

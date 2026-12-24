@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { listen } from "@tauri-apps/api/event";
 import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
 import GameSlot from "./GameSlot";
+import LogNote, { useExcerpt } from "./LogNote";
 import SimSlot from "./SimSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
 import UpdateBar from "./Update";
@@ -153,7 +154,15 @@ export default function App() {
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   const [source, setSource] = useState<Source>("server");
-  const [lines, setLines] = useState<string[]>([]);
+  // `first` é o número da primeira linha guardada: dá a cada linha uma chave fixa, e a seleção não anda quando as antigas saem.
+  const [{ first, lines }, setLog] = useState({ first: 0, lines: [] as string[] });
+  const append = (more: string[]) =>
+    setLog((old) => {
+      const all = [...old.lines, ...more];
+      const cut = Math.max(0, all.length - MAX_LINES);
+      return { first: old.first + cut, lines: all.slice(cut) };
+    });
+  const clearLines = () => setLog((old) => ({ first: old.first + old.lines.length, lines: [] }));
   const [filter, setFilter] = useState("");
   const [onlyErrors, setOnlyErrors] = useState(false);
   const [follow, setFollow] = useState(true);
@@ -229,6 +238,9 @@ export default function App() {
   };
 
   const logRef = useRef<HTMLDivElement>(null);
+  const { excerpt, selecting, clear: clearExcerpt } = useExcerpt(logRef);
+  const marking = excerpt !== null;
+  const [note, setNote] = useState("");
   // Marca a rolagem feita pelo código, para o onScroll não a confundir com a do usuário.
   const autoScroll = useRef(false);
 
@@ -281,7 +293,8 @@ export default function App() {
     let live = true;
     let timer = 0;
     let cursor: number | undefined;
-    setLines([]);
+    clearLines();
+    clearExcerpt();
     setFollow(true);
     const tick = async () => {
       try {
@@ -290,7 +303,7 @@ export default function App() {
         // O simulador reiniciou e conta do zero: relê desde o começo.
         const restarted = cursor !== undefined && page.cursor < cursor;
         cursor = restarted ? undefined : page.cursor;
-        if (page.lines.length) setLines((old) => [...old, ...page.lines].slice(-MAX_LINES));
+        if (page.lines.length) append(page.lines);
       } catch {
         // O aviso de daemon fora do ar já vem do status.
       }
@@ -301,16 +314,17 @@ export default function App() {
       live = false;
       clearTimeout(timer);
     };
-  }, [env, source, daemonRun]);
+  }, [env, source, daemonRun, clearExcerpt]);
 
   const needle = filter.trim().toLowerCase();
-  const shown = lines.filter((l) => {
-    const plain = stripAnsi(l);
+  const shown = lines.map((raw, i) => ({ id: first + i, raw })).filter(({ raw }) => {
+    const plain = stripAnsi(raw);
     return (!onlyErrors || isError(plain)) && (!needle || plain.toLowerCase().includes(needle));
   });
 
   useLayoutEffect(() => {
-    if (!follow) return;
+    // Com um trecho selecionado, rolar o tiraria de vista.
+    if (!follow || marking) return;
     const el = logRef.current!;
     const toEnd = () => {
       autoScroll.current = true;
@@ -321,7 +335,7 @@ export default function App() {
     const observer = new ResizeObserver(toEnd);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [shown.length, follow, source]);
+  }, [shown[shown.length - 1]?.id, shown.length, follow, source, marking]);
 
   const run = async (target: Target, action: Action) => {
     setBusy(target);
@@ -427,8 +441,8 @@ export default function App() {
       const { output } = await sendCommand(text, env, source);
       // O client não devolve saída: o eco marca onde o comando entrou no log.
       // Com o servidor iniciado por fora não há log ao vivo: mostra a resposta aqui.
-      if (isClientLog) setLines((old) => [...old, `> ${text}`]);
-      else if (output && (env === "sim" || !status?.server.owned)) setLines((old) => [...old, `> ${text}`, ...output.split("\n")]);
+      if (isClientLog) append([`> ${text}`]);
+      else if (output && (env === "sim" || !status?.server.owned)) append([`> ${text}`, ...output.split("\n")]);
     } catch (err) {
       setNotice({ text: String((err as Error).message ?? err), error: true });
     }
@@ -574,7 +588,7 @@ export default function App() {
               <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
               Follow
             </label>
-            <button className="link" onClick={() => setLines([])} disabled={!lines.length}>
+            <button className="link" onClick={clearLines} disabled={!lines.length}>
               Clear
             </button>
             <div className="docks" role="group" aria-label="Logs position">
@@ -605,9 +619,12 @@ export default function App() {
             {shown.length === 0 ? (
               <p className="log-empty">{lines.length ? "No lines match the filter." : env === "sim" ? EMPTY_SIM[source] : current.empty}</p>
             ) : (
-              shown.map((line, i) => <Line key={i} raw={line} />)
+              shown.map(({ id, raw }) => <Line key={id} raw={raw} />)
             )}
           </div>
+          {logsOpen && excerpt && !selecting && (
+            <LogNote excerpt={excerpt} log={logRef} source={source} env={env} note={note} onNote={setNote} onClose={clearExcerpt} onNotice={onNotice} />
+          )}
           {logsOpen && (source === "server" || isClientLog) && (
             <form className="command" onSubmit={submitCommand}>
               <span aria-hidden="true">&gt;</span>

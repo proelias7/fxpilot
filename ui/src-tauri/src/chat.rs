@@ -1,4 +1,4 @@
-//! Último recurso do desenho com recado, quando nenhuma conversa do Claude Code nesta máquina o pegou (conversa na
+//! Último recurso do desenho ou do trecho de log com recado, quando nenhuma conversa do Claude Code nesta máquina o pegou (conversa na
 //! nuvem, sem plugin): cola a imagem e o recado na janela do app do Claude usada por último e envia. O campo do chat
 //! é achado e conferido por UI Automation; o teclado só é usado com essa janela e esse campo em foco.
 
@@ -146,18 +146,19 @@ fn copy_text(text: &str) -> windows::core::Result<()> {
     }
 }
 
-/// Cola a imagem que já está na área de transferência e `text` no chat, e envia. Devolve o título da janela.
+/// Cola no chat a imagem que já está na área de transferência (com `image`) e cada parte do texto, e envia. Devolve o
+/// título da janela.
 /// Um rascunho da pessoa nunca é enviado nem alterado. Bloqueia por alguns segundos: fora da thread principal.
-pub fn send(text: &str) -> Outcome<String> {
+pub fn send(parts: &[String], image: bool) -> Outcome<String> {
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let result = last_used().ok_or_else(|| "the Claude app is not open".to_string()).and_then(|chat| deliver(chat, text));
+    let result = last_used().ok_or_else(|| "the Claude app is not open".to_string()).and_then(|chat| deliver(chat, parts, image));
     if com.is_ok() {
         unsafe { CoUninitialize() };
     }
     result
 }
 
-fn deliver(chat: Chat, text: &str) -> Outcome<String> {
+fn deliver(chat: Chat, parts: &[String], image: bool) -> Outcome<String> {
     let failed = |e: windows::core::Error| e.message();
     let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(failed)?;
     // O Chromium só monta a árvore de acessibilidade depois do primeiro pedido.
@@ -198,17 +199,26 @@ fn deliver(chat: Chat, text: &str) -> Outcome<String> {
     wait(Duration::from_secs(1), || ours().then_some(())).ok_or("could not focus the Claude chat")?;
 
     const LEFT: &str = "it is in the Claude chat but was not sent: press Enter there";
-    press(&[VK_CONTROL, VK_V]);
-    // O app lê a área de transferência ao receber a tecla: trocar o conteúdo cedo demais perderia a imagem.
-    std::thread::sleep(Duration::from_millis(800));
-    copy_text(text).map_err(failed)?;
-    if !ours() {
-        return Err("the Claude chat lost focus: the image was pasted but not sent".into());
+    if image {
+        press(&[VK_CONTROL, VK_V]);
     }
-    press(&[VK_CONTROL, VK_V]);
+    let mut pasted = image;
+    for part in parts {
+        // O app lê a área de transferência ao receber a tecla: trocar o conteúdo cedo demais perderia o anterior.
+        if pasted {
+            std::thread::sleep(Duration::from_millis(800));
+        }
+        copy_text(part).map_err(failed)?;
+        if !ours() {
+            let left = if pasted { "part of the message was pasted but not sent" } else { "nothing was pasted" };
+            return Err(format!("the Claude chat lost focus: {left}"));
+        }
+        press(&[VK_CONTROL, VK_V]);
+        pasted = true;
+    }
     let has_text = || typed(&composer).is_ok_and(|t| !t.is_empty());
     wait(Duration::from_secs(3), || has_text().then_some(())).ok_or(LEFT)?;
-    // Enquanto a imagem sobe, o app ignora o Enter. Num campo já vazio ele não faz nada, então repetir é seguro.
+    // Enquanto a imagem (ou o texto que virou anexo) sobe, o app ignora o Enter. Num campo já vazio ele não faz nada, então repetir é seguro.
     let start = Instant::now();
     while start.elapsed() < UPLOAD {
         if !ours() {
@@ -253,14 +263,14 @@ mod tests {
     #[test]
     #[ignore = "precisa da janela / de ui/test/chat.mjs e usa o teclado"]
     fn sends_to_the_test_window() {
-        let sent = deliver(test_window("fxpilot chat test"), "coloque isso nas estatísticas\nlinha 2 \u{1f3a8}");
+        let sent = deliver(test_window("fxpilot chat test"), &["coloque isso nas estatísticas\nlinha 2 \u{1f3a8}".into()], true);
         assert_eq!(sent, Ok("fxpilot chat test".into()));
     }
 
     #[test]
     #[ignore = "precisa da janela /?draft de ui/test/chat.mjs e usa o foco"]
     fn refuses_a_draft() {
-        let sent = deliver(test_window("fxpilot chat draft"), "não pode sair");
+        let sent = deliver(test_window("fxpilot chat draft"), &["não pode sair".into()], true);
         assert_eq!(sent, Err("there is an unsent message in the Claude chat".into()));
     }
 }

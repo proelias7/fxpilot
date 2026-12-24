@@ -155,7 +155,7 @@ function Sheet({ player, image }: Session) {
       // Nenhuma conversa desta máquina o pegou (a da nuvem não tem como pedir): vai pela janela do app.
       if (!sentTo && copied) {
         try {
-          sentTo = await pasteInChat(chatText(note.trim(), player));
+          sentTo = await pasteInChat([chatText(note.trim(), player)], true);
           const id = path.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
           await drawingDelivered(id).catch(() => undefined);
         } catch (e) {

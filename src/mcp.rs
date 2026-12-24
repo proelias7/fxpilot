@@ -3,7 +3,7 @@
 use crate::config::Config;
 use crate::daemon::DaemonClient;
 use crate::db::Db;
-use crate::drawing::{Drawing, Drawings};
+use crate::drawing::{Content, Drawing, Drawings};
 use crate::game::{LogSource, SETTLE_MS, Side};
 use crate::players::{Player, Players, RunStep};
 use crate::sim::Env;
@@ -242,17 +242,25 @@ fn image(result: Result<String>) -> Result<CallToolResult, String> {
     result.map(|b64| CallToolResult::success(vec![ContentBlock::image(b64, "image/jpeg")])).map_err(|e| format!("{e:#}"))
 }
 
-/// Precede os desenhos que vão junto do resultado de outra tool.
-const FROM_USER: &str = "Mensagem do usuário, enviada pela janela do fxpilot (desenho abaixo): trate-a já.";
+/// Precede os desenhos e logs que vão junto do resultado de outra tool.
+const FROM_USER: &str = "Mensagem do usuário, enviada pela janela do fxpilot (abaixo): trate-a já.";
 
-/// Um bloco de texto com os dados e um de imagem por desenho.
+/// Um bloco de texto com os dados e, depois, a imagem do desenho ou o trecho de log.
 fn drawing_blocks(drawings: Vec<Drawing>) -> Vec<ContentBlock> {
     drawings
         .into_iter()
         .flat_map(|d| {
-            let info = json!({ "player": d.meta.player, "note": d.meta.note, "at": d.meta.at, "new": d.new, "path": d.path });
-            let image = base64::engine::general_purpose::STANDARD.encode(d.jpeg);
-            [ContentBlock::text(info.to_string()), ContentBlock::image(image, "image/jpeg")]
+            let mut info = json!({ "player": d.meta.player, "note": d.meta.note, "at": d.meta.at, "new": d.new, "path": d.path });
+            let content = match (d.content, d.meta.log) {
+                (Content::Image(jpeg), _) => ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(jpeg), "image/jpeg"),
+                (Content::Log(text), log) => {
+                    // Um `.txt` sem origem no json não é nosso: vai como está.
+                    let block = log.as_ref().map(|log| log.block(&text));
+                    info["log"] = json!(log);
+                    ContentBlock::text(block.unwrap_or(text))
+                }
+            };
+            [ContentBlock::text(info.to_string()), content]
         })
         .collect()
 }
@@ -288,7 +296,7 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Desenhos do usuário: a tela do jogo (cenário e NUI) com marcações feitas à mão por ele para mostrar exatamente o que quer; as marcações não fazem parte do jogo. Um desenho novo já chega sozinho no resultado de qualquer tool. Chame esta quando ele disser que desenhou, marcou ou circulou algo, falar \"isso aqui\" ou \"olha o que marquei\". Devolve os ainda não vistos (até os 4 mais novos, do mais antigo ao mais novo) ou, sem nenhum novo, o último com `new: false`. Com `wait_s` (até 50), sem nenhum novo, espera o usuário enviar um: use quando você terminou o que foi pedido e ele está testando no jogo ou vai desenhar."
+        description = "Desenhos do usuário: a tela do jogo (cenário e NUI) com marcações feitas à mão por ele para mostrar exatamente o que quer; as marcações não fazem parte do jogo. Traz do mesmo jeito as linhas de log que ele seleciona na janela e envia com um recado. Um desenho novo já chega sozinho no resultado de qualquer tool. Chame esta quando ele disser que desenhou, marcou ou circulou algo, falar \"isso aqui\" ou \"olha o que marquei\". Devolve os ainda não vistos (até os 4 mais novos, do mais antigo ao mais novo) ou, sem nenhum novo, o último com `new: false`. Com `wait_s` (até 50), sem nenhum novo, espera o usuário enviar um: use quando você terminou o que foi pedido e ele está testando no jogo ou vai desenhar."
     )]
     async fn user_drawing(
         &self,
@@ -472,7 +480,7 @@ impl Fxdev {
 #[tool_handler(
     router = self.tool_router,
     name = "fxpilot",
-    instructions = "Controle de um ambiente FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Há dois modos, e você escolhe pelo contexto, com preferência pelo Headless. Headless (env \"sim\", o padrão das tools): um servidor simulado roda as resources do disco com um player dentro, em segundos, sem FiveM, FXServer nem MariaDB; o banco dele é uma cópia em memória do real, refeita a cada início, e some ao parar. Use-o para lógica, eventos, comandos, NUI e banco. Jogo (env \"game\"): o FiveM, o servidor e o banco de verdade. Use-o só quando o teste depende do que o simulador não tem (física, veículos e tráfego, animação, imagem 3D, mapa base do GTA), quando o Headless não reproduz o caso, ou quando o usuário pedir o jogo ou já estiver nele (env_status: client rodando). Passe env \"game\" em toda chamada desse modo. Comece por game_connect no modo escolhido: a janela do fxpilot acompanha. Não suba o servidor nem o FiveM de verdade para um teste que o Headless resolve. Depois de editar um script: server_command \"restart <resource>\". Ao entregar, diga em qual modo testou e o que só o jogo confirmaria. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. env_status e env_control cuidam do simulador e de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; no modo Jogo, na tela de personagens do player 2, escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo no Jogo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. No modo Jogo, game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco. coords_check diz se uma coordenada está livre, dentro de parede ou no ar, e a livre mais próxima: confira nela toda CDS que você escolher. O usuário desenha por cima do jogo na interface e envia com um recado: o desenho chega sozinho no resultado de qualquer tool, e é uma mensagem dele para tratar na hora. Quando ele disser que desenhou ou marcou algo na tela e nada tiver chegado, chame user_drawing. Quando você terminar o que foi pedido e o usuário estiver testando no jogo ou for desenhar, chame user_drawing com wait_s 50 e, se nada chegar, chame de novo, por até uns 10 minutos, a menos que esta conversa já receba os desenhos sozinha como prompts (Claude Code com o plugin do fxpilot)."
+    instructions = "Controle de um ambiente FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Há dois modos, e você escolhe pelo contexto, com preferência pelo Headless. Headless (env \"sim\", o padrão das tools): um servidor simulado roda as resources do disco com um player dentro, em segundos, sem FiveM, FXServer nem MariaDB; o banco dele é uma cópia em memória do real, refeita a cada início, e some ao parar. Use-o para lógica, eventos, comandos, NUI e banco. Jogo (env \"game\"): o FiveM, o servidor e o banco de verdade. Use-o só quando o teste depende do que o simulador não tem (física, veículos e tráfego, animação, imagem 3D, mapa base do GTA), quando o Headless não reproduz o caso, ou quando o usuário pedir o jogo ou já estiver nele (env_status: client rodando). Passe env \"game\" em toda chamada desse modo. Comece por game_connect no modo escolhido: a janela do fxpilot acompanha. Não suba o servidor nem o FiveM de verdade para um teste que o Headless resolve. Depois de editar um script: server_command \"restart <resource>\". Ao entregar, diga em qual modo testou e o que só o jogo confirmaria. Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. env_status e env_control cuidam do simulador e de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; no modo Jogo, na tela de personagens do player 2, escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo no Jogo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. No modo Jogo, game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco. coords_check diz se uma coordenada está livre, dentro de parede ou no ar, e a livre mais próxima: confira nela toda CDS que você escolher. O usuário desenha por cima do jogo na interface e envia com um recado: o desenho chega sozinho no resultado de qualquer tool, e é uma mensagem dele para tratar na hora. Ele também pode selecionar linhas de um log e enviá-las com um recado, que chegam do mesmo jeito. Quando ele disser que desenhou ou marcou algo na tela e nada tiver chegado, chame user_drawing. Quando você terminar o que foi pedido e o usuário estiver testando no jogo ou for desenhar, chame user_drawing com wait_s 50 e, se nada chegar, chame de novo, por até uns 10 minutos, a menos que esta conversa já receba os desenhos sozinha como prompts (Claude Code com o plugin do fxpilot)."
 )]
 impl ServerHandler for Fxdev {
     /// Toda tool que dá certo leva junto os desenhos ainda não vistos: um agente remoto não tem quem os entregue.
@@ -666,6 +674,28 @@ mod tests {
         let got = client.call_tool(call("user_drawing", json!({ "wait_s": 20 }))).await.unwrap();
         assert!(texts(&got)[0].contains("disco"));
         assert_eq!(images(&got), 1);
+    }
+
+    #[tokio::test]
+    async fn user_drawing_devolve_um_trecho_de_log() {
+        let root = testing::temp("log-mcp");
+        let (a, listen) = testing::daemon(&root).await;
+        let b = testing::config(&root.join("b"), &listen, &root.join("server"));
+        let client = client(b, root.join("home")).await;
+        let send = a.clone();
+        let send = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            testing::excerpt(&send, json!({ "source": "nui", "env": "sim", "text": "TypeError", "note": "veja" })).await
+        });
+        let got = client.call_tool(call("user_drawing", json!({ "wait_s": 20 }))).await.unwrap();
+        let text = texts(&got);
+        assert_eq!((got.content.len(), images(&got)), (2, 0));
+        let info: Value = serde_json::from_str(&text[0]).unwrap();
+        assert_eq!((&info["note"], &info["log"], &info["new"]), (&json!("veja"), &json!({ "source": "nui", "env": "sim" }), &json!(true)));
+        let (_, answer) = send.await.unwrap();
+        assert_eq!(answer["sent_to"], "agent waiting");
+        assert_eq!(text[1], answer["block"].as_str().unwrap());
+        assert_eq!(Drawings::new(&a.dir).pending(), 0);
     }
 
     #[tokio::test]
