@@ -31,8 +31,9 @@ const START: Duration = Duration::from_secs(280);
 pub enum Env {
     /// O FiveM, o FXServer e o banco de verdade.
     Game,
-    /// O simulador, sem abrir o jogo.
+    /// O emulador, sem abrir o jogo.
     #[default]
+    #[serde(alias = "emulator")]
     Sim,
 }
 
@@ -59,7 +60,7 @@ fn unpack(mut pack: &[u8]) -> Vec<(&str, &[u8])> {
 /// Extrai o simulador para `~/.fxpilot/sim/<hash>` (uma vez por versão) e devolve o script dele.
 fn extract(home: &Path) -> Result<PathBuf> {
     if PACK.is_empty() {
-        bail!("este fxpilot foi compilado sem o simulador: rode `node sim/build.mjs` e compile de novo");
+        bail!("este fxpilot foi compilado sem o emulador: rode `node sim/build.mjs` e compile de novo");
     }
     let hash: String = Sha256::digest(PACK).iter().take(8).map(|b| format!("{b:02x}")).collect();
     let root = home.join(".fxpilot").join("sim");
@@ -74,7 +75,7 @@ fn extract(home: &Path) -> Result<PathBuf> {
         if let Err(e) = std::fs::rename(&partial, &dir) {
             let _ = std::fs::remove_dir_all(&partial);
             if !dir.is_dir() {
-                return Err(e).with_context(|| format!("não extraí o simulador em {}", dir.display()));
+                return Err(e).with_context(|| format!("não extraí o emulador em {}", dir.display()));
             }
         }
         // As versões anteriores não servem mais; um fxpilot que ainda as use extrai de novo.
@@ -161,7 +162,7 @@ impl Simulator {
     pub async fn start(&self, seed: Seed) -> Result<String> {
         let mut guard = self.child.lock().await;
         if port_open(&self.cfg.sim.listen).await {
-            return Ok("o simulador já estava rodando".into());
+            return Ok("o emulador já estava rodando".into());
         }
         let script = extract(&crate::agents::home_dir().context("sem USERPROFILE nem HOME")?)?;
         std::fs::create_dir_all(self.cfg.dir.join("logs"))?;
@@ -177,9 +178,7 @@ impl Simulator {
             .kill_on_drop(true)
             .no_window()
             .spawn()
-            .with_context(|| {
-                format!("não rodei {}: o simulador precisa do Node 22 ou mais novo (sim.node)", self.cfg.sim.node.display())
-            })?;
+            .with_context(|| format!("não rodei {}: o emulador precisa do Node 22 ou mais novo (sim.node)", self.cfg.sim.node.display()))?;
         child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings(&seed)?).as_bytes()).await?;
         let mut line = String::new();
         let mut out = BufReader::new(child.stdout.take().unwrap());
@@ -189,21 +188,21 @@ impl Simulator {
             let log = std::fs::read_to_string(self.cfg.dir.join("logs/sim.log")).unwrap_or_default();
             let tail: Vec<&str> = log.trim().lines().rev().take(12).collect();
             bail!(
-                "o simulador não subiu{}: {}",
+                "o emulador não subiu{}: {}",
                 if read.is_err() { format!(" em {} s", START.as_secs()) } else { String::new() },
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
             );
         };
         *guard = Some(child);
-        let database = seed.problem.map(|p| format!("; banco simulado vazio: {p}")).unwrap_or_default();
-        Ok(format!("simulador iniciado: {} resources em {} ms{database}", ready["resources"], ready["ms"]))
+        let database = seed.problem.map(|p| format!("; banco emulado vazio: {p}")).unwrap_or_default();
+        Ok(format!("emulador iniciado: {} resources em {} ms{database}", ready["resources"], ready["ms"]))
     }
 
     pub async fn stop(&self) -> Result<&'static str> {
         let mut guard = self.child.lock().await;
         if !port_open(&self.cfg.sim.listen).await {
             *guard = None;
-            return Ok("o simulador já estava parado");
+            return Ok("o emulador já estava parado");
         }
         let asked = self.bridge()?.sim("shutdown", &json!({})).await;
         match guard.take() {
@@ -215,7 +214,7 @@ impl Simulator {
             // Deixado por um daemon anterior: só ele mesmo pode sair.
             None => drop(asked?),
         }
-        Ok("simulador parado")
+        Ok("emulador parado")
     }
 }
 
@@ -240,6 +239,6 @@ mod tests {
     fn env_padrao_e_o_simulador() {
         assert_eq!(serde_json::from_value::<Env>(json!("game")).unwrap(), Env::Game);
         assert_eq!(Env::default(), Env::Sim);
-        assert!(serde_json::from_value::<Env>(json!("simulado")).is_err());
+        assert!(serde_json::from_value::<Env>(json!("emulado")).is_err());
     }
 }

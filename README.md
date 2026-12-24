@@ -12,7 +12,7 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 |---|---|---|
 | Core | `src/` (Rust) | One binary: the `mcp`, `daemon` and `install` modes, plus `call` to run one tool from a shell |
 | Bridge | `bridge/agent_bridge/` (Lua) | Resource that runs the actions in the game; embedded in the binary |
-| Simulator | `sim/` (TypeScript, on Node 22+) | A fake server and fake clients that run your resources without the game; embedded in the binary |
+| Emulator | `sim/` (TypeScript, on Node 22+) | A fake server and fake clients that run your resources without the game; embedded in the binary |
 | Interface | `ui/` (Tauri + React) | Window with process state, logs and the docked game |
 | Claude Code plugin | `plugins/fxpilot/` (JS) | Serves the MCP and brings what you draw over the game into the open conversation |
 
@@ -346,7 +346,7 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 | Group | Tools |
 |---|---|
-| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (simulator maps) |
+| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (emulator maps) |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
 | Interface | `ui_open` |
@@ -356,18 +356,18 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 `game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs. When the last step is `nui_click`, `nui_key` or `command`, it also waits up to `settle_ms` (default 1000, 0 turns it off) for the interface to react and returns it in `screen`: the new `nui_snapshot`, the interfaces that opened or closed, or a note that nothing changed. The standalone `nui_click` and `nui_key` do the same, so the agent does not need a second call to see the result.
 
-## Headless and Game modes
+## Emulator and Game modes
 
-fxpilot has two modes. The agent picks one by context and prefers Headless; the window follows its choice, and you can switch at the top of the sidebar. Switching starts and stops nothing.
+fxpilot has two modes. The agent picks one by context and prefers Emulator; the window follows its choice, and you can switch at the top of the sidebar. Switching starts and stops nothing.
 
 | Mode | `env` | What runs | Use it for |
 |---|---|---|---|
-| **Headless** | `"sim"` (default) | A simulated server (**Server**) with a player inside it (**Simulator**). No FiveM, FXServer or MariaDB | Logic, events, commands, NUI and database |
+| **Emulator** | `"sim"` (default) | An emulated server (**Server**) with a player inside it (**Player**). No FiveM, FXServer or MariaDB | Logic, events, commands, NUI and database |
 | **Game** | `"game"` | The real database, FXServer and FiveM, with player 2 | Physics, vehicles, animations, visuals and the GTA map |
 
-### Headless: test without the game
+### Emulator: test without the game
 
-Every game, NUI, server, log and database tool takes `env`, and acts on the simulator without it. The simulator runs the resources of `server.dir` in a fake server with fake clients, with no FiveM, FXServer or MariaDB, and it stays up between calls.
+Every game, NUI, server, log and database tool takes `env`, and acts on the emulator without it. The emulator runs the resources of `server.dir` in a fake server with fake clients, with no FiveM, FXServer or MariaDB, and it stays up between calls.
 
 ```json
 {"steps": [
@@ -386,9 +386,10 @@ What it does:
 - Runs client and server Lua and JavaScript, events, exports, state bags, commands and `oxmysql`, on the [FiveRunner](https://github.com/DariusHQ/fiverunner) engine (MIT).
 - Shows the NUIs in a real browser, so clicks, keys and screenshots work as in the game. On Windows it is a WebView2 window that fxpilot puts on its stage: you and the agent use the same page. Where `fxpilot-ui.exe` is missing it is the installed Edge or Chrome with no window, and only the agent can use it.
 - Reads the collision of the maps your resources stream (`.ybn`, placed by `.ymap`): walls stop the ped, `go_to` walks around them, and ground height, raycasts and line of sight answer from it.
-- Draws what the game camera sees, from behind the player: the player and everyone around as stand-in figures, vehicles at their real size, objects as boxes, the walls and floors of your maps, and what scripts draw (markers, lines, boxes, 3D text). `game_screenshot` returns that view, and the fxpilot window shows it live: WASD moves the player where the camera looks, dragging turns the camera, scrolling moves it closer. The ground is the drawn map of Los Santos, laid flat. It is only a background and says nothing about collision. Its tiles are downloaded from [gtav-map-tiles](https://github.com/VIRUXE/gtav-map-tiles) as you look at them and kept in `~/.fxpilot/map`; the artwork belongs to Rockstar Games. Offline, the ground is plain.
-- Shows the map from above, too: **Map** has the player in the middle, **City** the whole map with every player, vehicle and blip, and **Camera** goes back.
-- Shows the script interfaces (NUI) over that view. Click it and the keyboard and mouse go to the simulated game, or to the interface that has the focus; **Interfaces** hides them.
+- Draws what the game camera sees, from behind the player: the player and everyone around as low-poly stand-in figures, vehicles at their real size, objects as boxes, the walls and floors of your maps, and what scripts draw (markers, lines, boxes, 3D text). `game_screenshot` returns that view, and the fxpilot window shows it live: WASD moves the player where the camera looks, dragging turns the camera, scrolling moves it closer. The ground is the drawn map of Los Santos, laid flat. It is only a background and says nothing about collision. Its tiles are downloaded from [gtav-map-tiles](https://github.com/VIRUXE/gtav-map-tiles) as you look at them and kept in `~/.fxpilot/map`; the artwork belongs to Rockstar Games. Offline, the ground is plain.
+- Shows the map from above, too: **Map** has the player in the middle, **City** the whole map with every player, vehicle and blip, and **Camera** goes back. Clicking the map sets the waypoint, and clicking the waypoint removes it.
+- Has the pause menu: **Esc** or **P** opens the map of the city, and again goes back to the player. As in the game, an interface with the focus gets the Esc first, and scripts can tell the menu is open (`IsPauseMenuActive`), open it, close it or keep it from opening.
+- Shows the script interfaces (NUI) over that view. Click it and the keyboard and mouse go to the emulated game, or to the interface that has the focus; **Interfaces** hides them.
 - Shows what a script camera sees while one is on (character selection and creation, clothes, barber, garage). The colours of a figure change with its clothes, but it is not the real model or outfit. A character the script hid is see-through.
 - Keeps the state scripts set and read back: vehicle models, parts, damage and paint, weapons and ammo, ragdoll, scenarios, synchronized scenes, particles, relationship groups, the HUD. The server reads what each client did to its entities. The models are those of GTA V, plus the ones in the `vehicles.meta` and `weapons.meta` of your resources.
 - Lists the natives that do nothing in it, and return zero, in `logs` with `source: simulator`.
@@ -460,7 +461,7 @@ node tests/e2e.mjs --reconnect
 node sim/build.mjs; cargo build; node sim/test/run.mjs
 ```
 
-`sim/build.mjs` downloads the engine at the commit in `sim/engine.json` and bundles the simulator into `sim/dist`, which `cargo build` embeds. Without it fxpilot still builds, and only the simulator is missing. `sim/test/run.mjs` tests the simulator through the MCP and needs no game.
+`sim/build.mjs` downloads the engine at the commit in `sim/engine.json` and bundles the emulator into `sim/dist`, which `cargo build` embeds. Without it fxpilot still builds, and only the emulator is missing. `sim/test/run.mjs` tests the emulator through the MCP and needs no game.
 
 `cargo test` covers the pure parts of the core. `tests/e2e.mjs` exercises the tools through the MCP and needs the environment up, with the character in game. It was written against a specific server (its own panel, commands and login screen): on another server, some tests need adjusting. With `--reconnect` it also drops the client from the server and tests the way back, picking the `FXPILOT_E2E_CHARACTER` character at login.
 

@@ -416,7 +416,7 @@ export function drawStatus(g, world, note) {
     ['Z', world.z.toFixed(2)],
     ['H', `${world.heading.toFixed(0)}°`],
   ].flatMap(([name, value]) => [[name, '#98a2a6', 6], [value, '#eef1ef', 16]])
-  parts.push([world.map ? 'simulated' : 'simulated, no collision here', COLORS.player, note ? 16 : 0])
+  parts.push([world.map ? 'emulated' : 'emulated, no collision here', COLORS.player, note ? 16 : 0])
   if (note) parts.push([note, '#98a2a6', 0])
   g.font = `12px ${MONO}`
   const width = parts.reduce((sum, [text, , gap]) => sum + g.measureText(text).width + gap, 0)

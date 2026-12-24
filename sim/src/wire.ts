@@ -113,7 +113,7 @@ export class Wire {
         return { ok: true }
       case 'shoot': {
         const screen = this.#control.screen(player)
-        if (screen === undefined) throw new Error(`o player ${player} não está no simulador`)
+        if (screen === undefined) throw new Error(`o player ${player} não está no emulador`)
         return { data: await screen.shoot() }
       }
       case 'coords': {
@@ -141,7 +141,7 @@ export class Wire {
       case 'db_snapshots':
         return database.snapshots()
       default:
-        throw new Error(`o simulador não conhece ${name}`)
+        throw new Error(`o emulador não conhece ${name}`)
     }
   }
 

@@ -185,7 +185,7 @@ export function screen(client: ResourceManager, scene: Scene): void {
 
   // As ruas do GTA não estão aqui: o lugar que o script pergunta serve, como o chão dele.
   const node = (at: number) => (x: number, y: number, z: number, ...rest: unknown[]) => {
-    if (!warned) client.output.diagnose('ruas', 'O simulador não tem as ruas do GTA: GetClosestVehicleNode e parecidas devolvem o próprio lugar que o script pergunta.')
+    if (!warned) client.output.diagnose('ruas', 'O emulador não tem as ruas do GTA: GetClosestVehicleNode e parecidas devolvem o próprio lugar que o script pergunta.')
     warned = true
     ;(rest[at] as NativePointer<LuaVector>).set(vector([x, y, z]))
     return true

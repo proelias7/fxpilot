@@ -1,4 +1,4 @@
-// O boneco no lugar dos peds: um corpo low poly, de poucas faces lisas, sem cabelo nem barba. As cores só dizem que a
+// O boneco no lugar dos peds: um corpo low poly, de poucas faces lisas, sem cabelo nem barba, com o rosto pintado. As cores só dizem que a
 // peça de roupa mudou, e as medidas são as mesmas dos ossos em sim/src/scene.ts.
 
 const SKINS = [[240, 205, 176], [230, 184, 147], [217, 164, 124], [199, 141, 99], [173, 116, 73], [141, 90, 54], [109, 66, 39], [80, 48, 28]]
@@ -133,6 +133,44 @@ function bodyParts(actor) {
   return parts
 }
 
+/** Quanto a frente do rosto avança na altura `h`: a dos anéis da cabeça, em bodyParts. */
+function faceAt(h) {
+  const rings = [[0.538, 0.073], [0.575, 0.097], [0.645, 0.104], [0.725, 0.102], [0.785, 0.077]]
+  const i = Math.max(1, rings.findIndex(([height]) => h <= height))
+  const [[low, back], [high, front]] = [rings[i - 1], rings[i]]
+  return back + ((h - low) / (high - low)) * (front - back) + 0.0005
+}
+
+const mix = (color, other, amount) => color.map((n, i) => n + (other[i] - n) * amount)
+const oval = (a, h, w, l, points = 10) => Array.from({ length: points }, (_, i) => [a + Math.cos((i / points) * 2 * Math.PI) * w, h + Math.sin((i / points) * 2 * Math.PI) * l])
+
+/** O rosto, só pintado na frente da cabeça: olhos, sobrancelhas, nariz e boca, cada um por cima do anterior. */
+function features({ skin: tone, components, props }) {
+  const skin = SKINS[tone % SKINS.length]
+  const painted = []
+  const paint = (points, color) => painted.push({ points: points.map(([a, h]) => [a, faceAt(h), h]), color, over: 0.05 + painted.length * 0.0005 })
+  const brow = mix(skin, [34, 24, 20], 0.86)
+  for (const side of [-1, 1]) {
+    if (props[1]) {
+      paint([[0.005, 0.664], [0.044, 0.664], [0.045, 0.696], [0.005, 0.696]].map(([a, h]) => [side * a, h]), clothColor(21, props[1]))
+    } else {
+      paint(oval(side * 0.025, 0.681, 0.0125, 0.0066), [240, 238, 232])
+      paint(oval(side * 0.025, 0.681, 0.0058, 0.0062), [78, 52, 36])
+      paint(oval(side * 0.025, 0.681, 0.0028, 0.003, 6), [18, 16, 18])
+    }
+    paint([[0.01, 0.699], [0.026, 0.705], [0.041, 0.7], [0.04, 0.704], [0.026, 0.711], [0.01, 0.706]].map(([a, h]) => [side * a, h]), brow)
+  }
+  // A máscara cobre do nariz para baixo.
+  if ((components[1]?.[0] ?? 0) > 0) return painted
+  const shade = mix(skin, [70, 30, 20], 0.26)
+  paint([[0.003, 0.678], [0.012, 0.642], [0.007, 0.637], [-0.007, 0.637], [-0.012, 0.642], [-0.001, 0.645]], shade)
+  for (const side of [-1, 1]) paint(oval(side * 0.0055, 0.6405, 0.0026, 0.0016, 6), mix(skin, [40, 18, 14], 0.62))
+  const lips = mix(skin, [150, 48, 52], 0.5)
+  paint([[-0.021, 0.61], [-0.006, 0.6155], [0, 0.614], [0.006, 0.6155], [0.021, 0.61], [0.009, 0.6025], [-0.009, 0.6025]], lips)
+  paint([[-0.021, 0.61], [0, 0.6112], [0.021, 0.61], [0, 0.6086]], mix(lips, [40, 14, 16], 0.6))
+  return painted
+}
+
 const minus = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]]
 const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
 const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]]
@@ -190,21 +228,7 @@ export function drawFigure(g, actor, spot, put, nearest) {
     face(rings.at(-1), centres.at(-2), color(rings.length - 2), part.over)
   }
 
-  // Os olhos e o nariz dizem para onde ele olha.
-  const head = at([0, 0, 0.67])
-  const glasses = actor.props[1]
-  const [inner, outer, low, high] = glasses ? [0.006, 0.05, 0.662, 0.7] : [0.019, 0.037, 0.676, 0.69]
-  for (const side of [-1, 1]) {
-    const eye = [[side * inner, 0.107, low], [side * outer, 0.107, low], [side * outer, 0.107, high], [side * inner, 0.107, high]]
-    face(eye.map(at), head, glasses ? clothColor(21, glasses) : [44, 46, 54], 0.05)
-  }
-  if ((actor.components[1]?.[0] ?? 0) === 0) {
-    const skin = SKINS[actor.skin % SKINS.length]
-    const [bridge, left, right, tip] = [[0, 0.104, 0.676], [-0.013, 0.104, 0.634], [0.013, 0.104, 0.634], [0, 0.127, 0.638]].map(at)
-    face([bridge, left, tip], head, skin, 0.05)
-    face([bridge, right, tip], head, skin, 0.05)
-    face([left, right, tip], at([0, 0.1, 0.68]), skin, 0.05)
-  }
+  for (const { points, color, over } of features(actor)) face(points.map(at), at([0, 0, 0.67]), color, over)
 
   faces.sort((p, q) => q.far - p.far)
   g.lineWidth = 1

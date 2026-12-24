@@ -179,11 +179,11 @@ export class Simulator {
           if (!blocked.has(host)) {
             blocked.add(host)
             serverLog.push({
-              channel: 'simulador',
-              text: `^5pedido a ${host} não saiu: o simulador roda sem internet. Falha de login, licença ou Discord por causa dele só acontece aqui (sim.http = true libera).`,
+              channel: 'emulador',
+              text: `^5pedido a ${host} não saiu: o emulador roda sem internet. Falha de login, licença ou Discord por causa dele só acontece aqui (sim.http = true libera).`,
             })
           }
-          return { code: 7, message: 'o simulador não faz pedidos HTTP (sim.http = false)' }
+          return { code: 7, message: 'o emulador não faz pedidos HTTP (sim.http = false)' }
         }
     const lines = commands(options)
     const engine = await Engine.create({
@@ -290,8 +290,8 @@ export class Simulator {
       this.#clients.delete(number)
       if (player.state === 'connecting' && this.crash === undefined) this.#survive(() => player.quit('Exiting'))
       const reason = this.crash ?? player.rejection ?? cardText(player.card) ?? player.message ?? `ficou em "${player.state}"`
-      const database = this.#options.seedProblem === undefined ? '' : `. O banco simulado está vazio: ${this.#options.seedProblem}`
-      throw new Error(`o player ${number} não entrou no servidor simulado: ${reason}${database}`)
+      const database = this.#options.seedProblem === undefined ? '' : `. O banco emulado está vazio: ${this.#options.seedProblem}`
+      throw new Error(`o player ${number} não entrou no servidor emulado: ${reason}${database}`)
     }
     return client
   }
@@ -418,8 +418,8 @@ export class Simulator {
       run()
     } catch (error) {
       if (!(error instanceof LuaFatalError)) throw error
-      this.crash = `um script derrubou o simulador: ${error.message} (reinicie com env_control sim restart)`
-      this.serverLog.push({ channel: 'simulador', text: `^1${this.crash}` })
+      this.crash = `um script derrubou o emulador: ${error.message} (reinicie com env_control sim restart)`
+      this.serverLog.push({ channel: 'emulador', text: `^1${this.crash}` })
     }
   }
 }

@@ -86,7 +86,7 @@ const fixes = {
   transform(code, id) {
     if (!id.replaceAll('\\', '/').includes('/sim/engine/src/')) return null
     // Quem usa o fxpilot não conhece o motor: nas mensagens e no banco, é o simulador. O crédito vai na licença.
-    code = code.replaceAll('MariaDB-FiveRunner', 'MariaDB-fxpilot').replaceAll("'version_comment', 'FiveRunner'", "'version_comment', 'fxpilot'").replaceAll('FiveRunner', 'the simulator')
+    code = code.replaceAll('MariaDB-FiveRunner', 'MariaDB-fxpilot').replaceAll("'version_comment', 'FiveRunner'", "'version_comment', 'fxpilot'").replaceAll('FiveRunner', 'the emulator')
     const file = Object.keys(FIXES).find((name) => id.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
     if (file === undefined) return { code, map: null }
     for (const [from, to] of FIXES[file]) {

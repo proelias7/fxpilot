@@ -118,13 +118,13 @@ async function test(name, body) {
   }
 }
 
-await test('com o simulador parado, o erro diz como subi-lo', async () => {
+await test('com o emulador parado, o erro diz como subi-lo', async () => {
   for (const [tool, args] of [['game_state'], ['db_query', { sql: 'SELECT 1' }], ['server_command', { command: 'status' }], ['coords_check', { points: [{ x: 0, y: 0, z: 70 }] }]]) {
     const error = await call(tool, args).then(() => '', (error) => error.message)
     if (!error.includes('chame game_connect')) throw new Error(`${tool}: ${error}`)
   }
 })
-await test('navegador que não abre dá erro e não derruba o simulador', async () => {
+await test('navegador que não abre dá erro e não derruba o emulador', async () => {
   await call('env_control', { target: 'sim', action: 'start' })
   const taken = createServer((_request, response) => response.end('[]')).listen(13982, '127.0.0.1')
   await once(taken, 'listening')
@@ -133,8 +133,8 @@ await test('navegador que não abre dá erro e não derruba o simulador', async 
   await new Promise((resolve) => taken.close(resolve))
   equal([error.includes('outro programa'), (await call('env_status')).sim.running], [true, true])
 })
-await test('game_connect sobe o simulador e entra', async () => equal((await call('game_connect')).ok, true))
-await test('o player simulado é quem a config diz, e inventa só o que falta', async () => {
+await test('game_connect sobe o emulador e entra', async () => equal((await call('game_connect')).ok, true))
+await test('o player emulado é quem a config diz, e inventa só o que falta', async () => {
   const mine = await lua('GetPlayerIdentifiers(GetPlayers()[1])', { side: 'server' })
   equal([mine.slice(0, 2), mine.length, mine[3]], [['license:abc', 'steam:110000100000001'], 4, 'ip:127.0.0.1'])
 })
@@ -392,6 +392,46 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
   await api('/sim/view?player=1', { follow: true })
   await pause(300)
 })
+await test('ESC abre o mapa da cidade e volta, e os scripts mandam no menu de pausa', async () => {
+  const paused = async () => [await lua('return IsPauseMenuActive() == true or IsPauseMenuActive() == 1'), (await page.world()).paused]
+  const esc = async () => {
+    await page.press('Escape', 'Escape', 27)
+    await pause(200)
+    return paused()
+  }
+  const look = async () => (await (await api('/sim/screen?player=1')).json()).view.follow
+  equal(await paused(), [false, false])
+  equal([await esc(), await look()], [[true, true], false])
+  // Com o menu aberto o player não anda.
+  const { x, y } = await page.world()
+  await page.press('w', 'KeyW', 87, ['keyDown'])
+  await pause(300)
+  await page.press('w', 'KeyW', 87, ['keyUp'])
+  const after = await page.world()
+  equal([after.x, after.y], [x, y])
+  // Um clique no mapa marca o destino, e outro nele o tira.
+  await page.click([600, 300])
+  await pause(200)
+  const [there, wx, wy] = await lua('local at = GetBlipInfoIdCoord(GetFirstBlipInfoId(8)) return { IsWaypointActive(), at.x, at.y }')
+  if (!there || wx >= x || wy <= y) throw new Error(`o destino foi para ${wx}, ${wy}, e o player está em ${x}, ${y}`)
+  await page.click([600, 300])
+  await pause(200)
+  equal(await lua('return IsWaypointActive()'), false)
+  equal([await esc(), await look()], [[false, false], true])
+  // Um script que desabilita o controle, ou fecha o menu a cada frame, não o deixa abrir.
+  for (const block of ['DisableControlAction(0, 200, true)', 'SetPauseMenuActive(false)']) {
+    await lua(`Block = true CreateThread(function() while Block do ${block} Wait(0) end end)`)
+    equal(await esc(), [false, false])
+    await lua('Block = false')
+  }
+  await lua("ActivateFrontendMenu('FE_MENU_VERSION_MP_PAUSE', false, -1)")
+  equal(await paused(), [true, true])
+  await lua('SetFrontendActive(false)')
+  equal(await paused(), [false, false])
+  // O ESC do agente sem interface aberta não abre o menu.
+  equal('note' in (await call('nui_key', { key: 'Escape' })), true)
+  equal(await paused(), [false, false])
+})
 await test('a tecla à esquerda do 1 roda o que o servidor pôs na OEM_3', async () => {
   await lua("RegisterCommand('mochila', function() aberta = true end, false) RegisterKeyMapping('mochila', 'Mochila', 'keyboard', 'OEM_3')")
   await page.press("'", 'Backquote', 192)
@@ -448,7 +488,7 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
   await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
   equal((await page.world()).scene.game, true)
 })
-await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do simulador', async () => {
+await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do emulador', async () => {
   equal(
     await lua(`
       DecorRegister('fx_nivel', 3)
@@ -529,7 +569,7 @@ await test('o daemon só responde a quem tem o token', async () => {
   equal((await fetch('http://127.0.0.1:30925/sim/screen')).status, 403)
   equal((await fetch('http://127.0.0.1:30940/sim/status', { method: 'POST' })).status, 403)
 })
-await test('o console da janela lê o log do simulador e manda o comando para ele', async () => {
+await test('o console da janela lê o log do emulador e manda o comando para ele', async () => {
   const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
   const api = (path, body) =>
     fetch(`http://127.0.0.1:30925${path}`, {
@@ -558,12 +598,12 @@ await test('a planta mostra quem está longe, fora do escopo do client', async (
 })
 await test('a janela acompanha o modo de quem foi iniciado', async () => {
   const mode = async () => (await call('env_status')).mode
-  equal(await mode(), 'headless')
+  equal(await mode(), 'emulator')
   const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
   await fetch('http://127.0.0.1:30925/mode/game', { method: 'POST', headers: { 'x-fxpilot-token': token } })
   equal(await mode(), 'game')
   await call('game_connect')
-  equal(await mode(), 'headless')
+  equal(await mode(), 'emulator')
 })
 page.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))

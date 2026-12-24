@@ -88,9 +88,9 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
   const { interfaces = true, follow = true } = screen?.view ?? {};
 
   return (
-    <section className="slot" aria-label="Simulator" data-docked={screen ? "" : undefined}>
+    <section className="slot" aria-label="Emulator" data-docked={screen ? "" : undefined}>
       <header className="slot-bar sim-bar">
-        <span className="slot-name">Simulator</span>
+        <span className="slot-name">Emulator</span>
         {screen && (
           <span className="sim-place">
             <span className="sim-coords" title={`Player position (x, y, z, heading): ${place}`}>
@@ -126,7 +126,7 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
             <button aria-pressed={follow} onClick={() => choose({ follow: true })} disabled={!screen} title="See the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer">
               Camera
             </button>
-            <button aria-pressed={!follow} onClick={() => choose({ follow: false })} disabled={!screen} title="See the player from above, on the map. Drag to move it, scroll to zoom">
+            <button aria-pressed={!follow} onClick={() => choose({ follow: false })} disabled={!screen} title="See the player from above, on the map. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too">
               Map
             </button>
             <button onClick={() => choose({ city: true })} disabled={!screen} title="Show the whole map">
@@ -138,7 +138,7 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
       <div ref={areaRef} className="slot-area">
         {screen === null && (
           <div className="stage-empty">
-            <h2>{up ? `Player ${player} is not in the simulator` : "Simulator stopped"}</h2>
+            <h2>{up ? `Player ${player} is not in the emulator` : "Emulator stopped"}</h2>
             <p>Your scripts run here without FiveM, on a copy of your database. The agent starts it when a test needs it.</p>
             <button className="btn primary" onClick={join} disabled={joining}>
               {joining ? "Joining…" : `Join as player ${player}`}
@@ -148,7 +148,7 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
         {screen && hosted === null && (
           <div className="stage-empty">
             <h2>Player {player} has no window to show</h2>
-            <p>The interfaces could not open in a window, so only the agent can use them. The simulator log says why. Stop and start the simulator to try again.</p>
+            <p>The interfaces could not open in a window, so only the agent can use them. The emulator log says why. Stop and start the emulator to try again.</p>
           </div>
         )}
       </div>

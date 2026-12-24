@@ -39,7 +39,7 @@ export class Database {
   }
 
   #with<T>(run: (connection: DatabaseConnection) => T): T {
-    if (this.#client === undefined) throw new Error('o banco do simulador ainda não abriu: nenhuma resource usa oxmysql')
+    if (this.#client === undefined) throw new Error('o banco do emulador ainda não abriu: nenhuma resource usa oxmysql')
     const connection = this.#client.connection()
     try {
       return run(connection)
@@ -80,7 +80,7 @@ export class Database {
 
   restore(name: string): unknown {
     const tables = this.#snapshots.get(name)
-    if (tables === undefined) throw new Error(`snapshot '${name}' não existe no simulador`)
+    if (tables === undefined) throw new Error(`snapshot '${name}' não existe no emulador`)
     this.#with((connection) => {
       connection.query('SET FOREIGN_KEY_CHECKS = 0')
       try {

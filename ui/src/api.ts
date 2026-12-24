@@ -48,8 +48,8 @@ export type ProcState = { running: boolean; owned: boolean };
 export type ClientState = ProcState & { loaded?: boolean };
 /** `client2` (segunda instância do FiveM) falta em daemon antigo. */
 export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] }; mode?: Mode };
-/** Headless: o simulador. Game: o banco, o servidor e o FiveM de verdade. */
-export type Mode = "headless" | "game";
+/** Emulator: o emulador. Game: o banco, o servidor e o FiveM de verdade. */
+export type Mode = "emulator" | "game";
 export type Proc = Exclude<keyof Status, "mode">;
 export type Player = 1 | 2;
 export type Target = Proc | "all";

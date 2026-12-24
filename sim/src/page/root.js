@@ -12,6 +12,8 @@ const HEIGHT = 1080
 /** Pixels por metro numa tela de 1920: ao entrar, a vista tem uns 100 m de largura. */
 const START = 20
 const CLOSEST = 80
+/** A do mapa do menu de pausa: uns 3 km de largura. */
+const PAUSED = 0.6
 /** Graus que a câmera gira por pixel arrastado. */
 const TURN = 0.2
 /** Até onde o meio da vista vai ao arrastar: a ilha e Cayo Perico. */
@@ -43,6 +45,9 @@ let watched = false
 let shooting = false
 /** Muda quando chega um quadro do mapa. */
 let version = 0
+
+/** Se o que se vê é o mapa: o do menu de pausa do jogo ou o que a janela do fxpilot escolheu. */
+const onMap = () => world?.paused || !view.follow
 
 /** O que a página conta ao simulador (Screen em sim/src/browser.ts). */
 const tell = (message) => window.__fxpilot(JSON.stringify(message))
@@ -104,15 +109,21 @@ const pixels = (x, y, z) => cityPixels(x, y, z, () => version++)
 /** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
 async function read(camera) {
   const known = plan ? `&known=${plan.at.join()}` : ''
+  const paused = world?.paused ?? false
   last = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${known}${camera ? '' : '&above'}`)).text()
   world = JSON.parse(last)
   // As paredes só vêm de novo quando o player se afasta delas.
   world.plan = plan = world.plan ?? plan
+  if (world.paused === paused) return
+  center = undefined
+  zoom = world.paused ? PAUSED : START
+  // Fechar o menu volta para o player, mesmo que antes dele se visse o mapa.
+  if (!world.paused && !view.follow) change({ follow: true })
 }
 
 /** Desenha o último mundo lido. `shot`: para uma captura, que não depende de como a janela está. */
 function paint(shot) {
-  const filmed = shot || view.follow
+  const filmed = !world.paused && (shot || view.follow)
   const key = [last, version, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
   repaints = key === painted ? repaints + 1 : 0
   painted = key
@@ -124,7 +135,7 @@ function paint(shot) {
   if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version), text)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height })
-  if (shot) drawStatus(g, world, captionOf(world.scene))
+  if (shot) drawStatus(g, world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
   // A câmera é do script: o mouse não a gira.
   canvas.classList.toggle('still', filmed && !world.scene.game)
 }
@@ -136,7 +147,7 @@ async function watch(on) {
     const start = performance.now()
     if (!shooting) {
       try {
-        await read(view.follow)
+        await read(!onMap())
         if (!shooting) paint(false)
       } catch (error) {
         // O simulador está saindo.
@@ -167,11 +178,21 @@ function change({ interfaces, follow, city, ratio: scale }) {
   tell({ type: 'view', view })
 }
 
-canvas.addEventListener('pointerdown', (event) => canvas.setPointerCapture(event.pointerId))
+let pressed
+canvas.addEventListener('pointerdown', (event) => {
+  canvas.setPointerCapture(event.pointerId)
+  pressed = event
+})
+canvas.addEventListener('pointerup', ({ button, clientX, clientY }) => {
+  if (button !== 0 || !pressed || !world || !onMap() || Math.hypot(clientX - pressed.clientX, clientY - pressed.clientY) > 4) return
+  const scale = zoom * (canvas.width / WIDTH)
+  const { x, y } = center ?? world
+  tell({ type: 'waypoint', x: x + (clientX - canvas.width / 2) / scale, y: y - (clientY - canvas.height / 2) / scale, near: 12 / scale })
+})
 canvas.addEventListener('pointermove', ({ buttons, movementX, movementY }) => {
   if (!buttons || !world) return
   const fit = canvas.width / WIDTH
-  if (view.follow) {
+  if (!onMap()) {
     if (world.scene.game) tell({ type: 'look', right: (movementX / fit) * TURN, down: (movementY / fit) * TURN, zoom: 1 })
     return
   }
@@ -183,7 +204,7 @@ canvas.addEventListener('pointermove', ({ buttons, movementX, movementY }) => {
 })
 canvas.addEventListener('wheel', (event) => {
   event.preventDefault()
-  if (view.follow) return tell({ type: 'look', right: 0, down: 0, zoom: Math.exp(event.deltaY / 800) })
+  if (!onMap()) return tell({ type: 'look', right: 0, down: 0, zoom: Math.exp(event.deltaY / 800) })
   // De longe, até a ilha inteira caber.
   zoom = clamp(zoom * Math.exp(-event.deltaY / 500), wholeCity(WIDTH, HEIGHT).scale, CLOSEST)
 }, { passive: false })

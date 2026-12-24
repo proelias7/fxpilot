@@ -121,7 +121,7 @@ input {
   overflow: auto;
 }
 
-/* Headless ou Game: metade da lateral cada. */
+/* Emulator ou Game: metade da lateral cada. */
 .modes {
   display: flex;
   flex: none;

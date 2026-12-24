@@ -71,7 +71,7 @@ impl Bridge {
         let at = &self.cfg.server.endpoint;
         if self.cfg.simulated {
             return format!(
-                "o simulador em {at} não está no ar: chame game_connect, que o sobe e entra nele em segundos (ou env_control com sim, start, para subir só ele). Para agir no FiveM e no servidor de verdade, passe env \"game\""
+                "o emulador em {at} não está no ar: chame game_connect, que o sobe e entra nele em segundos (ou env_control com sim, start, para subir só ele). Para agir no FiveM e no servidor de verdade, passe env \"game\""
             );
         }
         format!("o servidor em {at} não está no ar: suba-o com env_control (server, start)")
@@ -136,7 +136,7 @@ impl Bridge {
         let timeout = if route == "connect" { Duration::from_secs(90) } else { TIMEOUT };
         self.send(&format!("sim/{route}"), body, timeout).await.map_err(|e| match e.downcast_ref::<reqwest::Error>() {
             Some(cause) if cause.is_connect() => anyhow!("{}", self.stopped()),
-            _ => e.context(format!("simulador ({route})")),
+            _ => e.context(format!("emulador ({route})")),
         })
     }
 

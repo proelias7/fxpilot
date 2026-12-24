@@ -67,6 +67,8 @@ type Told =
   | { readonly type: 'keydown' | 'keyup'; readonly code: string }
   | { readonly type: 'cursor'; readonly x: number; readonly y: number }
   | { readonly type: 'view'; readonly view: View }
+  /** Um clique no mapa: põe ali o destino do jogo, ou o tira se já estava a menos de `near` metros. */
+  | { readonly type: 'waypoint'; readonly x: number; readonly y: number; readonly near: number }
   | { readonly type: 'look'; readonly right: number; readonly down: number; readonly zoom: number }
 
 /** O que a janela do fxpilot escolheu ver (sim/src/page/root.js). */
@@ -207,12 +209,12 @@ export class Screen {
     }
     if (url === undefined) {
       child.kill()
-      throw new Error(`a tela do simulador não abriu (${child.spawnfile}): ${failure ?? `sem DevTools na porta ${port} em 15 s`}`)
+      throw new Error(`a tela do emulador não abriu (${child.spawnfile}): ${failure ?? `sem DevTools na porta ${port} em 15 s`}`)
     }
     const socket = new WebSocket(url)
     await new Promise<void>((resolve, reject) => {
       socket.addEventListener('open', () => resolve(), { once: true })
-      socket.addEventListener('error', () => reject(new Error('não conectei na tela do simulador')), { once: true })
+      socket.addEventListener('error', () => reject(new Error('não conectei na tela do emulador')), { once: true })
     })
     const screen = new Screen(shell, port, socket, simulator, client, options)
     socket.addEventListener('message', ({ data }) => screen.#receive(JSON.parse(String(data))))
@@ -270,11 +272,12 @@ export class Screen {
       this.#watched = undefined
       this.#tell({ type: 'watch', on: false })
     }, UNWATCHED)
-    return { window: this.#shell.window ?? null, playing: this.#playing, view: this.#view }
+    return { window: this.#shell.window ?? null, playing: this.#playing, view: { ...this.#view, follow: this.#view.follow && !this.#client.body.pause.open } }
   }
 
   /** Uma escolha dos botões da janela do fxpilot. */
   choose(view: Record<string, unknown>): void {
+    if (view.follow === true) this.#client.body.pause.open = false
     this.#tell({ ...view, type: 'view' })
   }
 
@@ -307,12 +310,19 @@ export class Screen {
     const nui = this.#client.manager.nui!
     if (told.type === 'view') this.#view = told.view
     else if (told.type === 'look') this.#client.body.scene.look(told.right, told.down, told.zoom)
-    else if (told.type === 'cursor') nui.cursor = { x: Math.round(told.x), y: Math.round(told.y) }
+    else if (told.type === 'waypoint') {
+      const { blips } = this.#client.manager.world!
+      const old = blips.waypoint
+      if (old !== undefined && Math.hypot(old.x - told.x, old.y - told.y) < told.near) blips.remove(old)
+      else blips.setWaypoint(told.x, told.y)
+    } else if (told.type === 'cursor') nui.cursor = { x: Math.round(told.x), y: Math.round(told.y) }
     else {
       const key = gameKey(told.code)
       const down = told.type === 'keydown'
       // Com uma NUI em foco a tecla é só dela; já a solta sempre chega ao jogo, que pode ter visto quando apertou.
       if (key === undefined || (down && nui.focused && !nui.keepingInput)) return
+      // O mapa aberto pelos botões da janela não é o menu de pausa, mas a tecla também volta dele para o player.
+      if (down && (key === 'ESCAPE' || key === 'P') && !this.#view.follow && !this.#client.body.pause.open) return this.choose({ follow: true })
       if (down) this.#held.add(key)
       else this.#held.delete(key)
       this.#simulator.key(this.#client, key, down)
@@ -345,7 +355,7 @@ export class Screen {
   }
 
   #closed(): void {
-    for (const { reject } of this.#calls.values()) reject(new Error('a tela do simulador fechou'))
+    for (const { reject } of this.#calls.values()) reject(new Error('a tela do emulador fechou'))
     this.#calls.clear()
     if (this.#closing) return
     void this.close()
@@ -358,13 +368,13 @@ export class Screen {
       result: { value?: unknown; description?: string }
       exceptionDetails?: unknown
     }
-    if (exceptionDetails !== undefined) throw new Error(result.description ?? 'erro na página do simulador')
+    if (exceptionDetails !== undefined) throw new Error(result.description ?? 'erro na página do emulador')
     return result.value
   }
 
   #call(method: string, params: Params = {}): Promise<Params> {
     return new Promise((resolve, reject) => {
-      if (this.#socket.readyState !== WebSocket.OPEN) return reject(new Error('a tela do simulador fechou'))
+      if (this.#socket.readyState !== WebSocket.OPEN) return reject(new Error('a tela do emulador fechou'))
       this.#calls.set(++this.#id, { resolve, reject })
       this.#socket.send(JSON.stringify({ id: this.#id, method, params }))
     })

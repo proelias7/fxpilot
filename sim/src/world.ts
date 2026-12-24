@@ -11,6 +11,7 @@ import type { Vec3 } from './geometry/rsc.ts'
 import { Drawn } from './drawn.ts'
 import { anims } from './game/anims.ts'
 import { entities } from './game/entities.ts'
+import { ofMenus, Pause } from './game/pause.ts'
 import { peds, ragdolled } from './game/peds.ts'
 import { screen } from './game/screen.ts'
 import { vehicles } from './game/vehicles.ts'
@@ -71,6 +72,7 @@ interface RayHit extends Hit {
 export class Body {
   readonly drawn: Drawn
   readonly scene: Scene
+  readonly pause: Pause
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
@@ -105,9 +107,10 @@ export class Body {
     peds(client, (ped) => this.#tasks.has(ped))
     entities(client, this.scene, { boxOf, nameOf })
     screen(client, this.scene)
+    this.pause = new Pause(client)
     const tick = this.#world.tick.bind(this.#world)
-    // Quem está caído não anda.
-    this.#world.tick = (now, keysInGame = true) => this.#tick(now, () => tick(now, keysInGame && !ragdolled(this.#world.playerPed, now)))
+    // Quem está caído não anda, nem quem está no menu de pausa.
+    this.#world.tick = (now, keysInGame = true) => this.#tick(now, () => tick(now, keysInGame && !this.pause.open && !ragdolled(this.#world.playerPed, now)))
   }
 
   /** Se o ped do player está no ar. */
@@ -126,17 +129,17 @@ export class Body {
       justReleased: input.justReleased.bind(input),
     }
     const held = (controls: ReadonlyMap<number, number>, control: number) => Math.abs(controls.get(control) ?? 0) > 0.5
-    const allowed = (control: number, disabled: boolean) => disabled || input.enabled(control)
+    const allowed = (control: number, disabled: boolean) => disabled || (input.enabled(control) && (!this.pause.open || ofMenus(control)))
     input.normal = (control, disabled) => {
       if (!allowed(control, disabled)) return 0
       return this.#controls.get(control) ?? normal(control, disabled)
     }
     input.pressed = (control, disabled) =>
-      (allowed(control, disabled) && held(this.#controls, control)) || pressed(control, disabled)
+      allowed(control, disabled) && (held(this.#controls, control) || pressed(control, disabled))
     input.justPressed = (control, disabled) =>
-      (allowed(control, disabled) && held(this.#controls, control) && !held(this.#previous, control)) || justPressed(control, disabled)
+      allowed(control, disabled) && ((held(this.#controls, control) && !held(this.#previous, control)) || justPressed(control, disabled))
     input.justReleased = (control, disabled) =>
-      (allowed(control, disabled) && !held(this.#controls, control) && held(this.#previous, control)) || justReleased(control, disabled)
+      allowed(control, disabled) && ((!held(this.#controls, control) && held(this.#previous, control)) || justReleased(control, disabled))
   }
 
   #tick(now: number, tick: () => void): void {
@@ -145,11 +148,12 @@ export class Body {
     this.#seconds = seconds
     this.drawn.turn()
     this.scene.turn(seconds)
+    this.pause.turn(this.#world.input)
     const ped = this.#world.playerPed
     this.#previous = this.#controls
     this.#controls = this.#next
     this.#next = new Map()
-    const asked = [this.#controls.get(MOVE_X) ?? 0, this.#controls.get(MOVE_Y) ?? 0] as const
+    const asked = this.pause.open ? ([0, 0] as const) : ([this.#controls.get(MOVE_X) ?? 0, this.#controls.get(MOVE_Y) ?? 0] as const)
     const steering = asked[0] !== 0 || asked[1] !== 0
     // Pelo teclado, "frente" é para onde a câmera olha; com o mapa visto de cima na janela, o norte já é para cima.
     const keyed = !steering && ped.vehicle === undefined && !this.scene.above
@@ -500,7 +504,7 @@ export function placeOf(client: ResourceManager, map: GameMap) {
 export function describeWorld(
   engine: Engine,
   client: ResourceManager,
-  { drawn, scene }: Body,
+  { drawn, scene, pause }: Body,
   name: string,
   players: ReadonlyMap<number, string>,
   map: GameMap,
@@ -564,6 +568,7 @@ export function describeWorld(
   const seen = known?.length === 3 && Math.hypot(at[0] - known[0]!, at[1] - known[1]!) < 40 && Math.abs(at[2] - known[2]!) < 0.4
   return {
     ...placeOf(client, map),
+    paused: pause.open,
     fade: Math.round(world.screen.level(client.time()) * 100) / 100,
     entities,
     blips: [...world.blips.all].map((blip) => ({

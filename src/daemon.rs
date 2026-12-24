@@ -39,7 +39,7 @@ struct App {
     sup: Supervisor,
     updater: Updater,
     agents: Agents,
-    /// Modo da janela: Headless (simulador) ou Jogo.
+    /// Modo da janela: Emulator ou Jogo.
     mode: Mutex<Env>,
     /// Se o daemon já leu quem é o player que está no servidor de verdade: uma vez por entrada.
     identity: Mutex<bool>,
@@ -73,7 +73,7 @@ impl App {
     /// Troca o modo da janela, que o lê no `/status`. Não inicia nem para nada.
     fn set_mode(&self, mode: Env) {
         *self.mode.lock().unwrap() = mode;
-        let name = if mode == Env::Game { "game" } else { "headless" };
+        let name = mode_name(mode);
         let file = self.cfg.dir.join(MODE_FILE);
         if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|()| std::fs::write(&file, name)) {
             eprintln!("fxpilot: não guardei o modo da janela: {e}");
@@ -83,7 +83,11 @@ impl App {
 
 const MODE_FILE: &str = ".sim/mode";
 
-/// O modo da última vez; sem nenhum, Headless.
+fn mode_name(mode: Env) -> &'static str {
+    if mode == Env::Game { "game" } else { "emulator" }
+}
+
+/// O modo da última vez; sem nenhum, Emulator.
 fn saved_mode(cfg: &Config) -> Env {
     match std::fs::read_to_string(cfg.dir.join(MODE_FILE)) {
         Ok(name) if name.trim() == "game" => Env::Game,
@@ -187,7 +191,7 @@ async fn status(State(app): State<Arc<App>>) -> Response {
     let mut status = app.sup.status().await;
     if let Ok(s) = &mut status {
         s["version"] = env!("CARGO_PKG_VERSION").into();
-        s["mode"] = if *app.mode.lock().unwrap() == Env::Game { "game" } else { "headless" }.into();
+        s["mode"] = mode_name(*app.mode.lock().unwrap()).into();
         // Durante o carregamento só existem a página raiz e a tela de loading. A interface espera
         // este sinal para encaixar o game: mexer na janela dele antes disso trava o carregamento.
         for player in Player::ALL {
@@ -231,15 +235,15 @@ async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(Stri
     reply(app.sup.control(&target, &action).await)
 }
 
-/// Troca o modo da janela: `headless` ou `game`.
+/// Troca o modo da janela: `emulator` (ou `headless`, o nome antigo) ou `game`.
 async fn set_mode(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response {
     let mode = match name.as_str() {
-        "headless" => Env::Sim,
+        "emulator" | "headless" => Env::Sim,
         "game" => Env::Game,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     app.set_mode(mode);
-    Json(json!({ "mode": name })).into_response()
+    Json(json!({ "mode": mode_name(mode) })).into_response()
 }
 
 /// Passa a vigiar o perfil leve aplicado por um processo que já vai sair (comando `call`).
@@ -718,7 +722,7 @@ impl DaemonClient {
         self.send(self.http.post(format!("http://{}/control/{target}/{action}", self.cfg.daemon.listen))).await
     }
 
-    /// Modo da janela: `headless` ou `game`.
+    /// Modo da janela: `emulator` ou `game`.
     pub async fn set_mode(&self, mode: &str) -> Result<()> {
         self.ensure().await?;
         self.send(self.http.post(format!("http://{}/mode/{mode}", self.cfg.daemon.listen))).await.map(drop)

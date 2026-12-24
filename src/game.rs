@@ -31,7 +31,8 @@ pub enum LogSource {
     Server,
     Client,
     Nui,
-    /// Só no simulador: o que ele finge. Natives sem efeito aqui, que devolvem zero.
+    /// Só no emulador: o que ele finge. Natives sem efeito aqui, que devolvem zero.
+    #[serde(alias = "emulator")]
     Simulator,
 }
 
@@ -275,7 +276,7 @@ impl Game {
         let devtools = cfg.devtools(player);
         let closed = if cfg.simulated {
             format!(
-                "o player {} não está no simulador: chame game_connect, que sobe o simulador e entra em segundos. Para agir no FiveM de verdade, passe env \"game\"",
+                "o player {} não está no emulador: chame game_connect, que sobe o emulador e entra em segundos. Para agir no FiveM de verdade, passe env \"game\"",
                 player.number()
             )
         } else {
@@ -481,6 +482,12 @@ impl Game {
     }
 
     async fn key_event(&self, key: &str) -> Result<Value> {
+        // No emulador, a tecla que nenhuma interface espera chega ao jogo: um ESC a mais abriria o menu de pausa.
+        if self.cfg.simulated && self.client("state", Value::Null).await?["nuiFocused"] == false {
+            return Ok(
+                json!({ "ok": true, "note": "nenhuma interface está com o foco: a tecla não foi enviada (para o jogo, use controls ou command no game_run)" }),
+            );
+        }
         let (code, vk, text): (&str, u32, Option<String>) = match key {
             "Escape" => ("Escape", 27, None),
             "Enter" => ("Enter", 13, Some("\r".into())),
@@ -532,11 +539,11 @@ impl Game {
         Ok(data.split_once(',').map(|(_, b64)| b64).unwrap_or(data).to_string())
     }
 
-    /// JPEG em base64 só da camada NUI (fundo preto onde seria o jogo; no simulador, o cenário dele).
+    /// JPEG em base64 só da camada NUI (fundo preto onde seria o jogo; no emulador, o cenário dele).
     pub async fn screenshot_nui(&self) -> Result<String> {
         if self.cfg.simulated {
             let r = self.bridge.sim("shoot", &json!({ "player": self.player.number() })).await?;
-            return Ok(r["data"].as_str().context("o simulador não devolveu imagem")?.to_string());
+            return Ok(r["data"].as_str().context("o emulador não devolveu imagem")?.to_string());
         }
         let r = self.cdp.call("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 70 })).await?;
         Ok(r["data"].as_str().context("o DevTools não devolveu imagem")?.to_string())
@@ -561,7 +568,7 @@ impl Game {
         if self.cfg.simulated {
             let joined = self.bridge.sim("connect", &json!({ "player": self.player.number() })).await?;
             let state = self.client("state", Value::Null).await?;
-            let how = if joined["already"] == true { "já estava no servidor simulado" } else { "entrou no servidor simulado" };
+            let how = if joined["already"] == true { "já estava no servidor emulado" } else { "entrou no servidor emulado" };
             return Ok(json!({ "ok": true, "how": how, "state": state }));
         }
         let endpoint = self.bridge.endpoint();
@@ -600,7 +607,7 @@ impl Game {
                 Place::InServer if self.cdp.has_context("agent_bridge").await.unwrap_or(false) => {
                     if let Ok(state) = self.client("state", Value::Null).await {
                         if let Err(e) = self.remember_identity().await {
-                            eprintln!("fxpilot: o simulador vai usar um player novo: {e:#}");
+                            eprintln!("fxpilot: o emulador vai usar um player novo: {e:#}");
                         }
                         let mut result = json!({ "ok": true, "how": how, "state": state, "interface": interface });
                         if let Some(l) = light_profile {
@@ -668,7 +675,7 @@ impl Game {
         Ok(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip }))
     }
 
-    /// O console simulado como a janela o mostra: com a hora, as cores e o prefixo do FXServer.
+    /// O console emulado como a janela o mostra: com a hora, as cores e o prefixo do FXServer.
     pub async fn colored_logs(&self, source: &str, since: u64, contains: Option<&str>, limit: usize) -> Result<Value> {
         let body = json!({ "player": self.player.number(), "source": source, "since": since, "colored": true });
         let r = self.bridge.sim("logs", &body).await?;

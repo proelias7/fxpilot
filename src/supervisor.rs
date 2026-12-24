@@ -204,13 +204,13 @@ impl Supervisor {
             Ok(()) => Seed { path: Some(copy), problem: None },
             // Com o banco fora do ar, a cópia da última vez ainda serve.
             Err(e) if copy.exists() => {
-                eprintln!("fxpilot: usando a cópia anterior do banco no simulador: {e:#}");
+                eprintln!("fxpilot: usando a cópia anterior do banco no emulador: {e:#}");
                 Seed { path: Some(copy), problem: None }
             }
             Err(e) => Seed {
                 path: None,
                 problem: Some(format!(
-                    "não copiei o banco real ({e:#}). Confira a seção [db] do fxpilot.toml e se env_control (db, start) funciona, e reinicie o simulador"
+                    "não copiei o banco real ({e:#}). Confira a seção [db] do fxpilot.toml e se env_control (db, start) funciona, e reinicie o emulador"
                 )),
             },
         })
@@ -227,7 +227,7 @@ impl Supervisor {
         }
         let copied = Db::new(self.cfg.clone()).copy_to(path).await;
         if stopped && let Err(e) = self.stop_db().await {
-            eprintln!("fxpilot: o banco subiu para a cópia do simulador e não parou: {e:#}");
+            eprintln!("fxpilot: o banco subiu para a cópia do emulador e não parou: {e:#}");
         }
         copied
     }

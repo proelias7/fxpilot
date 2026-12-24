@@ -14,7 +14,7 @@ const PROCS: { id: Proc; label: string }[] = [
 ];
 
 const MODES: { id: Mode; label: string; title: string }[] = [
-  { id: "headless", label: "Headless", title: "A simulated server runs your scripts, without FiveM" },
+  { id: "emulator", label: "Emulator", title: "An emulated server runs your scripts, without FiveM" },
   { id: "game", label: "Game", title: "The real database, server and FiveM" },
 ];
 
@@ -30,13 +30,13 @@ const SOURCES_2: typeof SOURCES = [
   { id: "nui2", label: "NUI 2", empty: "No console messages. They show up once player 2 is inside the server." },
 ];
 
-// Com o simulador, as mesmas abas mostram os logs dele.
+// No emulador, as mesmas abas mostram os logs dele.
 const EMPTY_SIM: Record<Source, string> = {
-  server: "No lines yet from the simulated server.",
-  client: "No lines. This log starts when player 1 joins the simulator.",
-  nui: "No console messages. They show up once player 1 joins the simulator.",
-  client2: "No lines. This log starts when player 2 joins the simulator.",
-  nui2: "No console messages. They show up once player 2 joins the simulator.",
+  server: "No lines yet from the emulated server.",
+  client: "No lines. This log starts when player 1 joins the emulator.",
+  nui: "No console messages. They show up once player 1 joins the emulator.",
+  client2: "No lines. This log starts when player 2 joins the emulator.",
+  nui2: "No console messages. They show up once player 2 joins the emulator.",
 };
 
 // O jogador 2 é opcional: "Start all" e "Restart all" cuidam só do ambiente principal.
@@ -202,9 +202,10 @@ export default function App() {
   }, []);
 
   // O modo é do daemon: o agente o troca ao escolher onde testar, e a janela acompanha.
-  const mode: Mode = status?.mode ?? "headless";
-  const headless = mode === "headless";
-  const env: Env = headless ? "sim" : "game";
+  const mode: Mode = status?.mode ?? "emulator";
+  // Um daemon de antes do nome novo diz "headless".
+  const emulated = mode !== "game";
+  const env: Env = emulated ? "sim" : "game";
   // O que estava digitado era para o outro: não pode sair no servidor de verdade por engano.
   useEffect(() => setCommand(""), [env]);
 
@@ -275,7 +276,7 @@ export default function App() {
     }
   };
 
-  // Headless: o servidor simulado e o jogador dentro dele.
+  // Emulator: o servidor emulado e o jogador dentro dele.
   const runSim = async (what: "server" | "player" | "all", action: Action) => {
     setBusy("sim");
     setNotice(null);
@@ -333,10 +334,10 @@ export default function App() {
   const inSim = known?.sim?.players?.includes(1) ?? false;
   const allUp = !!known && MAIN.every((id) => known[id].running);
   const anyUp = !!known && PROCS.some(({ id }) => known[id]?.running);
-  const everyUp = headless ? inSim : allUp;
+  const everyUp = emulated ? inSim : allUp;
   const isClientLog = source === "client" || source === "client2";
 
-  const commandName = `${env === "sim" ? "simulated " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
+  const commandName = `${env === "sim" ? "emulated " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
 
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
 
@@ -395,10 +396,10 @@ export default function App() {
             })}
           </div>
           <ul className="procs">
-            {headless ? (
+            {emulated ? (
               <>
-                <ProcRow label="Server" state={!known ? undefined : simUp ? "simulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
-                <ProcRow label="Simulator" state={!known ? undefined : inSim ? "player 1 inside" : "stopped"} up={inSim} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("player", a)} />
+                <ProcRow label="Server" state={!known ? undefined : simUp ? "emulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
+                <ProcRow label="Player" state={!known ? undefined : inSim ? "player 1 inside" : "stopped"} up={inSim} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("player", a)} />
               </>
             ) : (
               PROCS.map(({ id, label }) => {
@@ -412,13 +413,13 @@ export default function App() {
             )}
           </ul>
           <div className="side-actions">
-            <button className="btn" disabled={busy !== null || !known} onClick={() => (headless ? runSim : run)("all", everyUp ? "restart" : "start")}>
+            <button className="btn" disabled={busy !== null || !known} onClick={() => (emulated ? runSim : run)("all", everyUp ? "restart" : "start")}>
               {busy ? "Please wait…" : everyUp ? "Restart all" : "Start all"}
             </button>
-            <button className="btn" disabled={busy !== null || !(headless ? simUp : anyUp)} onClick={() => (headless ? runSim : run)("all", "stop")}>
+            <button className="btn" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => (emulated ? runSim : run)("all", "stop")}>
               Stop all
             </button>
-            {!headless && (
+            {!emulated && (
               <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
                 <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
                   <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
@@ -432,9 +433,9 @@ export default function App() {
 
         <main className="stage">
           <div className="slots">
-            {headless && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
-            {!headless && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
-            {!headless && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
+            {emulated && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
+            {!emulated && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
+            {!emulated && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
           </div>
         </main>
       </div>
