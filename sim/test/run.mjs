@@ -21,6 +21,8 @@ mkdirSync(join(dir, 'server/resources/[demo]/painel/stream'))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/recorte.ytd'), ytd('radarmasksm', 64, 32, (_x, y) => (y < 4 ? 255 : 0)))
 // Uma caixa azul de 2 m, com a mesma textura nas seis faces: a máquina em que um script põe a tela.
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/maquina.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0x001f))
+// Uma luz pendurada: a base dela fica bem acima da origem.
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/luz.ydr'), boxYdr([-0.3, -0.3, 0.43], [0.3, 0.3, 0.6], 0x001f))
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
@@ -774,7 +776,6 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
   equal((await page.world()).scene.game, true)
   const [x, y] = await lua(`
     local ped = PlayerPedId()
-    SetPedComponentVariation(ped, 11, 7, 2, 0)
     cam = CreateCam('DEFAULT_SCRIPTED_CAMERA', true)
     local c = GetOffsetFromEntityInWorldCoords(ped, 0.0, 1.2, 0.6)
     SetCamCoord(cam, c.x, c.y, c.z)
@@ -786,7 +787,7 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
     return { x, y }`)
   equal([Math.round(x * 100), Math.round(y * 100)], [50, 50])
   const { scene } = await page.world()
-  equal([scene.game, scene.actors[0].type, scene.actors[0].components[11]], [false, 'ped', [7, 2]])
+  equal([scene.game, scene.actors[0].type, scene.actors[0].self], [false, 'ped', true])
   await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
   equal((await page.world()).scene.game, true)
 })
@@ -902,6 +903,21 @@ await test('ao volante: buzina, farol e freio de mão; a pé: pulo e agachar', a
   equal(up, [true, true])
   await pause(1200)
   equal(await lua('return { IsPedJumping(PlayerPedId()) and true, GetEntityCoords(PlayerPedId()).z }'), [false, 30])
+  // Na tela é ele que sobe: o chão fica onde estava, e a câmera não o acompanha por inteiro.
+  const watching = page.evaluate(`(async () => {
+    const seen = []
+    for (const end = performance.now() + 1700; performance.now() < end; await new Promise((done) => setTimeout(done, 30))) {
+      const { floor, camera, actors } = (await fetch('world.json').then((r) => r.json())).scene
+      const { air, landing } = actors.find(({ self }) => self)
+      seen.push({ floor, camera: camera.z, air, landing })
+    }
+    return seen
+  })()`)
+  await pause(150)
+  await page.press(' ', 'Space', 32)
+  const seen = await watching
+  const top = seen.reduce((best, each) => (each.air > best.air ? each : best))
+  equal([seen.every(({ floor }) => floor === 29), top.air > 0.6, top.camera - seen[0].camera < top.air / 2, seen.some(({ landing }) => landing > 0), seen.at(-1).air], [true, true, true, true, 0])
   const low = async () => (await page.world()).scene.actors.find(({ self }) => self).low
   await page.press('Control', 'ControlLeft', 17)
   await pause(200)
@@ -915,14 +931,20 @@ await test('o minimapa: aparece no canto, e os scripts o escondem, movem, afasta
   const radar = async () => (await pause(120), (await page.world()).radar)
   const first = await radar()
   const [hidden, rendering] = await lua('return { IsRadarHidden(), IsMinimapRendering() }')
-  equal([hidden, rendering, first.at.x < 0.01, first.at.y + first.at.h > 0.98, first.tilted, first.north], [false, 1, true, true, false, 1])
+  equal([hidden, rendering, first.tilted, first.centered, first.north], [false, 1, false, false, 1])
+  // O lugar medido numa captura do FiveM, com a margem da zona segura.
+  const places = ({ x, y, w, h }) => [x, x + w, y, y + h].map((value) => Math.round(value * 100) / 100)
+  equal([places(first.at), Math.round((await lua('return GetSafeZoneSize()')) * 100)], [[0.02, 0.16, 0.81, 0.97], 97])
+  equal(await lua('local w, h = GetActiveScreenResolution() return { w, h }'), [1920, 1080])
   /** A cor média de uma faixa do canto, de 0 a 1 na altura do minimapa, com ele e sem ele. */
   const color = async (top) =>
     page.evaluate(`(async () => {
       const image = await createImageBitmap(await (await fetch('data:image/jpeg;base64,${(await call('game_screenshot')).data}')).blob())
-      const g = new OffscreenCanvas(1, 1).getContext('2d')
-      g.drawImage(image, image.width * 0.03, image.height * (0.82 + 0.17 * ${top}), 8, 4, 0, 0, 1, 1)
-      return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+      const [width, height] = [Math.round(image.width * 0.13), 4]
+      const g = new OffscreenCanvas(width, height).getContext('2d')
+      g.drawImage(image, -Math.round(image.width * 0.02), -Math.round(image.height * (0.81 + 0.15 * ${top})))
+      const { data } = g.getImageData(0, 0, width, height)
+      return [0, 1, 2].map((channel) => data.filter((_, i) => i % 4 === channel).reduce((sum, value) => sum + value / width / height, 0))
     })()`)
   const far = (a, b) => Math.hypot(...a.map((value, i) => value - b[i])) > 20
   const shown = [await color(0.2), await color(0.8)]
@@ -942,7 +964,7 @@ await test('o minimapa: aparece no canto, e os scripts o escondem, movem, afasta
   equal(await radar(), undefined)
   await lua("Block = false SetMinimapComponentPosition('minimap', 'R', 'T', -0.01, 0.02, 0.15, 0.2) SetRadarZoom(1000) SetBlipAlpha(GetNorthRadarBlip(), 0) LockMinimapAngle(90)")
   const moved = await radar()
-  equal([moved.at.x > 0.8, moved.at.y < 0.05, moved.width > first.width, moved.north, moved.heading], [true, true, true, 0, 90])
+  equal([moved.at.x > 0.8, moved.at.y < 0.06, moved.width > first.width, moved.north, moved.heading], [true, true, true, 0, 90])
   await lua("SetBigmapActive(true, false)")
   const big = await radar()
   equal([big.at.w > 0.3, big.width > moved.width, await lua('return IsBigmapActive()')], [true, true, 1])
@@ -1046,6 +1068,100 @@ await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', a
   if (speed[0] < 0.7 || speed[0] > 2.5 || speed[1]) throw new Error(JSON.stringify(speed))
   await lua('ClearPedTasksImmediately(PlayerPedId()) Wait(600)', { player: 2 })
   equal([(await two()).sway, await lua(`${other} GetEntitySpeed(ped)`)], [0, 0])
+  // O pulo e o andar agachado dele também se veem daqui.
+  const second = await open(2)
+  await second.press(' ', 'Space', 32)
+  const leap = []
+  for (const end = performance.now() + 1500; performance.now() < end; await pause(40)) leap.push(await two())
+  equal([leap.some(({ air }) => air > 0.5), leap.some(({ landing }) => landing > 0), leap.at(-1).air], [true, true, 0])
+  await second.press('Control', 'ControlLeft', 17)
+  await pause(300)
+  equal((await two()).low, true)
+  await second.press('Control', 'ControlLeft', 17)
+  second.close()
+})
+await test('dois players perto pisam no mesmo chão em todas as telas, e quem está noutro andar fica nele', async () => {
+  const put = async (one, two) => {
+    await lua(`SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, ${one}, false, false, false)`)
+    await lua(`SetEntityCoordsNoOffset(PlayerPedId(), 701.5, 500.0, ${two}, false, false, false)`, { player: 2 })
+    await pause(1200)
+    return [await lua('return GetEntityCoords(PlayerPedId()).z'), await lua('return GetEntityCoords(PlayerPedId()).z', { player: 2 })].map((z) => Math.round(z * 100) / 100)
+  }
+  // As alturas que os scripts do ecco deram aos dois no mesmo lugar.
+  equal(await put('11.5', '11.88'), [11.5, 11.5])
+  const second = await open(2)
+  for (const view of [page, second]) {
+    const { floor, actors } = (await view.world()).scene
+    const feet = actors.filter(({ type }) => type === 'ped').map(({ z, air }) => Math.abs(z - 1 - floor) < 0.03 && air === 0)
+    equal(feet, [true, true])
+  }
+  second.close()
+  equal(await put('11.9', '11.5'), [11.5, 11.5])
+  equal(await put('11.5', '15.0'), [11.5, 15])
+})
+await test('o que um script cria na altura do player cai no chão dele, e a tela do outro player concorda', async () => {
+  await lua('SetEntityCoordsNoOffset(PlayerPedId(), 701.5, 500.0, 11.88, false, false, false)', { player: 2 })
+  const bases = await lua(`
+    SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, 11.5, false, false, false)
+    for _, model in ipairs({ 'zentorno', 'polmav', 'a_m_y_business_01' }) do RequestModel(model) while not HasModelLoaded(model) do Wait(0) end end
+    local at = GetEntityCoords(PlayerPedId())
+    local function base(entity) local low = GetModelDimensions(GetEntityModel(entity)) return GetEntityCoords(entity).z + (IsEntityAPed(entity) and -1.0 or low.z) end
+    carros = {
+      CreateVehicle('zentorno', at.x + 3.0, at.y, at.z, 0.0, true, false),
+      CreateVehicle('zentorno', at.x + 6.0, at.y, at.z - 1.0, 0.0, true, false),
+      CreatePed(4, 'a_m_y_business_01', at.x, at.y + 3.0, at.z + 0.3, 0.0, true, false),
+      CreateVehicle('zentorno', at.x, at.y + 9.0, at.z, 0.0, true, false),
+      CreateVehicle('polmav', at.x + 12.0, at.y, at.z + 1.0, 0.0, true, false),
+    }
+    FreezeEntityPosition(carros[4], true)
+    local before = { base(carros[4]), base(carros[5]) }
+    Wait(1500)
+    local all = {} for i, entity in ipairs(carros) do all[i] = base(entity) end
+    return { all[1], all[2], all[3], all[4] - before[1], all[5] - before[2] }`)
+  equal(bases.map((z) => Math.round(z * 100) / 100), [10.5, 10.5, 10.5, 0, 0])
+  const second = await open(2)
+  const { floor, actors } = (await second.world()).scene
+  second.close()
+  const near = actors.filter(({ type, x, y }) => type === 'vehicle' && y < 505 && x < 708).map(({ z, box }) => Math.abs(z + box[2] - floor) < 0.03)
+  equal(near, [true, true])
+  // Quem entra no carro e sai volta ao mesmo chão.
+  const out = await lua(`SetPedIntoVehicle(PlayerPedId(), carros[1], -1) Wait(300) TaskLeaveVehicle(PlayerPedId(), carros[1], 16) Wait(1200)
+    local z = GetEntityCoords(PlayerPedId()).z for _, entity in ipairs(carros) do DeleteEntity(entity) end return z`)
+  equal(Math.round(out * 100) / 100, 11.5)
+})
+await test('PlaceObjectOnGroundProperly assenta a base do modelo, e sem ele o objeto fica onde o script o pôs', async () => {
+  const bases = await lua(`
+    SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, 11.5, false, false, false)
+    local all = {}
+    for i, model in ipairs({ 'maquina', 'luz', 'luz' }) do
+      RequestModel(model) while not HasModelLoaded(model) do Wait(0) end
+      local at = GetOffsetFromEntityInWorldCoords(PlayerPedId(), 0.0, 2.2, 0.0)
+      local object = CreateObjectNoOffset(model, at.x, at.y, at.z, false, false, false)
+      if i < 3 then PlaceObjectOnGroundProperly(object) end
+      Wait(300)
+      all[i] = GetEntityCoords(object).z + GetModelDimensions(model).z
+      DeleteEntity(object)
+    end
+    return all`)
+  equal(bases.map((z) => Math.round(z * 100) / 100), [10.5, 10.5, 11.93])
+})
+await test('trocar de roupa muda só a cor do boneco, e os scripts leem as peças que puseram', async () => {
+  const wear = (pieces) => lua(`for slot, piece in pairs({ ${pieces} }) do SetPedComponentVariation(PlayerPedId(), slot, piece, 1, 0) end Wait(150)`)
+  const seen = async () => (await page.world()).scene.actors.map(({ self, player, outfit }) => ({ self, player, outfit })).find(({ self }) => self)
+  // A roupa que o servidor põe inteira na entrada é a do player; o cabelo não é roupa.
+  await wear('[3] = 1, [4] = 10, [6] = 5, [8] = 15, [11] = 7')
+  await wear('[2] = 12')
+  equal(await seen(), { self: true, player: 1, outfit: 0 })
+  await pause(2100)
+  await wear('[11] = 8')
+  equal((await seen()).outfit, 1)
+  await wear('[1] = 51')
+  equal((await seen()).outfit, 2)
+  equal(await lua('local ped = PlayerPedId() return { GetPedDrawableVariation(ped, 11), GetPedTextureVariation(ped, 11), GetPedDrawableVariation(ped, 1), GetPedDrawableVariation(ped, 2) }'), [8, 1, 51, 12])
+  // De volta à de entrada, a cor também volta.
+  await wear('[11] = 7')
+  await lua('SetPedComponentVariation(PlayerPedId(), 1, 0, 0, 0) Wait(150)')
+  equal((await seen()).outfit, 0)
 })
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })

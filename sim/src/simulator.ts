@@ -31,6 +31,7 @@ import { ServerNatives } from './game/server.ts'
 import { learnWeapons } from './game/weapons.ts'
 import { learnVehicles, ModelNames } from './models.ts'
 import { before } from './natives.ts'
+import { Outfits } from './outfits.ts'
 import { performanceReport, type Source } from './performance.ts'
 import { Profile } from './profile.ts'
 import { Body, describeWorld } from './world.ts'
@@ -163,6 +164,7 @@ export class Simulator {
   readonly #options: SimulatorOptions
   readonly #files: ServerFiles
   readonly #clients = new Map<number, Client>()
+  readonly #outfits = new Outfits()
   #models: ModelNames | undefined
   readonly #natives: ServerNatives
   readonly #clientLogs = new Map<string, Log>()
@@ -371,8 +373,11 @@ export class Simulator {
     )
     const added = manager as unknown as Added
     const log = this.#clientLogs.get(added.process) ?? new Log()
-    const playerOf = (netId: number | undefined) => (netId === undefined ? number : [...this.#clients.values()].find((other) => other.player.netId === netId)?.number)
-    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
+    const playerOf = (netId: number | undefined) => {
+      const other = netId === undefined ? undefined : [...this.#clients.values()].find(({ player }) => player.netId === netId)
+      return netId === undefined ? { number } : other && { number: other.number, posture: other.body.posture }
+    }
+    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, this.#outfits, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
     const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)

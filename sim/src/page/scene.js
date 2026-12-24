@@ -11,8 +11,7 @@ const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /**
  * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
- * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
- *   player?: number }} Actor
+ * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene
  */
@@ -193,10 +192,10 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     const at = world(actor)
     const spot = (point) => see(...at(point))
     const opacity = actor.hidden ? 0.45 : actor.alpha
-    // Sombra no chão.
-    const [w, l, low] = actor.type === 'ped' ? [0.34, 0.26, -0.995] : [(actor.box[3] - actor.box[0]) / 1.9, (actor.box[4] - actor.box[1]) / 2.05, actor.box[2]]
+    // Sombra no chão, mais clara embaixo de quem está no ar.
+    const [w, l, low] = actor.type === 'ped' ? [0.34, 0.26, -0.995 - actor.air] : [(actor.box[3] - actor.box[0]) / 1.9, (actor.box[4] - actor.box[1]) / 2.05, actor.box[2]]
     if (!actor.dead && ring((a, b) => at([a, b, low]), w, l)) {
-      g.fillStyle = `rgba(0,0,0,${0.35 * opacity})`
+      g.fillStyle = `rgba(0,0,0,${(0.35 * opacity) / (1 + (actor.air ?? 0))})`
       g.fill()
     }
     let on = g
