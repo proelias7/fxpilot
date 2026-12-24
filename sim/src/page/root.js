@@ -23,8 +23,8 @@ const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 }
  * não é desenhado, e as NUIs vão a 30, que é o que as animações delas precisam para durar o mesmo tempo.
  */
 const [SEEN, UNSEEN] = [12.5, 29]
-/** Com o mundo parado há este tanto de quadros, ele é lido menos vezes. */
-const STILL = 60
+/** Quantos quadros o mundo fica parado até sair com o chão nítido, que custa quatro vezes mais, e até ser lido menos vezes. */
+const [SHARP, STILL] = [8, 60]
 
 const canvas = document.querySelector('canvas')
 const g = canvas.getContext('2d')
@@ -133,12 +133,11 @@ function paint(shot) {
   const key = [last, version, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
   repaints = key === painted ? repaints + 1 : 0
   painted = key
-  // A segunda vez da mesma cena é a que sai com o chão nítido (ground.js); depois dela não há o que mudar.
-  if (repaints > 1) return
+  if (!shot && repaints > 0 && repaints !== SHARP) return
   const fit = canvas.width / WIDTH
   const text = shot ? 1 : ratio
   forgetWanted()
-  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version), text)
+  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height })
   if (shot) drawStatus(g, world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
@@ -168,7 +167,7 @@ async function watch(on) {
 
 /** Uma escolha dos botões da janela. */
 function change({ interfaces, follow, city, ratio: scale }) {
-  if (scale > 0) ratio = scale
+  if (scale > 0) document.body.style.setProperty('--ratio', String((ratio = scale)))
   if (interfaces !== undefined) view.interfaces = interfaces
   if (follow !== undefined) {
     view.follow = follow

@@ -93,12 +93,18 @@ function cardText(json: string | undefined): string | undefined {
   return said.length === 0 ? undefined : `o servidor mostrou um cartão e parou nele: ${said.join(' | ')}`
 }
 
-/** Os dois players são a mesma pessoa, como no jogo; do que falta de cada tipo, um inventado. */
+/**
+ * O player 1 é a pessoa da config, com um inventado de cada tipo que falte. O 2 é sempre uma conta nova, com os mesmos
+ * tipos: com a do 1, ele veria os personagens dele, e o mesmo personagem nos dois derruba um.
+ */
 function identifiersOf(name: string, number: number, real: readonly string[]): string[] {
-  const invented = [licenseOf(name), `steam:11000010000000${number}`, `discord:10000000000000000${number}`]
-  const kind = (identifier: string) => identifier.split(':')[0]
-  const missing = invented.filter((identifier) => !real.some((other) => kind(other) === kind(identifier)))
-  return [...real.filter((identifier) => kind(identifier) !== 'ip'), ...missing, 'ip:127.0.0.1']
+  const kind = (identifier: string) => identifier.split(':')[0]!
+  const kinds = new Set(real.map(kind))
+  const license = licenseOf(name)
+  const always = [license, `steam:11000010000000${number}`, `discord:10000000000000000${number}`]
+  const others = [license.replace('license', 'license2'), `fivem:${90000000 + number}`]
+  if (number === 1) return [...real.filter((identifier) => kind(identifier) !== 'ip'), ...always.filter((identifier) => !kinds.has(kind(identifier))), 'ip:127.0.0.1']
+  return [...always, ...others.filter((identifier) => kinds.has(kind(identifier))), 'ip:127.0.0.1']
 }
 
 /**
@@ -360,7 +366,10 @@ export class Simulator {
     return (this.#models ??= new ModelNames(this.#started().map(({ path }) => path)))
   }
 
+  /** O mundo de um client agora, para a tela dele. */
   world(client: Client, radius: number, known?: readonly number[]) {
+    // O timer do Node no Windows só acorda a cada 16 ou 31 ms: sem isto o player andaria aos trancos na tela.
+    if (!this.#stopped && this.crash === undefined && performance.now() - this.#real > FRAME - 3) this.#turn()
     const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
     return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names, radius, known)
   }

@@ -30,14 +30,12 @@ function sheetOf(width, height) {
   const canvas = new OffscreenCanvas(width, height)
   const context = canvas.getContext('2d')
   const image = context.createImageData(width, height)
-  return { width, height, canvas, context, image, pixels: new Uint32Array(image.data.buffer) }
+  return { width, height, canvas, context, image, pixels: new Uint32Array(image.data.buffer), painted: '' }
 }
 
 // O fundo é pintado menor que a tela e esticado: o mapa já é borrado de perto. Com a câmera em movimento vai o
 // menor, para não tirar tempo das NUIs, que dividem o processo com ele; parada, o outro.
 const [MOVING, STILL] = [sheetOf(480, 270), sheetOf(960, 540)]
-let last = ''
-let sheet = MOVING
 
 /**
  * @param {{ x: number, y: number, z: number, m: readonly number[], fov: number }} camera
@@ -45,13 +43,14 @@ let sheet = MOVING
  * @param {{ x: number, y: number, perX: number, perY: number, maxZoom: number }} city onde o mundo cai no mapa (plan.js)
  * @param {(zoom: number, x: number, y: number) => Uint32Array | undefined} tile cores de um quadro do mapa
  * @param {number} version muda quando chega um quadro novo
+ * @param {boolean} sharp se a câmera está parada
  */
-export function paintGround(camera, floor, city, tile, version) {
+export function paintGround(camera, floor, city, tile, version, sharp) {
   const { x: cx, y: cy, z: cz, m, fov } = camera
+  const sheet = sharp ? STILL : MOVING
   const key = [cx, cy, cz, floor, fov, version, ...m].join()
-  if (key === last && sheet === STILL) return sheet.canvas
-  sheet = key === last ? STILL : MOVING
-  last = key
+  if (key === sheet.painted) return sheet.canvas
+  sheet.painted = key
   const { width: WIDTH, height: HEIGHT, pixels } = sheet
   const half = Math.tan((fov * Math.PI) / 360)
   const wide = half * (WIDTH / HEIGHT)

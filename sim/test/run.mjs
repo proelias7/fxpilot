@@ -3,7 +3,7 @@
 // SIM_BROWSER aponta o navegador, se não for o Edge ou o Chrome instalado.
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -228,6 +228,9 @@ await test('@Lib/Util.lua acha lib/util.lua', async () => equal(await lua('retur
 await test('player 2 entra com o próprio log e a própria NUI', async () => {
   equal((await call('game_connect', { player: 2 })).ok, true)
   equal(await lua('return #GetActivePlayers()'), 2)
+  // É outra conta: nada do que identifica o player 1.
+  const [one, two] = await lua('(function() local all = {} for _, id in ipairs(GetPlayers()) do all[#all + 1] = GetPlayerIdentifiers(id) end return all end)()', { side: 'server' })
+  equal([two.length, two.filter((id) => one.includes(id))], [4, ['ip:127.0.0.1']])
 })
 await test('capturas em JPEG', async () => {
   for (const tool of ['game_screenshot', 'nui_screenshot']) equal((await call(tool)).mimeType, 'image/jpeg')
@@ -632,6 +635,21 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
 })
 page.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
+await test('fechada a janela, o emulador para sozinho', async () => {
+  const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
+  const running = () => fetch('http://127.0.0.1:30940/').then(() => true, () => false)
+  await call('env_control', { target: 'sim', action: 'start' })
+  const closing = new AbortController()
+  equal((await fetch('http://127.0.0.1:30925/window', { headers, signal: closing.signal })).status, 200)
+  // Quem usava por último era a janela: o agente acabou faz tempo.
+  const long = new Date(Date.now() - 3600_000)
+  utimesSync(join(dir, '.sim/used'), long, long)
+  await pause(7000)
+  equal(await running(), true)
+  closing.abort()
+  for (let i = 0; i < 40 && (await running()); i++) await pause(500)
+  equal(await running(), false)
+})
 
 child.kill()
 const last = token()

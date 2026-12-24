@@ -15,9 +15,12 @@
   iframe.focused { pointer-events: auto }
   .bare iframe { opacity: 0; pointer-events: none }
   /* De quem é a tela, nas cores que as abas de log usam. Fica fora das capturas. */
+  /* À direita do ícone Draw, que a janela do fxpilot põe no canto; do tamanho dele em qualquer escala do monitor. */
   body[data-player]::after {
-    content: "Player " attr(data-player); position: fixed; z-index: 2147483647; top: 10px; left: 10px; padding: 0 10px;
-    border-radius: 999px; background: #6cb6ff; color: #0d1117; font: 700 12px/22px system-ui, sans-serif;
+    --px: calc(var(--ratio, 1) * 1px);
+    content: "Player " attr(data-player); position: fixed; z-index: 2147483647; top: calc(15 * var(--px)); left: calc(52 * var(--px));
+    padding: 0 calc(10 * var(--px)); border-radius: 999px; background: #6cb6ff; color: #0d1117;
+    font: 700 calc(12 * var(--px))/calc(22 * var(--px)) system-ui, sans-serif;
     box-shadow: 0 1px 4px rgb(0 0 0 / .45); pointer-events: none;
   }
   body[data-player="2"]::after { background: #c39bff }
