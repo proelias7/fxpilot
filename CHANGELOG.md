@@ -7,6 +7,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 ### Adicionado
 
 - Interface: no Emulator, **Add player** na lateral cria mais um player, até quatro. O preview se divide entre eles, e as divisórias mudam o tamanho de cada tela (duplo clique volta ao igual); no Game, o mesmo vale para os dois FiveM. O ícone de expandir na barra de um player, ou o nome dele na lateral, o põe no preview inteiro, com botões para ir aos outros e voltar. Cada player tem as abas de log e o comando dele. **Restart all** traz de volta quem estava dentro. Precisa do daemon que informa `sim.max_players`; com um mais antigo, são dois.
+- Interface: iniciar e parar tudo num botão só, na barra do topo. Parado, ele mostra o play; com o Emulator, o servidor ou um FiveM rodando, mostra o pause e para tudo. Acompanha o que o agente inicia, o que ele para e o que cai sozinho, e não aceita clique enquanto algo muda de estado.
 - Interface: a lateral recolhe para uma coluna de ícones.
 - Interface: FPS, CPU e RAM no canto superior esquerdo do preview do Emulator. O FPS é o de cada tela; a CPU e a RAM, que só a primeira tela mostra, somam esta janela, o daemon que ela usa, o emulador e os navegadores das telas, sem contar outras cópias do fxpilot abertas no PC. O medidor não recebe o mouse nem sai nas capturas do agente.
 - Interface: o limite de FPS do Emulator, com um botão na barra do player: 30 ou 60. Vale para todas as telas e para os scripts, como no jogo, e é um teto: num monitor de 200 Hz, 60 são 60.
