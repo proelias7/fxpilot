@@ -1373,14 +1373,14 @@ await test('o player 2 tem um personagem pronto, que volta com o que mudou nele,
   const ana = [1, 'Ana', 'Lima', 50]
   await call('env_control', { target: 'sim', action: 'start' })
   // Ele ganhou o dele na primeira vez que entrou, no outro início; os outros players também entraram, cada um com o seu.
-  equal((await people()).slice(0, 2), [ana, [1001, 'Player', '2', 50]])
-  await call('db_query', { sql: "UPDATE characters SET bank = 777, name = 'Bia' WHERE id IN (1, 1001)" })
+  equal((await people()).slice(0, 2), [ana, [2, 'Player', '2', 50]])
+  await call('db_query', { sql: "UPDATE characters SET bank = 777, name = 'Bia' WHERE id IN (1, 2)" })
   await call('env_control', { target: 'sim', action: 'restart' })
-  equal((await people()).slice(0, 2), [ana, [1001, 'Bia', '2', 777]])
+  equal((await people()).slice(0, 2), [ana, [2, 'Bia', '2', 777]])
   const refused = await call('game_connect', { player: 1, new_account: true }).then(() => '', (error) => error.message)
   equal(refused.includes('conta nova é para os players de 2 a 4'), true)
   equal((await call('game_connect', { player: 2, new_account: true })).ok, true)
-  equal((await people()).some(([id]) => id === 1001), false)
+  equal((await people()).some(([id]) => id === 2), false)
   await call('env_control', { target: 'sim', action: 'stop' })
 })
 await test('fechada a janela, o emulador para sozinho', async () => {

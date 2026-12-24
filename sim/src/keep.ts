@@ -3,14 +3,14 @@
  * num arquivo do fxpilot e volta para a cópia seguinte. O banco de verdade não muda.
  *
  * Nada diz de quem é uma linha. Ela é de um player se traz um identificador dele, ou o número de algo que já é dele
- * (o personagem, a conta do banco). Para um número não querer dizer duas coisas, as tabelas de contas e personagens
- * passam a numerar daqui para a frente numa faixa só delas, longe dos que o banco de verdade ainda vai usar.
+ * (o personagem, a conta do banco). Para um número não querer dizer duas coisas, os personagens seguem a numeração da
+ * cidade a partir do primeiro número que nada nela cita, e as outras tabelas de contas numeram numa faixa só delas.
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 
 import type { DatabaseClient, DatabaseConnection } from '../engine/src/core/db/client.ts'
 import { type Database, insert, quoted, type Table, tableOf } from './database.ts'
-import { holding, IDENTITY, type Layout, layoutsOf, marks, rowsOf, telling, TELLING } from './layout.ts'
+import { type Column, holding, IDENTITY, type Layout, layoutsOf, marks, rowsOf, telling, TELLING } from './layout.ts'
 import { equip } from './starter.ts'
 
 /** Uma coluna que diz de quem é a linha. */
@@ -32,6 +32,11 @@ interface Saved {
 }
 
 const VERSION = 1
+
+/** Quantos números seguidos têm de estar livres para os personagens dos players de teste. */
+const ROOM = 8
+/** Até onde se procura por eles. Um guardado mais longe que isto muda de número: era como as versões de antes numeravam. */
+const REACH = 100
 
 const singular = (word: string) => word.replace(/ies$/i, 'y').replace(/s$/i, '')
 
@@ -64,6 +69,8 @@ export class Keeper {
   readonly #touched = new Set<string>()
   /** O maior número que veio na cópia, por tabela de contas e personagens. */
   readonly #copied = new Map<string, number>()
+  /** A tabela dos personagens: o número deles é o que se vê no jogo. */
+  #people: Layout | undefined
   #layouts: Map<string, Layout> | undefined
   #timer: NodeJS.Timeout | undefined
   #cost = 0
@@ -114,6 +121,7 @@ export class Keeper {
       this.#database.with((connection) => {
         this.#number(connection)
         this.#restore(connection)
+        this.#follow(connection)
       })
     } catch (error) {
       // O servidor sobe sem eles, e o que estava guardado fica à parte: a próxima guarda não passa por cima.
@@ -129,7 +137,8 @@ export class Keeper {
       const auto = quoted(columns.find((column) => column.auto)!.name)
       this.#copied.set(name.toLowerCase(), Number(rowsOf(connection, `SELECT MAX(${auto}) FROM ${quoted(name)}`).rows[0]?.[0] ?? 0))
     }
-    roots.sort((a, b) => Number(PEOPLE.test(b.name)) - Number(PEOPLE.test(a.name)))
+    roots.sort((a, b) => rank(a.name) - rank(b.name))
+    this.#people = roots[0] !== undefined && PEOPLE.test(roots[0].name) ? roots[0] : undefined
     const starts: number[] = []
     for (const { name } of roots) {
       let start = Math.ceil((this.#copied.get(name.toLowerCase())! + 500) / 1000) * 1000
@@ -143,20 +152,100 @@ export class Keeper {
     }
   }
 
+  /** Os próximos personagens vêm logo depois dos que já existem, com os guardados de volta. */
+  #follow(connection: DatabaseConnection): void {
+    if (this.#people === undefined) return
+    const start = this.#free(connection, this.#people)
+    if (start !== undefined) connection.query(`ALTER TABLE ${quoted(this.#people.name)} AUTO_INCREMENT = ${start}`)
+  }
+
+  /** O primeiro número de personagem depois dos que existem, com lugar para todos os players e que nenhuma linha cita: um
+   *  personagem apagado pode ter deixado coisas com o número dele. Undefined se não há um por perto. */
+  #free(connection: DatabaseConnection, people: Layout): number | undefined {
+    const auto = quoted(people.columns.find((column) => column.auto)!.name)
+    const top = Number(rowsOf(connection, `SELECT MAX(${auto}) FROM ${quoted(people.name)}`).rows[0]?.[0] ?? 0)
+    const end = top + REACH
+    const cited = new Set<number>()
+    for (const layout of this.layouts(connection).values()) {
+      for (const column of layout.columns) {
+        const how = this.#cites(layout, column)
+        if (how === undefined || (layout.name === people.name && column.auto)) continue
+        const name = quoted(column.name)
+        const where = column.type === 'integer' ? `${name} > ${top} AND ${name} <= ${end}` : `${name} REGEXP '[0-9]'`
+        for (const [value] of rowsOf(connection, `SELECT DISTINCT ${name} FROM ${quoted(layout.name)} WHERE ${where}`).rows) {
+          for (const number of how === 'whole' ? [value!] : value!.split(/[^0-9A-Za-z]+/)) if (/^\d+$/.test(number)) cited.add(Number(number))
+        }
+      }
+    }
+    for (let start = top + 1, room = 0, number = start; number <= end; number++) {
+      if (cited.has(number)) [start, room] = [number + 1, 0]
+      else if (++room === ROOM) return start
+    }
+    return undefined
+  }
+
+  /** Se a coluna pode trazer o número de um personagem: sozinho, ou no meio de uma chave composta à mão. */
+  #cites(layout: Layout, column: Column): 'whole' | 'part' | undefined {
+    if (column.type === 'other') return undefined
+    // O account_id de bank_charts é de bank_accounts, que numera sozinha e não é uma conta de player.
+    if (column.type === 'integer') return PERSON.test(column.name) && !this.#citesOther(layout, column) ? 'whole' : undefined
+    if (IDENTITY.test(column.name)) return undefined
+    return column.indexed ? 'part' : PERSON.test(column.name) ? 'whole' : undefined
+  }
+
+  #citesOther(layout: Layout, column: Column): boolean {
+    return [...(this.#layouts?.values() ?? [])].some(
+      (other) => other !== layout && !other.root && other.columns.some(({ auto }) => auto) && citedAs(other.name, layout).test(column.name),
+    )
+  }
+
+  /** Os personagens guardados cujo número a cidade já usa, ou que vêm da numeração longe de antes, ganham os próximos
+   *  números livres, e tudo o que os cita vai junto. */
+  #renumbered(connection: DatabaseConnection, tables: readonly Table[]): readonly Table[] {
+    const people = this.#people
+    const own = people && tables.find(({ name }) => name.toLowerCase() === people.name.toLowerCase())
+    if (people === undefined || own === undefined) return tables
+    const auto = people.columns.find((column) => column.auto)!.name
+    const at = own.columns.findIndex((column) => column.toLowerCase() === auto.toLowerCase())
+    const start = this.#free(connection, people)
+    if (at === -1 || start === undefined) return tables
+    const numbers = own.rows.map((row) => Number(row[at])).sort((a, b) => a - b)
+    const top = this.#copied.get(people.name.toLowerCase())!
+    if (numbers.every((number) => number > top && number <= top + REACH)) return tables
+    const given = new Map(numbers.map((number, i) => [String(number), String(start + i)]))
+    this.#later(0)
+    const inside = (text: string) => text.replace(/(?<![0-9A-Za-z])\d+(?![0-9A-Za-z])/g, (number) => given.get(number) ?? number)
+    const named = (text: string) =>
+      text.replace(/("([^"\\]*)"\s*:\s*"?)(\d+)(?=["\s,}])/g, (all, head: string, key: string, number: string) => (PERSON.test(key) && !/account/i.test(key) && given.has(number) ? head + given.get(number)! : all))
+    return tables.map((table) => {
+      const layout = this.layouts(connection).get(table.name.toLowerCase())!
+      const changes = table.columns.map((name, i): ((value: string) => string) => {
+        if (table === own) return i === at ? (value) => given.get(value) ?? value : (value) => value
+        const column = layout.columns.find((each) => each.name.toLowerCase() === name.toLowerCase())
+        const how = column && this.#cites(layout, column)
+        if (how === 'whole') return (value) => given.get(value) ?? value
+        if (how === 'part') return inside
+        return column?.type === 'text' ? named : (value) => value
+      })
+      return { ...table, rows: table.rows.map((row) => row.map((value, i) => (typeof value === 'string' ? changes[i]!(value) : value))) }
+    })
+  }
+
   #restore(connection: DatabaseConnection): void {
-    const saved = this.#read()
-    if (saved === undefined) return
+    const read = this.#read()
+    if (read === undefined) return
     const layouts = this.layouts(connection)
     connection.query('SET FOREIGN_KEY_CHECKS = 0')
     let left = 0
     try {
-      for (const { name, create } of saved.tables) {
+      for (const { name, create } of read.tables) {
         if (layouts.has(name.toLowerCase())) continue
         connection.query(create)
         this.#layouts = undefined
       }
-      const moved = this.#moved(connection, saved.tables)
-      for (const { name, columns, rows } of saved.tables) {
+      const tables = this.#renumbered(connection, read.tables)
+      const moved = this.#moved(connection, tables)
+      for (const { name, columns, rows } of tables) {
         const layout = this.layouts(connection).get(name.toLowerCase())!
         const kept = columns.flatMap((column, i) => {
           const now = layout.columns.find((each) => each.name.toLowerCase() === column.toLowerCase())
@@ -296,7 +385,7 @@ export class Keeper {
           add(`(${quoted(auto.name)} > ${this.#copied.get(layout.name.toLowerCase()) ?? 0} AND ${sql})`, ...values)
         }
       }
-      if (ids.length > 0 && person && column.type !== 'other') {
+      if (ids.length > 0 && person && column.type !== 'other' && !(column.type === 'integer' && this.#citesOther(layout, column))) {
         const given = column.type === 'integer' ? ids.filter((id) => /^\d+$/.test(id)) : ids
         if (given.length > 0) add(`${quoted(column.name)} IN (${marks(given)})`, ...given)
       }
@@ -369,5 +458,7 @@ export class Keeper {
 }
 
 const count = (connection: DatabaseConnection, table: string) => Number(rowsOf(connection, `SELECT COUNT(*) FROM ${quoted(table)}`).rows[0]![0])
+/** A tabela dos personagens primeiro: as contas (users) podem estar noutra, e as duas não dividem uma numeração. */
+const rank = (name: string) => [/char/i, /citizen/i, /player/i, /user/i].findIndex((each) => each.test(name)) >>> 0
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
