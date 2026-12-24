@@ -2,7 +2,9 @@
 //   node sim/build.mjs && cargo build && node sim/test/run.mjs [caminho do fxpilot]
 // SIM_BROWSER aponta o navegador, se não for o Edge ou o Chrome instalado.
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -113,6 +115,15 @@ async function test(name, body) {
   }
 }
 
+await test('navegador que não abre dá erro e não derruba o simulador', async () => {
+  await call('env_control', { target: 'sim', action: 'start' })
+  const taken = createServer((_request, response) => response.end('[]')).listen(13982, '127.0.0.1')
+  await once(taken, 'listening')
+  const error = await call('game_connect').then(() => '', (error) => error.message)
+  taken.closeAllConnections()
+  await new Promise((resolve) => taken.close(resolve))
+  equal([error.includes('outro programa'), (await call('env_status')).sim.running], [true, true])
+})
 await test('game_connect sobe o simulador e entra', async () => equal((await call('game_connect')).ok, true))
 await test('comando, NUI, evento e banco numa chamada', async () => {
   const { screen } = await run(
