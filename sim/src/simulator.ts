@@ -331,7 +331,7 @@ export class Simulator {
     }
     const folders = simulator.#started().map(({ path }) => path)
     learnVehicles(folders)
-    learnWeapons(folders)
+    learnWeapons(folders, simulator.#placed([...engine.server.resources].filter(({ state }) => state !== 'started')).map(({ path }) => path))
     // Uma resource parada ainda diz como é o modelo que o script de outra cria.
     props.learn(() => [...simulator.#started(), ...simulator.#placed([...engine.server.resources])].map(({ path }) => path))
     simulator.#survey(false)

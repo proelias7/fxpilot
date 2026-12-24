@@ -31,6 +31,13 @@ writeFileSync(mapFile, mapa([3000, 3005, 10]))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ydr'), boxYdr([-20, -20, -1], [20, 20, 0], 0x07e0))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ybn'), boxYbn([2980, 2980, 9], [3020, 3020, 10]))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/caixa_vermelha.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
+// Um pacote de armas que o server.cfg não sobe: o segundo fuzil é o que os scripts dão.
+mkdirSync(join(dir, 'server/resources/[demo]/pacote/meta/armas'), { recursive: true })
+writeFileSync(join(dir, 'server/resources/[demo]/pacote/fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\n-- data_file 'WEAPONINFO_FILE' 'meta/velho.meta'\ndata_file 'WEAPONINFO_FILE' 'meta/**/*_armas.meta'\ndata_file('WEAPONCOMPONENTSINFO_FILE')('meta/pentes.meta')\n")
+const fuzil = (name, damage) => `<Item type="CWeaponInfo"><Name>${name}</Name><DamageType>BULLET</DamageType><FireType>INSTANT_HIT</FireType><Group>GROUP_RIFLE</Group><AmmoInfo ref="AMMO_RIFLE" /><ClipSize value="40" /><Damage value="${damage}" /><TimeBetweenShots value="0.1" /><WeaponRange value="120" /></Item>`
+writeFileSync(join(dir, 'server/resources/[demo]/pacote/meta/armas/novas_armas.meta'), fuzil('WEAPON_FUZILAZUL', 11) + fuzil('WEAPON_FUZILROSA', 21) + fuzil('WEAPON_PISTOL', 1))
+writeFileSync(join(dir, 'server/resources/[demo]/pacote/meta/velho.meta'), fuzil('WEAPON_FUZILVELHO', 31))
+writeFileSync(join(dir, 'server/resources/[demo]/pacote/meta/pentes.meta'), '<Item type="CWeaponComponentClipInfo"><Name>COMPONENT_FUZILROSA_CLIP_02</Name><ClipSize value="90" /></Item>')
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/parede.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
@@ -1338,6 +1345,18 @@ await test('o tiro de um player tira a vida do outro conforme onde pega, e os sc
   equal([sender === (await lua('return tostring(GetPlayerServerId(PlayerId()))')), weapon, damage, kills], [true, 453432689, 52, true])
   await lua('NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) ClearPedTasksImmediately(PlayerPedId())', { player: 2 })
   equal((await health())[0], 200)
+})
+await test('a arma de um pacote que o servidor não subiu atira e fere com os números dela', async () => {
+  const size = await lua('return { GetWeaponClipSize(`WEAPON_FUZILROSA`), GetWeaponClipSize(`WEAPON_FUZILAZUL`), GetWeaponComponentClipSize(`COMPONENT_FUZILROSA_CLIP_02`), GetWeaponClipSize(`WEAPON_PISTOL`), IsWeaponValid(`WEAPON_FUZILVELHO`) and 1 or 0 }')
+  equal(size, [40, 40, 90, 12, 0])
+  await lua('SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)', { player: 2 })
+  const [clip, total] = await lua(`GiveWeaponToPed(PlayerPedId(), \`WEAPON_FUZILROSA\`, 100, false, true) Wait(100)
+    local ped for _, id in ipairs(GetActivePlayers()) do if id ~= PlayerId() then ped = GetPlayerPed(id) end end
+    local at = GetEntityCoords(ped) SetPedShootsAtCoord(PlayerPedId(), at.x, at.y, at.z + 0.3, true) Wait(700)
+    local _, clip = GetAmmoInClip(PlayerPedId(), \`WEAPON_FUZILROSA\`) return { clip, GetAmmoInPedWeapon(PlayerPedId(), \`WEAPON_FUZILROSA\`) }`)
+  equal([clip, total, await lua('return GetEntityHealth(PlayerPedId())', { player: 2 })], [39, 99, 179])
+  await lua('RemoveWeaponFromPed(PlayerPedId(), `WEAPON_FUZILROSA`) SetCurrentPedWeapon(PlayerPedId(), `WEAPON_PISTOL`, true)')
+  await lua('SetEntityHealth(PlayerPedId(), 200)', { player: 2 })
 })
 await test('o vidro blindado de um carro para uma bala enquanto está inteiro, e o comum não', async () => {
   const shoot = (model, before = '') => lua(`for _, model in ipairs({ '${model}', 'a_m_y_business_01' }) do RequestModel(model) while not HasModelLoaded(model) do Wait(0) end end
