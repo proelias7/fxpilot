@@ -1,6 +1,7 @@
 // O que a câmera vê, a do jogo ou a de um script: o chão (ground.js), as paredes dos mapas das resources, bonecos
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
 import { drawFigure, hsl } from './figure.js'
+import { drawProps, shapeOf } from './props.js'
 
 const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
@@ -20,6 +21,28 @@ const [SIGHT, WALL] = [70, 2.6]
 /** Quantas paredes cabem num quadro. */
 const WALLS = 1500
 
+/** A caixa de um objeto cujo modelo não dá para ler: do jogo base, criptografado ou um ponteiro do Git LFS. */
+const UNKNOWN = [-0.15, -0.15, 0, 0.15, 0.15, 0.3]
+
+/** Uma distância do mundo nos eixos de quem está girado por `m`. */
+const turnedBack = (m, x, y, z) => [m[0] * x + m[3] * y + m[6] * z, m[1] * x + m[4] * y + m[7] * z, m[2] * x + m[5] * y + m[8] * z]
+
+/** Se a reta de `from` a `to` passa por uma caixa. */
+function between(from, to, box) {
+  let [enter, leave] = [0, 1]
+  for (let axis = 0; axis < 3; axis++) {
+    const step = to[axis] - from[axis]
+    if (Math.abs(step) < 1e-9) {
+      if (from[axis] < box[axis] || from[axis] > box[axis + 3]) return false
+      continue
+    }
+    const [a, b] = [(box[axis] - from[axis]) / step, (box[axis + 3] - from[axis]) / step]
+    enter = Math.max(enter, Math.min(a, b))
+    leave = Math.min(leave, Math.max(a, b))
+  }
+  return enter <= leave
+}
+
 const rgba = ([r, g, b, a], most = 1) => `rgba(${r},${g},${b},${Math.min(most, a / 255)})`
 
 /**
@@ -27,8 +50,9 @@ const rgba = ([r, g, b, a], most = 1) => `rgba(${r},${g},${b},${Math.min(most, a
  * @param {import('./plan.js').World} world
  * @param {CanvasImageSource} backdrop o céu e o chão
  * @param {number} ratio pixels do canvas por pixel da tela, para os textos
+ * @param {() => void} arrived a forma de um objeto chegou, e há o que desenhar de novo
  */
-export function drawScene(g, { scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, labels } }, backdrop, ratio) {
+export function drawScene(g, { scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, labels } }, backdrop, ratio, arrived) {
   const { width, height } = g.canvas
   const zoom = height / 2 / Math.tan((camera.fov * Math.PI) / 360)
   const c = camera.m
@@ -209,29 +233,81 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     })
   }
   const names = []
-  for (const { type, x, y, z, heading, box, model, name, hidden, self, inside } of entities) {
+  /** Os objetos sem forma, para os nomes deles não se empilharem. */
+  const nameless = []
+  for (const { type, x, y, z, m, box, shape: known, alpha, model, name, hidden, self, inside } of entities) {
     const at = see(x, y, z)
-    if (hidden || at[2] < NEAREST || at[2] > SIGHT) continue
-    if (type === 'object') {
-      const [x0, y0, z0, x1, y1, z1] = box
-      const [cos, sin] = [Math.cos((heading * Math.PI) / 180), Math.sin((heading * Math.PI) / 180)]
-      const corner = (a, b, h) => [x + a * cos - b * sin, y + a * sin + b * cos, z + h]
-      const [low, high] = [z0, z1].map((h) => [corner(x0, y0, h), corner(x1, y0, h), corner(x1, y1, h), corner(x0, y1, h)])
-      const sides = low.map((from, i) => ({ points: [from, low[(i + 1) % 4], high[(i + 1) % 4], high[i]], color: i % 2 ? '#8d7a63' : '#a18c72' }))
-      const depth = ({ points }) => points.reduce((sum, point) => sum + see(...point)[2], 0)
-      layers.push({
-        far: at[2],
-        draw: () => {
-          for (const side of sides.sort((a, b) => depth(b) - depth(a))) face(side.points, side.color)
-          face(high, '#b9a489')
-        },
-      })
-      if (model && at[2] < 15) names.push({ x, y, z: z + z1 + 0.15, text: model, color: [217, 204, 186, 255], small: true })
-    } else if (name && !self && !inside && at[2] < 40) names.push({ x, y, z: z + 1.05, text: name, color: [255, 255, 255, 255] })
+    if (type !== 'object') {
+      if (!hidden && name && !self && !inside && at[2] >= NEAREST && at[2] <= SIGHT && at[2] < 40) names.push({ x, y, z: z + 1.05, text: name, color: [255, 255, 255, 255] })
+      continue
+    }
+    const size = known ? box : UNKNOWN
+    const spot = (a, b, h) => [x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h]
+    const middle = spot((size[0] + size[3]) / 2, (size[1] + size[4]) / 2, (size[2] + size[5]) / 2)
+    const centre = see(...middle)
+    const reach = Math.hypot(size[3] - size[0], size[4] - size[1], size[5] - size[2]) / 2
+    // Um objeto grande pode ter o meio atrás da câmera e ainda aparecer.
+    if (hidden || centre[2] + reach < NEAREST || centre[2] - reach > SIGHT) continue
+    const thing = { far: centre[2], prop: undefined }
+    // Quem está em cima ou na frente de um objeto grande está mais perto que ele, onde quer que fique o meio dele.
+    if (known) {
+      const eye = turnedBack(m, camera.x - x, camera.y - y, camera.z - z)
+      for (const actor of actors) {
+        if (Math.hypot(actor.x - middle[0], actor.y - middle[1], actor.z - middle[2]) > reach + 3) continue
+        const body = see(actor.x, actor.y, actor.z)[2]
+        if (between(eye, turnedBack(m, actor.x - x, actor.y - y, actor.z - z), size)) thing.far = Math.min(thing.far, body - 0.01)
+        else thing.far = Math.max(thing.far, body + 0.01)
+      }
+    }
+    const shape = known ? shapeOf(known, arrived) : undefined
+    if (shape !== undefined) thing.prop = { x, y, z, m, alpha, shape }
+    else {
+      const corners = [0, 1].map((h) => [[0, 1], [3, 1], [3, 4], [0, 4]].map(([a, b]) => spot(size[a], size[b], size[2 + h * 3])))
+      const [low, high] = corners
+      const sides = [...low.map((from, i) => [from, low[(i + 1) % 4], high[(i + 1) % 4], high[i]]), high, low]
+      const depth = (points) => points.reduce((sum, point) => sum + see(...point)[2], 0)
+      thing.draw = () => {
+        if (known) for (const [i, side] of sides.map((side, i) => [i, side]).sort(([, a], [, b]) => depth(b) - depth(a))) face(side, i > 3 ? '#b9a489' : i % 2 ? '#8d7a63' : '#a18c72')
+        else {
+          // Só se sabe onde ele está: um cubo vazado não passa pela forma dele.
+          g.strokeStyle = 'rgba(247,129,53,.9)'
+          g.fillStyle = 'rgba(247,129,53,.12)'
+          g.lineWidth = 1.2 * ratio
+          for (const side of sides) if (trace(side)) (g.fill(), g.stroke())
+        }
+      }
+      if (!known && model && at[2] < 15) nameless.push({ far: at[2], x, y, z: z + size[5] + 0.08, text: model })
+    }
+    layers.push(thing)
   }
   layers.sort((a, b) => a.far - b.far)
   let room = WALLS
-  for (const { draw } of layers.filter(({ wall }) => !wall || room-- > 0).reverse()) draw()
+  // Do mais longe para o mais perto. Os objetos com forma que vêm seguidos vão juntos para a placa de vídeo.
+  let run = []
+  const flush = () => {
+    if (run.length > 0) g.drawImage(drawProps(run, camera, zoom, width, height), 0, 0)
+    run = []
+  }
+  for (const { draw, prop } of layers.filter(({ wall }) => !wall || room-- > 0).reverse()) {
+    if (prop !== undefined) run.push(prop)
+    else {
+      flush()
+      draw()
+    }
+  }
+  flush()
+
+  // Um nome por lugar da tela: os que cairiam em cima dele só são contados.
+  const taken = []
+  for (const { x, y, z, text } of nameless.sort((a, b) => a.far - b.far)) {
+    const at = see(x, y, z)
+    if (at[2] < NEAREST) continue
+    const [left, top] = put(at)
+    const over = taken.find((other) => Math.abs(other.left - left) < 150 * ratio && Math.abs(other.top - top) < 18 * ratio)
+    if (over !== undefined) over.count++
+    else taken.push({ left, top, count: 0, name: { x, y, z, text, color: [255, 205, 170, 255], small: true } })
+  }
+  for (const { name, count } of taken) names.push(count === 0 ? name : { ...name, text: `${name.text}  +${count}` })
 
   g.textAlign = 'center'
   g.lineJoin = 'round'

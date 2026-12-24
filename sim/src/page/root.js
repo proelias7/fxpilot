@@ -3,6 +3,7 @@
 
 import { paintGround } from './ground.js'
 import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
+import { shapesSettled } from './props.js'
 import { captionOf, drawScene } from './scene.js'
 import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
 
@@ -54,7 +55,7 @@ let painted = ''
 let repaints = 0
 let watched = false
 let shooting = false
-/** Muda quando chega um quadro do mapa. */
+/** Muda quando chega um quadro do mapa ou a forma de um objeto. */
 let version = 0
 
 /** Se o que se vê é o mapa: o do menu de pausa do jogo ou o que a janela do fxpilot escolheu. */
@@ -194,7 +195,7 @@ function paint(shot) {
   const fit = canvas.width / WIDTH
   const text = shot ? 1 : ratio
   forgetWanted()
-  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text)
+  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text, () => version++)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height })
   if (shot) drawStatus(g, world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
@@ -337,7 +338,7 @@ window.__shoot = async (on) => {
   await read(true)
   paint(true)
   // Os quadros do mapa que faltam: sem internet eles não chegam, e a captura não espera muito por eles.
-  await Promise.race([tilesSettled(), wait(1500)])
+  await Promise.race([Promise.all([tilesSettled(), shapesSettled()]), wait(1500)])
   paint(true)
   // A janela pode estar minimizada, e o próximo quadro demorar.
   await Promise.race([nextFrame().then(nextFrame), wait(200)])

@@ -2,7 +2,7 @@ import type { Engine, ResourceManager } from '../engine/src/core/engine/index.ts
 import type { ClientEntity, ClientWorld } from '../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/world/entity.ts'
 import { fromSector } from '../engine/src/core/engine/world/quantize.ts'
-import { apply, fromHeading, headingOf } from '../engine/src/core/engine/world/rotation.ts'
+import { apply, fromHeading, headingOf, IDENTITY } from '../engine/src/core/engine/world/rotation.ts'
 import { LuaVector } from '../engine/src/core/lua/index.ts'
 import type { NativePointer } from '../engine/src/core/natives/types.ts'
 import type { Hit } from './geometry/collision.ts'
@@ -20,6 +20,7 @@ import { weapons } from './game/weapons.ts'
 import { type Box, type ModelNames, vehicleBox } from './models.ts'
 import { mappedKey } from './keys.ts'
 import { adapt, before, kept, setterOf } from './natives.ts'
+import { props } from './props.ts'
 import { type PlayerOf, Scene } from './scene.ts'
 import { missing } from './state.ts'
 
@@ -47,12 +48,16 @@ const CARRIED: Box = [-0.12, -0.12, -0.1, 0.12, 0.12, 0.14]
 const carried = ({ type, attachedTo }: ClientEntity) =>
   entityTypeOf(type) === EntityType.object && attachedTo !== undefined && entityTypeOf(attachedTo.type) === EntityType.ped
 
-/** A caixa de uma entidade: a do modelo, se é um veículo do jogo, ou a do tipo. */
+/** A caixa do modelo de uma entidade, se ele é um veículo do jogo ou veio numa resource. */
+const knownBox = ({ type, model }: ClientEntity): Box | undefined =>
+  entityTypeOf(type) === EntityType.vehicle ? (vehicleBox(model) ?? props.boxOf(model)) : entityTypeOf(type) === EntityType.object ? props.boxOf(model) : undefined
+
+/** A caixa de uma entidade: a do modelo ou, sem ela, a do tipo. */
 function boxOf(entity: ClientEntity): Box {
-  const type = entityTypeOf(entity.type)
-  if (carried(entity)) return CARRIED
-  const known = type === EntityType.vehicle ? vehicleBox(entity.model) : undefined
+  const known = knownBox(entity)
   if (known !== undefined) return known
+  if (carried(entity)) return CARRIED
+  const type = entityTypeOf(entity.type)
   const [w, l, low, high] = BOXES[type]!
   return [-w, -l, low, w, l, high]
 }
@@ -532,6 +537,7 @@ export function describeWorld(
       z: cm(entity.z),
       heading: Math.round(headingOf(entity.rotation)),
       box: boxOf(entity),
+      ...(type === 'object' ? { m: entity.rotation.map((value) => Math.round(value * 1e4) / 1e4), shape: knownBox(entity) === undefined ? 0 : entity.model >>> 0, alpha: entity.alpha / 255 } : {}),
       name: entity === ped ? name : (names.get(entity) ?? ''),
       // O nome do que alguém leva ficaria por cima dele.
       model: type === 'ped' || carried(entity) ? '' : (models.of(entity.model) ?? ''),
@@ -556,6 +562,7 @@ export function describeWorld(
       y: cm(y!),
       z: cm(z!),
       heading: 0,
+      ...(type === 'object' ? { m: [...IDENTITY], shape: 0, alpha: 1 } : {}),
       box: (type === 'vehicle' ? vehicleBox(entity.state.model) : undefined) ?? [-0.5, -0.5, 0, 0.5, 0.5, 1],
       name: player ?? '',
       model: type === 'ped' ? '' : (models.of(entity.state.model) ?? ''),

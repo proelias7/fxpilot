@@ -4,6 +4,7 @@ import { LuaVector } from '../engine/src/core/lua/index.ts'
 import type { NativePointer, ResultType } from '../engine/src/core/natives/types.ts'
 import { vehicleBox } from './models.ts'
 import { setterOf } from './natives.ts'
+import { props } from './props.ts'
 import type { Scene } from './scene.ts'
 import { SCREEN } from './window.ts'
 
@@ -150,7 +151,7 @@ export class Drawn {
     // Esta devolve 0 quando dá certo.
     set('GetHudScreenPositionFromWorldPosition', PROJECT, (x: number, y: number, z: number, outX: NativePointer<number>, outY: NativePointer<number>) => (screen(outX, outY, x, y, z) ? 0 : 1), 'int')
     set('GetModelDimensions', 'Hash model, Vector3* min, Vector3* max', (model: number, min: NativePointer<LuaVector>, max: NativePointer<LuaVector>) => {
-      const box = vehicleBox(model)
+      const box = vehicleBox(model) ?? props.boxOf(model)
       min.set(new LuaVector('vector3', ...(box?.slice(0, 3) as [number, number, number] | undefined ?? [0, 0, 0])))
       max.set(new LuaVector('vector3', ...(box?.slice(3) as [number, number, number] | undefined ?? [0, 0, 0])))
     })

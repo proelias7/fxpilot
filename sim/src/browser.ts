@@ -3,6 +3,7 @@ import figure from './page/figure.js?raw'
 import page from './page/game.html?raw'
 import ground from './page/ground.js?raw'
 import plan from './page/plan.js?raw'
+import props from './page/props.js?raw'
 import root from './page/root.js?raw'
 import scene from './page/scene.js?raw'
 import tiles from './page/tiles.js?raw'
@@ -10,6 +11,7 @@ import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
+import { props as models } from './props.ts'
 import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
 
 /** Metros à volta do player cujas paredes a página desenha. */
@@ -20,7 +22,7 @@ export const UNWATCHED = 3000
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
 const JSON_TYPE = [{ name: 'Content-Type', value: 'application/json' }]
-const SCRIPTS: Record<string, string> = { 'figure.js': figure, 'ground.js': ground, 'plan.js': plan, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles }
+const SCRIPTS: Record<string, string> = { 'figure.js': figure, 'ground.js': ground, 'plan.js': plan, 'props.js': props, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles }
 
 /** O que o CEF do FiveM dá às páginas, e o que o simulador precisa saber de cada uma: o teclado e o mouse chegam direto a elas. */
 const FRAME_SCRIPT = `(() => {
@@ -453,6 +455,10 @@ export class Screen {
       if (file === 'root.html') return void (await fulfill(200, HTML, page))
       if (SCRIPTS[file] !== undefined) return void (await fulfill(200, SCRIPT, SCRIPTS[file]))
       if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
+      if (file.startsWith('prop/')) {
+        const shape = models.shapeOf(Number(file.slice(5)))
+        return void (await fulfill(shape === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], shape ?? ''))
+      }
       if (file.startsWith('map/')) {
         const { url: at, token } = this.#options.map
         const tile = await fetch(`${at}/${file}`, { headers: { 'x-fxpilot-token': token } }).catch(() => undefined)

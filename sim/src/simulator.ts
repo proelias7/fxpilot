@@ -20,6 +20,7 @@ import { Database, readable } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap } from './geometry/map.ts'
 import { carryColors, type Entry, Log } from './log.ts'
+import { props } from './props.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
 import { ServerNatives } from './game/server.ts'
@@ -287,6 +288,7 @@ export class Simulator {
     const folders = simulator.#started().map(({ path }) => path)
     learnVehicles(folders)
     learnWeapons(folders)
+    props.learn(() => simulator.#started().map(({ path }) => path))
     simulator.#survey(false)
     simulator.started.seedErrors.push(...seedErrors)
     simulator.started.resources = simulator.#started().length
@@ -411,6 +413,8 @@ export class Simulator {
   #reload(name: string | undefined): void {
     const { server } = this.engine
     const resource = name === undefined ? undefined : server.getResource(name)
+    // Um modelo novo na pasta stream também vale depois do restart.
+    props.forget()
     this.tables.forget(resource === undefined ? undefined : join(this.#options.dir, normalizePath(resource.path)))
     const changed = this.#files.changed(resource === undefined ? '' : normalizePath(resource.path))
     if (server.files instanceof MemoryFileSystem) for (const path of changed) server.files.refresh(path)

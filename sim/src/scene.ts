@@ -5,6 +5,7 @@ import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/
 import { apply, fromEuler, headingOf, IDENTITY, toEuler } from '../engine/src/core/engine/world/rotation.ts'
 import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
+import { Attachments } from './game/attachments.ts'
 import { ragdolled } from './game/peds.ts'
 import { placeOfPart } from './game/vehicles.ts'
 import type { Motion } from './game/motion.ts'
@@ -69,6 +70,7 @@ export class Scene {
   readonly #map: GameMap
   readonly #motion: Motion
   readonly #playerOf: PlayerOf
+  readonly #attachments: Attachments
   readonly #links = new Map<Camera, Link>()
   readonly #game: Camera = { handle: 0, script: '', x: 0, y: 0, z: 0, rotation: IDENTITY, fov: DEFAULT_FOV }
   /** Para onde a câmera do jogo olha, em graus do mundo; sem valor, ela recomeça atrás do player. */
@@ -83,6 +85,7 @@ export class Scene {
     this.#map = map
     this.#motion = motion
     this.#playerOf = playerOf
+    this.#attachments = new Attachments(client, boneOf)
     this.#natives(client)
   }
 
@@ -106,6 +109,7 @@ export class Scene {
 
   /** Um frame de `seconds`: a câmera do jogo vai atrás do player, e as presas a alguém, atrás dele. */
   turn(seconds: number): void {
+    this.#attachments.turn()
     const { x, y, z, vehicle } = this.#world.playerPed
     const [sx, sy, sz] = this.#seen
     this.#seen = [x, y, z]
