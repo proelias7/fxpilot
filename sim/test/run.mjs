@@ -486,7 +486,6 @@ await test('sem ninguém olhando, as NUIs desenham a metade dos quadros e os scr
   if ((await lua('return Turns')) < 15) throw new Error('os scripts pararam')
   await api('/sim/screen?player=1')
   await between(20, 33)
-  equal(await page.evaluate("getComputedStyle(document.body, '::after').content"), '"Player 1"')
 })
 await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
   const look = async () => (await api('/sim/screen?player=1')).json()

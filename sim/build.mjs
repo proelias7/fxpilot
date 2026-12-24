@@ -104,6 +104,19 @@ const FIXES = {
   // O hook de contagem parava a VM antes de cada instrução, e um campo que o motor não zera ligava junto o de linhas: uma
   // ida ao JavaScript por linha de Lua. Quem o liga agora é o próprio módulo (watchdog.mjs).
   'core/lua/state.ts': [[`    this.runtime.exports.fr_sethook(this.L, interval)\n`, ``]],
+  // Quem saía continuava rodando escondido, com os scripts e a memória dele (uns 200 MB), e cada volta somava outro.
+  'core/engine/engine.ts': [
+    [`const name = \`client \${this.#clients.length + 1}\``, `const name = \`client \${(this.connected = (this.connected ?? 0) + 1)}\``],
+    [
+      `this.clock.every(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME, () => client.tick())`,
+      `const stop = this.clock.every(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME, () => client.tick())
+    client.leave = () => {
+      stop()
+      if (this.#clients.includes(client)) this.#clients.splice(this.#clients.indexOf(client), 1)
+    }
+    client.process = name`,
+    ],
+  ],
   // As resources do player só começam com a loading screen já à vista: elas ocupam o emulador inteiro por segundos.
   'core/engine/session.ts': [
     [

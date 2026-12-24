@@ -91,9 +91,13 @@ export interface Client {
 }
 
 /** O que build.mjs acrescenta ao motor. */
-interface Starting {
+interface Added {
   /** Recebe a partida das resources de um client, no lugar do próximo tick dele. */
   beforeStart: ((run: () => void) => void) | undefined
+  /** O nome do processo do client na saída do motor. */
+  readonly process: string
+  /** Para de rodar um client que saiu, e larga a memória dele. */
+  leave(): void
 }
 
 type Pace = keyof typeof QUIET
@@ -342,13 +346,16 @@ export class Simulator {
    */
   async connect(number: number, ready: (client: Client) => void, cover: () => Promise<void>): Promise<Client> {
     const existing = this.#clients.get(number)
-    if (existing !== undefined && existing.player.state === 'joined') return existing
+    if (existing?.player.state === 'joined') return existing
+    // Expulso pelo servidor, ele volta como outro client.
+    if (existing !== undefined) this.#forget(existing.manager)
     const name = number === 1 ? 'Agente' : `Agente ${number}`
     const { client: manager, player } = await this.engine.connect(
       { name, identifiers: identifiersOf(name, number, this.#options.identifiers) },
       { watchdog: { timeoutMs: 15_000 } },
     )
-    const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
+    const added = manager as unknown as Added
+    const log = this.#clientLogs.get(added.process) ?? new Log()
     const playerOf = (netId: number | undefined) => (netId === undefined ? number : [...this.#clients.values()].find((other) => other.player.netId === netId)?.number)
     const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
     const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server) }
@@ -357,9 +364,8 @@ export class Simulator {
     // Esperando a entrada, o relógio pode correr; esperando a tela, não: quem já está no jogo o veria acelerar.
     const done = this.expect('wait')
     let started = false
-    const starting = manager as unknown as Starting
-    starting.beforeStart = (run) => {
-      starting.beforeStart = undefined
+    added.beforeStart = (run) => {
+      added.beforeStart = undefined
       done()
       const covered = Promise.race([cover().catch(() => {}), sleep(COVER)])
       void Promise.all([covered, this.mapped]).then(() =>
@@ -386,6 +392,7 @@ export class Simulator {
     if (player.state !== 'joined') {
       this.#clients.delete(number)
       if (player.state === 'connecting' && this.crash === undefined) this.#survive(() => player.quit('Exiting'))
+      this.#forget(manager)
       const reason = this.crash ?? player.rejection ?? cardText(player.card) ?? player.message ?? `ficou em "${player.state}"`
       const database = this.#options.seedProblem === undefined ? '' : `. O banco emulado está vazio: ${this.#options.seedProblem}`
       throw new Error(`o player ${number} não entrou no servidor emulado: ${reason}${database}`)
@@ -397,9 +404,19 @@ export class Simulator {
   disconnect(number: number): boolean {
     const client = this.#clients.get(number)
     if (client === undefined) return false
-    this.#survive(() => client.player.quit('Exiting'))
-    this.#clients.delete(number)
+    try {
+      this.#survive(() => client.player.quit('Exiting'))
+    } finally {
+      this.#clients.delete(number)
+      this.#forget(client.manager)
+    }
     return true
+  }
+
+  #forget(manager: ResourceManager): void {
+    const added = manager as unknown as Added
+    added.leave()
+    this.#clientLogs.delete(added.process)
   }
 
   /** Comando no console do servidor; devolve o que ele imprimiu até o tick seguinte. */
