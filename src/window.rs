@@ -4,7 +4,7 @@
 use crate::players::Player;
 
 #[derive(PartialEq, Clone, Copy, Debug)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(any(test, not(windows)), allow(dead_code))]
 pub enum Window {
     Missing,
     /// Encaixada na interface do fxpilot, que é a dona dela: quem a solta é a interface.
@@ -38,12 +38,12 @@ pub async fn show(player: Player) -> bool {
 }
 
 /// A imagem do processo é a da segunda instância (`FiveM_cl2_bXXXX_GTAProcess.exe`)?
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(any(test, not(windows)), allow(dead_code))]
 fn is_second_client(image: &str) -> bool {
     image.rsplit(['\\', '/']).next().is_some_and(|name| name.to_lowercase().starts_with("fivem_cl2_"))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 mod os {
     use super::{Player, Window, is_second_client};
     use std::ptr::{null, null_mut};
@@ -141,7 +141,8 @@ mod os {
     }
 }
 
-#[cfg(not(windows))]
+// Nos testes também: eles rodam no PC do usuário e não podem mexer no FiveM que estiver aberto.
+#[cfg(any(test, not(windows)))]
 mod os {
     use super::{Player, Window};
 
