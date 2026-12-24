@@ -71,12 +71,16 @@ export const undockGame = (player: Player) => invoke<void>("undock_game", { play
 export const controlGame = (player: Player) => invoke<void>("control_game", { player });
 
 /** `sentTo`: conversa do Claude que recebeu o desenho na hora; null = nenhuma aberta. */
-export type DrawingEnded = { sent: boolean; copied: boolean; sentTo: string | null };
+export type DrawingEnded = { sent: boolean; copied: boolean; sentTo: string | null; problem: string | null };
 export const startDrawing = (player: Player) => invoke<void>("start_drawing", { player });
 /** Imagem congelada do game: largura e altura (u32 LE) e os pixels em RGBA. */
 export const drawingFrame = () => invoke<ArrayBuffer>("drawing_frame");
 export const showDrawing = () => invoke<void>("show_drawing");
 export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", ended);
+/** Cola a imagem copiada e o texto no app do Claude e envia. Devolve o título da janela que recebeu. */
+export const pasteInChat = (text: string) => invoke<string>("paste_in_chat", { text });
+/** Marca o desenho como visto, para não voltar no resultado de uma tool. */
+export const drawingDelivered = (id: string) => call<{ ok: boolean }>("/agent/result", "POST", { id, delivered: true });
 /** Entrega ao agente a imagem desenhada (JPEG em base64) e o recado. */
 export const sendDrawing = (player: Player, image: string, note: string) => call<{ ok: boolean; path: string; sent_to?: string | null }>(`/drawing?player=${player}`, "POST", { image, note });
 

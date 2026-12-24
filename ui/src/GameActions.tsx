@@ -31,7 +31,7 @@ export default function GameActions({ players, docked, onNotice }: Props) {
         if (!payload.sent) return;
         if (payload.sentTo) return onNotice(`Sent to Claude: ${payload.sentTo}`, false);
         onNotice(
-          `Drawing saved, but no open Claude conversation picked it up. Tell the agent to look at it${payload.copied ? ", or paste it in the chat: it is on your clipboard" : ""}.`,
+          `Drawing saved, but it did not get into a Claude chat${payload.problem ? `: ${payload.problem}` : ""}. The agent can still read it with user_drawing.`,
           false,
         );
       }),

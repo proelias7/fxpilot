@@ -361,7 +361,9 @@ In the left sidebar of the interface, **Control** hands your keyboard and mouse 
 
 ### Straight to the open conversation
 
-Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude Code](#claude-code-plugin-recommended) installed, the message goes to the most recently used open Claude Code conversation of the project, which receives it as a prompt. Otherwise (no plugin or no open conversation) the drawing stays pending and the agent reads it with `user_drawing`.
+Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude Code](#claude-code-plugin-recommended) installed, the message goes to the most recently used open Claude Code conversation of the project, which receives it as a prompt.
+
+If no conversation on this PC picks it up (you are talking to Claude in the cloud, or the plugin is not installed), fxpilot pastes the image and your message in the Claude desktop app window you used last and sends them. It takes the keyboard for a few seconds, never touches a draft you left in the chat, and tells you when it could not send. In that case the drawing stays pending and the agent reads it with `user_drawing`.
 
 The plugin finds the daemon through `~/.fxpilot/daemons/<port>.json` (`%USERPROFILE%` on Windows), written when the daemon starts. It holds the local API token, so do not share it.
 
