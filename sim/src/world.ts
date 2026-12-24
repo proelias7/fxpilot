@@ -24,6 +24,7 @@ import { weapons } from './game/weapons.ts'
 import { type Box, type ModelNames, vehicleBox } from './models.ts'
 import { mappedKey } from './keys.ts'
 import { adapt, before, kept, setterOf } from './natives.ts'
+import type { Outfits } from './outfits.ts'
 import { props } from './props.ts'
 import { type PlayerOf, Scene } from './scene.ts'
 import { missing } from './state.ts'
@@ -111,12 +112,12 @@ export class Body {
   /** Duração do último frame. */
   #seconds = 1 / 60
 
-  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, texture: (dict: string, name: string) => Mask | undefined) {
+  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, outfits: Outfits, texture: (dict: string, name: string) => Mask | undefined) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
     this.#motion = new Motion(this.#world)
-    this.scene = new Scene(client, map, this.#motion, playerOf)
+    this.scene = new Scene(client, map, this.#motion, playerOf, outfits)
     this.drawn = new Drawn(client, this.scene)
     missing(client)
     this.#controlsOf()

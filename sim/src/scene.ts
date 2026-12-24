@@ -11,6 +11,7 @@ import { placeOfPart } from './game/vehicles.ts'
 import type { Motion } from './game/motion.ts'
 import { vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
+import { type Outfits, outfitOf } from './outfits.ts'
 
 type Vec = readonly [number, number, number]
 
@@ -47,7 +48,6 @@ const BONES: Record<number, Vec> = {
 }
 
 const FEMALE = hashString('mp_f_freemode_01')
-const FREEMODE = new Set([hashString('mp_m_freemode_01'), FEMALE])
 
 /** O número do player emulado que é dono de um ped, pelo net id do client dele; sem ele, o do próprio client. */
 export type PlayerOf = (netId: number | undefined) => number | undefined
@@ -71,6 +71,7 @@ export class Scene {
   readonly #motion: Motion
   readonly #playerOf: PlayerOf
   readonly #attachments: Attachments
+  readonly #outfits: Outfits
   readonly #links = new Map<Camera, Link>()
   readonly #game: Camera = { handle: 0, script: '', x: 0, y: 0, z: 0, rotation: IDENTITY, fov: DEFAULT_FOV }
   /** Para onde a câmera do jogo olha, em graus do mundo; sem valor, ela recomeça atrás do player. */
@@ -79,13 +80,14 @@ export class Scene {
   #zoom = 1
   #seen: Vec = [0, 0, 0]
 
-  constructor(client: ResourceManager, map: GameMap, motion: Motion, playerOf: PlayerOf) {
+  constructor(client: ResourceManager, map: GameMap, motion: Motion, playerOf: PlayerOf, outfits: Outfits) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
     this.#motion = motion
     this.#playerOf = playerOf
     this.#attachments = new Attachments(client, boneOf)
+    this.#outfits = outfits
     this.#natives(client)
   }
 
@@ -113,6 +115,7 @@ export class Scene {
     const { x, y, z, vehicle } = this.#world.playerPed
     const [sx, sy, sz] = this.#seen
     this.#seen = [x, y, z]
+    this.#outfits.wear(this.#playerOf(undefined)!, this.#world.playerPed.appearance, this.#client.time())
     // Depois da câmera de um script ou de um teleporte ela volta para trás do player.
     if (this.#world.cameras.rendered !== undefined || Math.hypot(x - sx, y - sy, z - sz) > JUMP) this.#heading = undefined
     // Dirigindo, ela acompanha a direção do carro.
@@ -243,7 +246,8 @@ export class Scene {
   }
 
   #ped(entity: ClientEntity) {
-    const { components, props } = entity.appearance
+    /** De qual player emulado é o ped: a roupa dele tem a cor do player até ele a trocar. */
+    const player = entity === this.#world.playerPed || entity.type === NetObjType.player ? this.#playerOf(entity.owner) : undefined
     return {
       ...this.#place(entity),
       type: 'ped' as const,
@@ -251,11 +255,9 @@ export class Scene {
       ...this.#motion.step(entity),
       low: crouched(entity),
       female: entity.model === FEMALE,
-      freemode: FREEMODE.has(entity.model),
-      components: Object.fromEntries([...components].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
-      props: Object.fromEntries([...props].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
-      /** De qual player emulado é o ped, para a cor da roupa. */
-      player: entity === this.#world.playerPed || entity.type === NetObjType.player ? this.#playerOf(entity.owner) : undefined,
+      player,
+      /** Qual roupa ele veste, para a cor dela: a de um player conta as que ele já trocou. */
+      outfit: player === undefined ? hashString(`${entity.model} ${outfitOf(entity.appearance)}`) >>> 0 : this.#outfits.of(player),
     }
   }
 
