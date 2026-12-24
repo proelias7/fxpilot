@@ -3,6 +3,7 @@ import { ReactNode } from "react";
 // Traço de 1.3 numa grade de 16, como os ícones por cima do game (GameActions.tsx).
 const ICONS = {
   start: <path d="M5 3.5v9l7.5-4.5z" fill="currentColor" />,
+  pause: <path d="M4.5 3.5h2.4v9H4.5zM9.1 3.5h2.4v9H9.1z" fill="currentColor" />,
   stop: <path d="M4.5 4.5h7v7h-7z" fill="currentColor" />,
   restart: <path d="M12.5 8a4.5 4.5 0 1 1-1.4-3.25M12.5 3v2.5H10" />,
   emulator: <path d="M4.5 4.5h7v7h-7zM6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14" />,

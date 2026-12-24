@@ -199,6 +199,8 @@ export default function App() {
 
   // Muda quando o daemon volta depois de cair: o log dele recomeça do zero e o cursor antigo não serve.
   const [daemonRun, setDaemonRun] = useState(0);
+  // Quantas ações já acabaram: a consulta pedida antes do fim de uma traz o estado de antes dela.
+  const settled = useRef(0);
 
   // Estado dos processos.
   useEffect(() => {
@@ -207,6 +209,7 @@ export default function App() {
     let misses = 0;
     // Uma consulta por vez: empilhadas, tomariam as conexões que o navegador abre com o daemon.
     const tick = async () => {
+      const asked = settled.current;
       await getStatus()
         .then((s) => {
           if (!live) return;
@@ -215,7 +218,7 @@ export default function App() {
             setNotice({ text: "The fxpilot daemon had stopped and is running again. Start whatever shows as stopped.", error: false });
           }
           misses = 0;
-          setStatus(s);
+          if (asked === settled.current) setStatus(s);
           setOffline(null);
         })
         .catch((e) => {
@@ -300,6 +303,7 @@ export default function App() {
     } catch (e) {
       setNotice({ text: String((e as Error).message ?? e), error: true });
     } finally {
+      settled.current++;
       setBusy(null);
       setStarting2(false);
     }
@@ -334,6 +338,7 @@ export default function App() {
     } catch (e) {
       setNotice({ text: String((e as Error).message ?? e), error: true });
     } finally {
+      settled.current++;
       setEntering([]);
       setBusy(null);
     }
@@ -397,6 +402,8 @@ export default function App() {
     setSource(next === "server" ? "server" : player === 1 ? next : (`${next}${player}` as Source));
   };
   const simUp = known?.sim?.running ?? false;
+  // O que o botão do topo mostra e desfaz. Só o banco de pé não conta: em muito PC ele é um serviço que nunca para.
+  const running = emulated ? simUp : !!known && PROCS.some(({ id }) => id !== "db" && known[id]?.running);
   const inSim = (player: Player) => !!known && inside.includes(player);
   const allUp = !!known && MAIN.every((id) => known[id].running);
   const anyUp = !!known && PROCS.some(({ id }) => known[id]?.running);
@@ -454,23 +461,19 @@ export default function App() {
           Draw
         </button>
         <div className="tools" role="group" aria-label="Everything">
-          {/* O play fica sempre à vista; com tudo de pé, só diz isso. */}
+          {/* Um botão só: parado, inicia; rodando, para. O segundo clique de um clique duplo não desfaz o primeiro. */}
           <button
             className="play"
-            aria-label="Start all"
+            aria-label={running ? "Stop all" : "Start all"}
             aria-busy={busy !== null || undefined}
-            aria-disabled={everyUp || undefined}
-            title={busy ? "Please wait" : everyUp ? "Everything is running" : "Start all"}
+            title={busy ? "Please wait" : !running ? "Start all" : everyUp ? "Stop all" : "Stop all. To start what is missing, use the sidebar"}
             disabled={!known}
-            onClick={() => !busy && !everyUp && runAll("start")}
+            onClick={(e) => !busy && e.detail < 2 && runAll(running ? "stop" : "start")}
           >
-            {busy ? <span className="spinner" /> : <Icon name="start" />}
+            {busy ? <span className="spinner" /> : <Icon name={running ? "pause" : "start"} />}
           </button>
           <Tool label="Restart all" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => runAll("restart")}>
             <Icon name="restart" />
-          </Tool>
-          <Tool label="Stop all" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => runAll("stop")}>
-            <Icon name="stop" />
           </Tool>
         </div>
       </header>
