@@ -59,7 +59,9 @@ function towards(pitch, yaw = 0) {
  * Como um ped segura o que tem na mão: onde fica a mão direita, para onde a arma aponta e onde fica a outra mão, se ela
  * também a segura. Sem valor, os braços são os de quem não tem nada.
  */
-function gripOf({ weapon, aim, reloading, shot, struck, riding }) {
+function gripOf({ weapon, aim, reloading, shot, struck, riding, pose }) {
+  // Num clipe quem leva a mão é ele (figure.js): a arma segue os dedos, medida aqui com o braço caído.
+  if (pose !== undefined) return weapon === undefined || boxesOf(weapon) === undefined ? undefined : { hand: [0.27, 0.06, -0.14], ...towards(-74) }
   const thrown = weapon?.group === 'GROUP_THROWN'
   const swing = struck ?? (thrown ? shot : undefined)
   if (swing !== undefined) {

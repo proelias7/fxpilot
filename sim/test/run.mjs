@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { joaat } from '../src/geometry/meta.ts'
 import { boxYbn, ymap } from './meta.ts'
+import { ycd } from './ycd.ts'
 import { boxYdr } from './ydr.ts'
 import { ytd } from './ytd.mjs'
 
@@ -23,6 +24,8 @@ mkdirSync(join(dir, 'server/resources/[demo]/painel/stream'))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/recorte.ytd'), ytd('radarmasksm', 64, 32, (_x, y) => (y < 4 ? 255 : 0)))
 // Uma caixa azul de 2 m, com a mesma textura nas seis faces: a máquina em que um script põe a tela.
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/maquina.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0x001f))
+// Um clipe de 2,5 s que afasta o braço direito do corpo.
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/braco@aberto.ycd'), ycd([{ name: 'abre', frames: 76, seconds: 2.5, tracks: [{ bone: 40269, kind: 1, axes: [-0.0622, 0.3612, 0.1358, 0.9205] }, { bone: 28252, kind: 1, axes: [0, 0, 0.0395, 0.9992] }] }]))
 // Uma luz pendurada: a base dela fica bem acima da origem.
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/luz.ydr'), boxYdr([-0.3, -0.3, 0.43], [0.3, 0.3, 0.6], 0x001f))
 // Um mapa longe de tudo: um chão verde de 40 m, com colisão, e uma parede azul em cima dele.
@@ -1561,6 +1564,35 @@ await test('uma explosão fere os dois players, o servidor pode barrá-la para o
   equal(await health(), [124, 162])
   await lua('barra = false', { side: 'server' })
   for (const player of [1, 2]) await lua('SetEntityHealth(PlayerPedId(), 200) ClearPedTasksImmediately(PlayerPedId())', { player })
+})
+await test('um .ycd de uma resource move o boneco nas duas telas, com a duração dele, e leva o que está na mão', async () => {
+  const pages = { 1: page, 2: await open(2) }
+  for (const player of [1, 2]) await lua(`ClearPedTasksImmediately(PlayerPedId()) SetEntityCoordsNoOffset(PlayerPedId(), ${player === 1 ? '920.0, 900.0' : '921.5, 903.0'}, 31.0, false, false, false) SetEntityHeading(PlayerPedId(), ${player === 1 ? 0 : 180}.0)`, { player })
+  const hand = 'local hand = GetPedBoneCoords(PlayerPedId(), 57005, 0.0, 0.0, 0.0) - GetEntityCoords(PlayerPedId()) '
+  const rounded = 'return { math.floor(hand.x * 10 + 0.5), math.floor(hand.z * 10 + 0.5) }'
+  equal(await lua(hand + rounded), [3, -1])
+  const load = "RequestAnimDict('braco@aberto') while not HasAnimDictLoaded('braco@aberto') do Wait(0) end "
+  equal(await lua(`${load} return { math.floor(GetAnimDuration('braco@aberto', 'abre') * 100 + 0.5), math.floor(GetAnimDuration('mini@repair', 'fixing_a_ped') * 100 + 0.5) }`), [250, 100])
+  // Só da cintura para cima, e repetindo.
+  await lua(`${load} RequestModel('prop_tool_box_04') while not HasModelLoaded('prop_tool_box_04') do Wait(0) end
+    caixa = CreateObject(\`prop_tool_box_04\`, 0.0, 0.0, 0.0, true, true, false)
+    AttachEntityToEntity(caixa, PlayerPedId(), GetPedBoneIndex(PlayerPedId(), 57005), 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, true, true, false, true, 1, true)
+    TaskPlayAnim(PlayerPedId(), 'braco@aberto', 'abre', 8.0, -8.0, -1, 49, 0.0, false, false, false)`)
+  const poses = async () => Promise.all([1, 2].map(async (player) => (await pages[player].world()).scene.actors.find((actor) => actor.player === 1)?.pose))
+  let seen
+  for (const end = performance.now() + 4000; performance.now() < end && !(seen?.every((pose) => pose?.weight === 1)); await pause(60)) seen = await poses()
+  equal(seen.map((pose) => [pose?.weight, pose?.whole, pose?.parts.length]), [[1, false, 23 * 7], [1, false, 23 * 7]])
+  equal(seen[0], seen[1])
+  const [x, z] = await lua(hand + rounded)
+  if (x < 5 || z < 0) throw new Error(`a mão ficou em ${x}, ${z}`)
+  // A caixa está 20 cm à frente, no caminho do antebraço: mais para fora e para baixo.
+  const box = await lua('local box = GetEntityCoords(caixa) - GetEntityCoords(PlayerPedId()) return { box.x, box.z }')
+  if (box[0] < x / 10 + 0.03 || box[1] > z / 10 - 0.08) throw new Error(`a caixa ficou em ${box}, e a mão, em ${x}, ${z}`)
+  await lua('StopAnimTask(PlayerPedId(), "braco@aberto", "abre", 1.0) ClearPedTasks(PlayerPedId()) DeleteEntity(caixa)')
+  for (const end = performance.now() + 2500; performance.now() < end && seen.some((pose) => pose !== undefined); await pause(60)) seen = await poses()
+  equal(seen, [undefined, undefined])
+  equal(await lua(hand + rounded), [3, -1])
+  pages[2].close()
 })
 await test('cada tela mostra o outro player como a dele: caído, desacordado, de pé, armado, no carro, escondido', async () => {
   const pages = { 1: page, 2: await open(2) }

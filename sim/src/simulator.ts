@@ -24,6 +24,7 @@ import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap, hasMaps } from './geometry/map.ts'
 import { findMask } from './geometry/textures.ts'
 import { carryColors, type Entry, Log } from './log.ts'
+import { clips } from './clips.ts'
 import { props } from './props.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
@@ -573,6 +574,7 @@ export class Simulator {
     learnVehicles(now)
     learnWeapons(now)
     props.learn(now)
+    clips.forget()
     return maps
   }
 

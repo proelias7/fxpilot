@@ -37,7 +37,7 @@ export const timeOf = (file: string): number => attempt(() => Math.round(statSyn
 const OPENED = 3
 const opened = new Map<string, Rsc>()
 
-function open(file: string): Rsc {
+export function open(file: string): Rsc {
   const key = `${file}|${timeOf(file)}`
   const rsc = opened.get(key) ?? new Rsc(readFileSync(file))
   // O último usado fica no fim da fila.
