@@ -1,7 +1,11 @@
-// O boneco no lugar dos peds: um corpo low poly, de poucas faces lisas, sem cabelo nem barba, com o rosto pintado. As cores só dizem que a
-// peça de roupa mudou, e as medidas são as mesmas dos ossos em sim/src/scene.ts.
+// O boneco no lugar dos peds: um corpo low poly, de poucas faces lisas, sem cabelo nem barba, com o rosto pintado e a mesma pele
+// em todos. A roupa de um player é da cor dele e a dos outros vem da peça; as medidas são as mesmas dos ossos em sim/src/scene.ts.
 
-const SKINS = [[240, 205, 176], [230, 184, 147], [217, 164, 124], [199, 141, 99], [173, 116, 73], [141, 90, 54], [109, 66, 39], [80, 48, 28]]
+const SKIN = [226, 178, 140]
+/** A cor de cada player, a mesma das etiquetas dele na tela e na janela (game.html e ui/src/app.css), mais forte. */
+const PLAYERS = { 1: [58, 142, 240], 2: [150, 88, 236] }
+/** Quanto da cor do player fica em cada peça: a camisa clara, a calça e o sapato escuros. As outras ficam no meio. */
+const SHADES = { 4: 0.5, 6: 0.3, 11: 1 }
 /** De onde vem a luz, na câmera: da esquerda, de cima e de trás dela. Assim todo lado do boneco tem faces claras e escuras. */
 const LIGHT = [-0.46, 0.7, -0.55]
 
@@ -11,8 +15,9 @@ export function hsl(hue, saturation, light) {
   return [0, 8, 4].map((n) => 255 * (light - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))))
 }
 
-/** Uma cor para cada peça e textura: troca quando o script troca a roupa. */
-function clothColor(slot, [drawable, texture]) {
+/** Uma cor para cada peça e textura: troca quando o script troca a roupa. A de um player só clareia ou escurece. */
+function clothColor(player, slot, [drawable, texture]) {
+  if (PLAYERS[player]) return PLAYERS[player].map((n) => n * (SHADES[slot] ?? 0.72) * (0.88 + ((drawable * 5 + texture * 3) % 8) * 0.03))
   const hue = (slot * 67 + drawable * 47 + texture * 101) % 360
   return hsl(hue, (12 + ((drawable * 13 + texture * 29) % 24)) / 100, (34 + ((drawable * 7 + texture * 17) % 26)) / 100)
 }
@@ -54,23 +59,22 @@ function stride({ walked, sway }) {
  * origem do ped, com o contorno `sides` (OUTLINES). `over` é uma peça por cima de outra, e `colors`, a cor de cada trecho entre dois anéis.
  */
 function bodyParts(actor) {
-  const { female, components, props } = actor
+  const { player, female, components, props } = actor
   // Quem não é freemode não tem peças para trocar: a cor vem do modelo, para dois peds não ficarem iguais.
   const piece = (slot) => components[slot] ?? [actor.freemode ? 0 : (actor.model >>> (slot % 8)) % 97, 0]
   const worn = (slot) => (components[slot]?.[0] ?? 0) > 0
-  const skin = SKINS[actor.skin % SKINS.length]
   const [top, legs, shoes] = [piece(11), piece(4), piece(6)]
   // Os números que os servidores usam para "sem roupa" nos personagens freemode.
   const bare = actor.freemode && top[0] === 15
   const shorts = actor.freemode && legs[0] === (female ? 15 : 21)
   const barefoot = actor.freemode && shoes[0] === (female ? 35 : 34)
-  const shirt = bare ? skin : clothColor(11, top)
-  const trousers = clothColor(4, legs)
-  const leg = shorts ? skin : trousers
-  const shoe = barefoot ? skin : clothColor(6, shoes)
-  const sleeve = top[0] % 2 === 1 && !bare ? shirt : skin
-  const glove = piece(3)[0] > 15 ? clothColor(3, piece(3)) : skin
-  const mask = worn(1) ? clothColor(1, components[1]) : skin
+  const shirt = bare ? SKIN : clothColor(player, 11, top)
+  const trousers = clothColor(player, 4, legs)
+  const leg = shorts ? SKIN : trousers
+  const shoe = barefoot ? SKIN : clothColor(player, 6, shoes)
+  const sleeve = top[0] % 2 === 1 && !bare ? shirt : SKIN
+  const glove = piece(3)[0] > 15 ? clothColor(player, 3, piece(3)) : SKIN
+  const mask = worn(1) ? clothColor(player, 1, components[1]) : SKIN
   const parts = []
   const add = (sides, rings, colors, over = 0) => parts.push({ sides, rings, colors: Array.isArray(colors[0]) ? colors : [colors], over })
 
@@ -121,10 +125,10 @@ function bodyParts(actor) {
       [0, 0, 0.12, waist + 0.02, 0.122],
       [0, female ? 0.026 : 0.008, 0.31, chest + 0.014, female ? 0.148 : 0.142],
       [0, 0, 0.415, chest - 0.04, 0.112],
-    ], clothColor(9, components[9]), 0.05)
+    ], clothColor(player, 9, components[9]), 0.05)
   }
-  add(6, [[0, -0.004, 0.45, 0.058, 0.06], [0, 0.004, 0.57, 0.053, 0.056]], skin)
-  if (worn(7)) add(8, [[0, 0, 0.44, 0.092, 0.084], [0, 0.002, 0.5, 0.07, 0.072]], clothColor(7, components[7]), 0.05)
+  add(6, [[0, -0.004, 0.45, 0.058, 0.06], [0, 0.004, 0.57, 0.053, 0.056]], SKIN)
+  if (worn(7)) add(8, [[0, 0, 0.44, 0.092, 0.084], [0, 0.002, 0.5, 0.07, 0.072]], clothColor(player, 7, components[7]), 0.05)
 
   add('head', [
     [0, 0.034, 0.538, 0.036, 0.042],
@@ -133,11 +137,11 @@ function bodyParts(actor) {
     [0, 0.002, 0.725, 0.086, 0.106],
     [0, -0.006, 0.785, 0.07, 0.088],
     [0, -0.01, 0.82, 0.034, 0.046],
-  ], [mask, mask, skin, skin, skin])
+  ], [mask, mask, SKIN, SKIN, SKIN])
   // Dá um perfil ao rosto; a máscara o cobre.
-  if (!worn(1)) add(4, [[0, 0.098, 0.684, 0.005, 0.006], [0, 0.111, 0.647, 0.011, 0.013], [0, 0.1, 0.634, 0.008, 0.006]], skin, 0.06)
+  if (!worn(1)) add(4, [[0, 0.098, 0.684, 0.005, 0.006], [0, 0.111, 0.647, 0.011, 0.013], [0, 0.1, 0.634, 0.008, 0.006]], SKIN, 0.06)
   if (props[0]) {
-    const hat = clothColor(20, props[0])
+    const hat = clothColor(player, 20, props[0])
     add(8, [[0, 0, 0.735, 0.096, 0.116], [0, -0.004, 0.8, 0.084, 0.1], [0, -0.008, 0.838, 0.044, 0.056]], hat, 0.05)
     add(4, [[0, 0.09, 0.745, 0.075, 0.01], [0, 0.185, 0.732, 0.055, 0.008]], hat, 0.05)
   }
@@ -156,14 +160,13 @@ const mix = (color, other, amount) => color.map((n, i) => n + (other[i] - n) * a
 const oval = (a, h, w, l, points = 10) => Array.from({ length: points }, (_, i) => [a + Math.cos((i / points) * 2 * Math.PI) * w, h + Math.sin((i / points) * 2 * Math.PI) * l])
 
 /** O rosto, só pintado na frente da cabeça: olhos, sobrancelhas, nariz e boca, cada um por cima do anterior. */
-function features({ skin: tone, components, props }) {
-  const skin = SKINS[tone % SKINS.length]
+function features({ player, components, props }) {
   const painted = []
   const paint = (points, color) => painted.push({ points: points.map(([a, h]) => [a, faceAt(h), h]), color, over: 0.05 + painted.length * 0.0005 })
-  const brow = mix(skin, [34, 24, 20], 0.86)
+  const brow = mix(SKIN, [34, 24, 20], 0.86)
   for (const side of [-1, 1]) {
     if (props[1]) {
-      paint([[0.005, 0.664], [0.044, 0.664], [0.045, 0.696], [0.005, 0.696]].map(([a, h]) => [side * a, h]), clothColor(21, props[1]))
+      paint([[0.005, 0.664], [0.044, 0.664], [0.045, 0.696], [0.005, 0.696]].map(([a, h]) => [side * a, h]), clothColor(player, 21, props[1]))
     } else {
       paint(oval(side * 0.025, 0.681, 0.0125, 0.0066), [240, 238, 232])
       paint(oval(side * 0.025, 0.681, 0.0058, 0.0062), [78, 52, 36])
@@ -173,9 +176,9 @@ function features({ skin: tone, components, props }) {
   }
   // A máscara cobre do nariz para baixo.
   if ((components[1]?.[0] ?? 0) > 0) return painted
-  const shade = mix(skin, [70, 30, 20], 0.26)
+  const shade = mix(SKIN, [70, 30, 20], 0.26)
   paint([[0.004, 0.676], [0.015, 0.643], [0.009, 0.636], [-0.009, 0.636], [-0.015, 0.643], [-0.004, 0.676]], shade)
-  const lips = mix(skin, [150, 48, 52], 0.5)
+  const lips = mix(SKIN, [150, 48, 52], 0.5)
   paint([[-0.021, 0.61], [-0.006, 0.6155], [0, 0.614], [0.006, 0.6155], [0.021, 0.61], [0.009, 0.6025], [-0.009, 0.6025]], lips)
   paint([[-0.021, 0.61], [0, 0.6112], [0.021, 0.61], [0, 0.6086]], mix(lips, [40, 14, 16], 0.6))
   return painted

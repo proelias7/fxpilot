@@ -320,7 +320,9 @@ export class Simulator {
       { watchdog: { timeoutMs: 15_000 } },
     )
     const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
-    const client: Client = { number, manager, player, log, body: new Body(manager, this.map, (model) => this.#names.of(model)), loading: new Loading(manager, this.engine.server) }
+    const playerOf = (netId: number | undefined) => (netId === undefined ? number : [...this.#clients.values()].find((other) => other.player.netId === netId)?.number)
+    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf)
+    const client: Client = { number, manager, player, log, body, loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
     // Esperando a entrada, o relógio pode correr; esperando a tela, não: quem já está no jogo o veria acelerar.

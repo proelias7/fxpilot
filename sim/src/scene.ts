@@ -1,7 +1,7 @@
 import type { ResourceManager } from '../engine/src/core/engine/index.ts'
 import { type Camera, DEFAULT_FOV } from '../engine/src/core/engine/world/cameras.ts'
 import type { ClientEntity, ClientWorld } from '../engine/src/core/engine/world/client.ts'
-import { EntityType, entityTypeOf } from '../engine/src/core/engine/world/entity.ts'
+import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/world/entity.ts'
 import { apply, fromEuler, headingOf, IDENTITY, toEuler } from '../engine/src/core/engine/world/rotation.ts'
 import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
@@ -48,6 +48,9 @@ const BONES: Record<number, Vec> = {
 const FEMALE = hashString('mp_f_freemode_01')
 const FREEMODE = new Set([hashString('mp_m_freemode_01'), FEMALE])
 
+/** O número do player emulado que é dono de um ped, pelo net id do client dele; sem ele, o do próprio client. */
+export type PlayerOf = (netId: number | undefined) => number | undefined
+
 /** Para onde uma câmera aponta ou a quem está presa. */
 interface Link {
   at?: (() => Vec | undefined) | undefined
@@ -65,6 +68,7 @@ export class Scene {
   readonly #world: ClientWorld
   readonly #map: GameMap
   readonly #motion: Motion
+  readonly #playerOf: PlayerOf
   readonly #links = new Map<Camera, Link>()
   readonly #game: Camera = { handle: 0, script: '', x: 0, y: 0, z: 0, rotation: IDENTITY, fov: DEFAULT_FOV }
   /** Para onde a câmera do jogo olha, em graus do mundo; sem valor, ela recomeça atrás do player. */
@@ -73,11 +77,12 @@ export class Scene {
   #zoom = 1
   #seen: Vec = [0, 0, 0]
 
-  constructor(client: ResourceManager, map: GameMap, motion: Motion) {
+  constructor(client: ResourceManager, map: GameMap, motion: Motion, playerOf: PlayerOf) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
     this.#motion = motion
+    this.#playerOf = playerOf
     this.#natives(client)
   }
 
@@ -234,7 +239,7 @@ export class Scene {
   }
 
   #ped(entity: ClientEntity) {
-    const { components, props, headBlend } = entity.appearance
+    const { components, props } = entity.appearance
     return {
       ...this.#place(entity),
       type: 'ped' as const,
@@ -244,7 +249,8 @@ export class Scene {
       freemode: FREEMODE.has(entity.model),
       components: Object.fromEntries([...components].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
       props: Object.fromEntries([...props].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
-      skin: headBlend[7] > 0.5 ? headBlend[4] : headBlend[3],
+      /** De qual player emulado é o ped, para a cor da roupa. */
+      player: entity === this.#world.playerPed || entity.type === NetObjType.player ? this.#playerOf(entity.owner) : undefined,
     }
   }
 
