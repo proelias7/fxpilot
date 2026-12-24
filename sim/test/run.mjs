@@ -429,6 +429,16 @@ await test('a garagem sabe que carro é cada um, e onde fica cada parte dele', a
     return { GetEntityBoneIndexByName(kuruma, 'engine') >= 0, GetEntityBoneIndexByName(kuruma, 'nada'), at('engine') > 1.0, at('boot') < -1.0 }`)
   equal([engine, none, forward, back], [true, -1, true, true])
 })
+await test('quem vai numa moto aparece nela', async () => {
+  await lua(`
+    local p = GetEntityCoords(PlayerPedId())
+    RequestModel('bati') while not HasModelLoaded('bati') do Wait(0) end
+    bati = CreateVehicle('bati', p.x + 4.0, p.y, p.z, 0.0, true, false)
+    SetPedIntoVehicle(PlayerPedId(), bati, -1) Wait(500)`)
+  const bikes = (await page.world()).scene.actors.filter(({ bike }) => bike)
+  equal([bikes.length, bikes[0]?.riders.map(({ self }) => self)], [1, [true]])
+  await lua('TaskLeaveVehicle(PlayerPedId(), bati, 16) Wait(1500) DeleteEntity(bati)')
+})
 await test('o servidor lê o que o client fez no veículo, e o blip dele aparece no client', async () => {
   const net = await lua("SetVehicleBodyHealth(kuruma, 640.0) SetVehicleDoorOpen(kuruma, 0, false, false) SetVehicleColours(kuruma, 12, 27) Wait(300) return VehToNet(kuruma)")
   const seen = await lua(

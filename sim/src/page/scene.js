@@ -18,9 +18,17 @@ function clothColor(slot, [drawable, texture]) {
  * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
  * @typedef {Place & { type: 'ped', dead: boolean, moving: boolean, female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
  *   beard: number, beardColour: number, lips: number, lipsColour: number, hair: number, eyes: number, skin: number }} Actor
- * @typedef {Place & { type: 'vehicle', box: readonly number[], paint?: readonly number[], colour: number, doors: number[] }} Car
+ * @typedef {Place & { type: 'vehicle', box: readonly number[], bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene
  */
+
+/** Quem vai numa moto: a coxa para a frente, a canela para trás e as mãos no guidão. */
+function seated([a, b, h]) {
+  if (h > 0.41 || (h > -0.05 && Math.abs(a) < 0.19)) return [a, b + Math.max(0, h) * 0.3, h]
+  if (h > -0.2 && Math.abs(a) >= 0.19) return [a * 1.05, b + 0.12 + (0.41 - h) * 0.92, 0.41 - (0.41 - h) * 0.38]
+  const [thigh, shin] = [Math.min(0.43, -0.05 - h), Math.max(0, -0.48 - h)]
+  return [a * 1.7, b + thigh * 0.9 - shin * 0.35, -0.05 - thigh * 0.42 - shin * 0.92]
+}
 
 /** O passo de quem anda: as pernas e os braços balançam conforme o chão percorrido, então quem para, para no lugar. */
 function stride({ moving, x, y, m }) {
@@ -56,7 +64,7 @@ function bodyParts(actor) {
   const wide = female ? 0.155 : 0.18
   const chest = female ? 0.125 : 0.15
   const parts = []
-  const swing = stride(actor)
+  const swing = actor.riding ? seated : stride(actor)
   const add = (from, to, r1, r2, color) => parts.push({ from: swing(from), to: swing(to), r1, r2, color })
   for (const side of [-1, 1]) {
     add([side * 0.095, 0, -0.06], [side * 0.105, 0.01, -0.48], female ? 0.092 : 0.088, 0.058, leg)
@@ -247,6 +255,13 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
       const [m, dx, dy, dz] = [actor.m, camera.x - actor.x, camera.y - actor.y, camera.z - actor.z]
       const eye = [m[0] * dx + m[3] * dy + m[6] * dz, m[1] * dx + m[4] * dy + m[7] * dz]
       drawCar(on, actor, spot, put, NEAREST, eye)
+      const [x0, y0, z0, x1, y1, z1] = actor.box
+      const [middle, l] = [(x0 + x1) / 2, y1 - y0]
+      // Do assento para cima, um atrás do outro.
+      actor.riders.forEach((rider, i) => {
+        const [back, up] = [y0 + l * 0.34 - i * 0.32, z0 + Math.min(z1 - z0, l * 0.53) * 0.66 + 0.13]
+        drawFigure(on, { ...rider, riding: true }, ([a, b, h]) => spot([middle + a, back + b, up + h]), put, zoom, NEAREST)
+      })
     }
     if (on === g) return
     g.globalAlpha = opacity
@@ -391,7 +406,7 @@ function capsule(g, [x1, y1], r1, [x2, y2], r2, color) {
   g.fill()
 }
 
-/** Um carro de caixas, nas medidas do modelo: carroceria, cabine e rodas. `eye` é a câmera vista por ele (direita, frente). */
+/** Um carro ou uma moto de caixas, nas medidas do modelo. `eye` é a câmera vista por ele (direita, frente). */
 function drawCar(g, car, spot, put, nearest, eye) {
   const [x0, y0, z0, x1, y1, z1] = car.box
   const [w, l, h] = [x1 - x0, y1 - y0, z1 - z0]
@@ -407,11 +422,6 @@ function drawCar(g, car, spot, put, nearest, eye) {
     faces.push({ points: top, color: colors[0] })
     for (let i = 0; i < 4; i++) faces.push({ points: [bottom[i], bottom[(i + 1) % 4], top[(i + 1) % 4], top[i]], color: colors[1 + (i % 2)] })
   }
-  const lower = z0 + h * 0.17
-  box([x0, y0, lower], [x1, y1, belt], [w * 0.03, l * 0.015, l * 0.03], [paint(1.35), paint(0.95), paint(1.12)])
-  const glass = ['#59636f', '#262c35', '#343c47']
-  const cabin = faces.length
-  box([x0 + w * 0.05, y0 + l * 0.16, belt], [x1 - w * 0.05, y1 - l * 0.27, z1], [w * 0.11, l * 0.09, l * 0.14], [paint(1.45), glass[1], glass[2]])
   const depth = (points) => points.reduce((sum, p) => sum + spot(p)[2], 0) / points.length
   const draw = ({ points, color }) => {
     const seen = points.map(spot)
@@ -426,20 +436,49 @@ function drawCar(g, car, spot, put, nearest, eye) {
     g.lineJoin = 'round'
     g.stroke()
   }
-  // Só as rodas do lado da câmera: as outras ficam atrás da carroceria.
-  const wheels = [-1, 1].filter((side) => side * (eye[0] - cx) > w / 2).flatMap((side) => [y0 + l * 0.2, y1 - l * 0.19].map((y) => {
-    const [r, x] = [h * 0.25, cx + side * (w / 2 - 0.01)]
-    return Array.from({ length: 22 }, (_, i) => [x, y + Math.cos((i / 11) * Math.PI) * r, z0 + r + Math.sin((i / 11) * Math.PI) * r])
-  }))
-  const wheel = (points) => {
+  const wheel = (x, y, r) => {
+    const points = Array.from({ length: 22 }, (_, i) => [x, y + Math.cos((i / 11) * Math.PI) * r, z0 + r + Math.sin((i / 11) * Math.PI) * r])
     draw({ points, color: '#15171b' })
     const [my, mz] = [1, 2].map((axis) => points.reduce((sum, p) => sum + p[axis], 0) / points.length)
     draw({ points: points.map(([x, y, z]) => [x, my + (y - my) * 0.6, mz + (z - mz) * 0.6]), color: '#8b929c' })
   }
   const byDepth = (list) => list.map((face) => ({ ...face, far: depth(face.points) })).sort((a, b) => b.far - a.far)
+  if (car.bike) {
+    // A caixa de uma moto guarda lugar para quem vai nela.
+    const [r, tall] = [l * 0.16, Math.min(h, l * 0.53)]
+    const thin = w * 0.17
+    const [tread, near] = [thin * 0.45, eye[0] < cx ? -1 : 1]
+    for (const y of eye[1] > (y0 + y1) / 2 ? [y0 + r, y1 - r] : [y1 - r, y0 + r]) {
+      // O pneu, que de frente é só uma faixa, e a face dele do lado da câmera.
+      box([cx - tread, y - r * 0.35, z0 + r * 0.07], [cx + tread, y + r * 0.35, z0 + r * 1.93], [0, 0, 0], ['#1c1f24', '#0f1013', '#15171b'])
+      for (const face of byDepth(faces.splice(0))) draw(face)
+      wheel(cx + near * tread, y, r)
+    }
+    const part = (width, [back, low], [front, high], colors) => box([cx - width, y0 + l * back, z0 + tall * low], [cx + width, y0 + l * front, z0 + tall * high], [width * 0.2, 0, 0], colors)
+    const dark = ['#3a3f48', '#20242a', '#2a2f37']
+    part(thin, [0.34, 0.24], [0.64, 0.52], dark)
+    part(thin * 1.25, [0.44, 0.52], [0.72, 0.76], [paint(1.35), paint(0.95), paint(1.12)])
+    part(thin, [0.06, 0.56], [0.44, 0.66], dark)
+    part(w * 0.48, [0.7, 0.82], [0.73, 0.87], dark)
+    part(thin * 0.5, [0.76, 0.3], [0.8, 0.82], dark)
+    for (const face of byDepth(faces)) draw(face)
+    const [y, z, color] = eye[1] > y1 ? [0.81, 0.66, '#fff4cf'] : [0.05, 0.6, '#e2453c']
+    if (eye[1] > y1 || eye[1] < y0) {
+      const [a, b, low, high] = [cx - thin * 0.6, cx + thin * 0.6, z0 + tall * z, z0 + tall * (z + 0.07)]
+      draw({ points: [[a, y0 + l * y, low], [b, y0 + l * y, low], [b, y0 + l * y, high], [a, y0 + l * y, high]], color })
+    }
+    return
+  }
+  box([x0, y0, z0 + h * 0.17], [x1, y1, belt], [w * 0.03, l * 0.015, l * 0.03], [paint(1.35), paint(0.95), paint(1.12)])
+  const cabin = faces.length
+  box([x0 + w * 0.05, y0 + l * 0.16, belt], [x1 - w * 0.05, y1 - l * 0.27, z1], [w * 0.11, l * 0.09, l * 0.14], [paint(1.45), '#262c35', '#343c47'])
   for (const face of byDepth(faces.slice(0, cabin))) draw(face)
   for (const face of byDepth(faces.slice(cabin))) draw(face)
-  for (const points of wheels) wheel(points)
+  // Só as rodas do lado da câmera: as outras ficam atrás da carroceria.
+  for (const side of [-1, 1]) {
+    if (side * (eye[0] - cx) <= w / 2) continue
+    for (const y of [y0 + l * 0.2, y1 - l * 0.19]) wheel(cx + side * (w / 2 - 0.01), y, h * 0.25)
+  }
   // Faróis na frente, lanternas atrás: só do lado que se vê.
   for (const [y, color] of [[y1, '#fff4cf'], [y0, '#e2453c']]) {
     if (y === y1 ? eye[1] < y1 : eye[1] > y0) continue

@@ -7,7 +7,7 @@ import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import { ragdolled } from './game/peds.ts'
 import { placeOfPart } from './game/vehicles.ts'
-import { vehicleBox } from './models.ts'
+import { vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
 
 type Vec = readonly [number, number, number]
@@ -196,47 +196,57 @@ export class Scene {
       /** Se é a câmera do jogo, que o mouse de quem testa gira. */
       game: camera === this.#game,
       floor: this.#floor(camera, camera === this.#game ? undefined : actors[0]),
-      actors: actors.map((entity) => {
-        const place = {
-          x: entity.x,
-          y: entity.y,
-          z: entity.z,
-          m: entity.rotation,
-          model: entity.model >>> 0,
-          alpha: Math.round((entity.alpha / 255) * 100) / 100,
-          hidden: hidden(entity),
-          self: entity === this.#world.playerPed,
-        }
-        if (entityTypeOf(entity.type) === EntityType.vehicle) {
-          const { parts } = entity
-          return {
-            ...place,
-            type: 'vehicle' as const,
-            box: vehicleBox(entity.model) ?? [-1, -2.3, -0.6, 1, 2.3, 0.9],
-            paint: parts.customPrimary,
-            colour: parts.primaryColour,
-            doors: [...parts.openDoors],
-          }
-        }
-        const { components, props, overlays, hair, headBlend, eyes } = entity.appearance
-        return {
-          ...place,
-          type: 'ped' as const,
-          dead: entity.health < 100 || ragdolled(entity, this.#client.time()),
-          moving: entity.speed > 0.2,
-          female: entity.model === FEMALE,
-          freemode: FREEMODE.has(entity.model),
-          components: Object.fromEntries([...components].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
-          props: Object.fromEntries([...props].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
-          beard: overlays.get(1)?.value ?? 255,
-          beardColour: overlays.get(1)?.firstColour ?? 0,
-          lips: overlays.get(8)?.value ?? 255,
-          lipsColour: overlays.get(8)?.firstColour ?? 0,
-          hair,
-          eyes,
-          skin: headBlend[7] > 0.5 ? headBlend[4] : headBlend[3],
-        }
-      }),
+      actors: actors.map((entity) => (entityTypeOf(entity.type) === EntityType.vehicle ? this.#vehicle(entity) : this.#ped(entity))),
+    }
+  }
+
+  #place(entity: ClientEntity) {
+    return {
+      x: entity.x,
+      y: entity.y,
+      z: entity.z,
+      m: entity.rotation,
+      model: entity.model >>> 0,
+      alpha: Math.round((entity.alpha / 255) * 100) / 100,
+      hidden: hidden(entity),
+      self: entity === this.#world.playerPed,
+    }
+  }
+
+  #vehicle(entity: ClientEntity) {
+    const { parts } = entity
+    const bike = ['BIKE', 'BICYCLE'].includes(vehicleModel(entity.model)?.kind ?? 'CAR')
+    return {
+      ...this.#place(entity),
+      type: 'vehicle' as const,
+      box: vehicleBox(entity.model) ?? [-1, -2.3, -0.6, 1, 2.3, 0.9],
+      bike,
+      /** Quem vai na moto, do piloto para trás. Num carro ninguém aparece: os vidros são escuros. */
+      riders: bike ? [...entity.occupants].sort(([a], [b]) => a - b).map(([, ped]) => this.#ped(ped)) : [],
+      paint: parts.customPrimary,
+      colour: parts.primaryColour,
+      doors: [...parts.openDoors],
+    }
+  }
+
+  #ped(entity: ClientEntity) {
+    const { components, props, overlays, hair, headBlend, eyes } = entity.appearance
+    return {
+      ...this.#place(entity),
+      type: 'ped' as const,
+      dead: entity.health < 100 || ragdolled(entity, this.#client.time()),
+      moving: entity.speed > 0.2,
+      female: entity.model === FEMALE,
+      freemode: FREEMODE.has(entity.model),
+      components: Object.fromEntries([...components].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
+      props: Object.fromEntries([...props].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
+      beard: overlays.get(1)?.value ?? 255,
+      beardColour: overlays.get(1)?.firstColour ?? 0,
+      lips: overlays.get(8)?.value ?? 255,
+      lipsColour: overlays.get(8)?.firstColour ?? 0,
+      hair,
+      eyes,
+      skin: headBlend[7] > 0.5 ? headBlend[4] : headBlend[3],
     }
   }
 
