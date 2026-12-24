@@ -1,9 +1,13 @@
 name: CI
 
+# Roda só antes de publicar (chamado pelo release.yml) ou à mão; no dia a dia,
+# compile e teste localmente (ver README, "Before pushing").
 on:
-  push:
-    branches: [master]
-  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always

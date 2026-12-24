@@ -1,5 +1,6 @@
 name: Release
 
+# Produção = merge na master que muda o app, tag v* ou disparo manual.
 on:
   push:
     tags: ["v*"]
@@ -12,10 +13,6 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
-      - ".github/workflows/release.yml"
-  pull_request:
-    paths:
-      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       tag:
@@ -35,7 +32,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Só publica se passar.
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
+    needs: ci
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
