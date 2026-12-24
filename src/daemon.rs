@@ -249,12 +249,11 @@ async fn status(State(app): State<Arc<App>>) -> Response {
         s["mode"] = mode_name(*app.mode.lock().unwrap()).into();
         // Durante o carregamento só existem a página raiz e a tela de loading. A interface espera
         // este sinal para encaixar o game: mexer na janela dele antes disso trava o carregamento.
-        for player in Player::ALL {
+        for player in Player::REAL {
             let name = player.client_name();
+            let Ok(game) = app.game.get(player) else { continue };
             let loaded = s[name]["running"] == true
-                && app
-                    .game
-                    .get(player)
+                && game
                     .cdp
                     .resources()
                     .await
@@ -276,7 +275,7 @@ fn learn_identity(app: &Arc<App>, inside: bool) {
         // O servidor só responde pelo player depois de ele terminar de entrar.
         for _ in 0..12 {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            if app.game.get(Player::One).remember_identity().await.is_ok() {
+            if app.game.one().remember_identity().await.is_ok() {
                 return;
             }
         }
@@ -345,12 +344,16 @@ async fn sim_disconnect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery
 
 /// Comando no console do servidor; `?env=sim` vai para o simulado.
 async fn command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.on(q.env).one.server_command(&body.command).await)
+    reply(app.on(q.env).one().server_command(&body.command).await)
 }
 
-/// Comando no console do client (o mesmo que digitar no F8). `?player=2` vai para o segundo FiveM.
+/// Comando no console do client (o mesmo que digitar no F8) do `?player=`: até 4 com `env=sim`, 1 ou 2 sem ele.
 async fn client_command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.on(q.env).get(q.player).client("command", serde_json::json!({ "command": body.command })).await)
+    let game = match app.on(q.env).get(q.player) {
+        Ok(game) => game,
+        Err(e) => return reply(Err(e)),
+    };
+    reply(game.client("command", json!({ "command": body.command })).await)
 }
 
 /// Desenho feito na interface por cima do jogo; o MCP o entrega pela tool `user_drawing`.
@@ -392,16 +395,21 @@ async fn agent_result(State(app): State<Arc<App>>, Json(body): Json<ResultBody>)
     reply(drawings.set_seen(&body.id, body.delivered).map(|ok| json!({ "ok": ok })))
 }
 
+/// O log de uma rota: `server`, `client` e `nui` do player 1, e `client2` a `nui4` dos outros.
+fn log_source(name: &str) -> Option<(LogSource, Player)> {
+    if name == "server" {
+        return Some((LogSource::Server, Player::One));
+    }
+    Player::ALL.into_iter().find_map(|p| match name {
+        _ if name == p.client_name() => Some((LogSource::Client, p)),
+        _ if name == p.nui_name() => Some((LogSource::Nui, p)),
+        _ => None,
+    })
+}
+
 async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q): Query<LogQuery>) -> Response {
     let limit = q.limit.unwrap_or(200);
-    let (source, player) = match source.as_str() {
-        "server" => (LogSource::Server, Player::One),
-        "client" => (LogSource::Client, Player::One),
-        "nui" => (LogSource::Nui, Player::One),
-        "client2" => (LogSource::Client, Player::Two),
-        "nui2" => (LogSource::Nui, Player::Two),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
+    let Some((source, player)) = log_source(&source) else { return StatusCode::NOT_FOUND.into_response() };
     // Servidor iniciado pelo fxpilot: log completo da saída do processo. Senão, o buffer da bridge.
     if q.env == Env::Game
         && matches!(source, LogSource::Server)
@@ -418,7 +426,10 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
         return Json(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip, "from": "process" })).into_response();
     }
     // Fechado, a bridge insistiria por até 90 s: a interface consulta a cada segundo e ficaria sem conexão livre.
-    let game = app.on(q.env).get(player);
+    let game = match app.on(q.env).get(player) {
+        Ok(game) => game,
+        Err(e) => return reply(Err(e)),
+    };
     let endpoint = game.bridge.endpoint();
     if matches!(source, LogSource::Server) && !crate::supervisor::port_open(endpoint).await {
         return reply(Err(anyhow::anyhow!("o servidor em {endpoint} não está rodando")));

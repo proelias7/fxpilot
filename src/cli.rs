@@ -257,19 +257,19 @@ mod tests {
         {
             let schema = &tools.iter().find(|t| t.name == tool).unwrap().input_schema;
             assert_eq!(schema["type"], "object", "{tool}");
-            assert_eq!(schema["properties"]["player"]["enum"], serde_json::json!([1, 2]), "{tool}");
+            assert_eq!(schema["properties"]["player"]["enum"], serde_json::json!([1, 2, 3, 4]), "{tool}");
             assert!(!schema.get("required").is_some_and(|r| r.as_array().unwrap().contains(&"player".into())), "{tool}");
         }
         let run = serde_json::to_string(&tools.iter().find(|t| t.name == "game_run").unwrap().input_schema).unwrap();
-        assert!(run.contains("nui_click") && run.matches(r#""enum":[1,2]"#).count() == 2, "{run}");
+        assert!(run.contains("nui_click") && run.matches(r#""enum":[1,2,3,4]"#).count() == 2, "{run}");
         assert_eq!(tools.len(), 24);
         // Player inválido é recusado antes de qualquer acesso ao game, com a mensagem.
-        let bad = serde_json::json!({ "player": 3 }).as_object().unwrap().clone();
+        let bad = serde_json::json!({ "player": 5 }).as_object().unwrap().clone();
         let error = match client.call_tool(CallToolRequestParams::new("game_state").with_arguments(bad)).await {
             Ok(r) => serde_json::to_string(&r).unwrap(),
             Err(e) => e.to_string(),
         };
-        assert!(error.contains("player inválido: 3"), "{error}");
+        assert!(error.contains("player inválido: 5"), "{error}");
         assert_eq!(call(cfg.clone(), &["db_snapshots".into(), r#"{"env":"game"}"#.into()]).await.unwrap(), 0);
         assert!(call(cfg, &["nope".into()]).await.is_err());
     }

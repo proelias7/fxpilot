@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::daemon::DaemonClient;
 use crate::db::Db;
 use crate::drawing::{Drawing, Drawings};
-use crate::game::{LogSource, SETTLE_MS, Side};
+use crate::game::{Game, LogSource, SETTLE_MS, Side};
 use crate::players::{Player, Players, RunStep};
 use crate::sim::Env;
 use anyhow::Result;
@@ -27,7 +27,7 @@ struct PlayerArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
     env: Env,
-    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    /// Qual player: 1 (padrão) a 4, para testar multiplayer; no "game", 1 ou 2.
     #[serde(default)]
     player: Player,
 }
@@ -37,7 +37,7 @@ struct LuaArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
     env: Env,
-    /// Qual FiveM: 1 (padrão) ou 2. Ignorado com side = "server".
+    /// Qual player: 1 (padrão) a 4; no "game", 1 ou 2. Ignorado com side = "server".
     #[serde(default)]
     player: Player,
     /// Expressão Lua ("GetEntityCoords(PlayerPedId())") ou bloco com `return`. Pode usar Wait().
@@ -52,7 +52,7 @@ struct RunArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
     env: Env,
-    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    /// Qual player: 1 (padrão) a 4, para testar multiplayer; no "game", 1 ou 2.
     #[serde(default)]
     player: Player,
     /// Passos executados em ordem; para no primeiro que falhar. Cada um aceita o próprio `player`.
@@ -67,7 +67,7 @@ struct ResourceArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
     env: Env,
-    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    /// Qual player: 1 (padrão) a 4, para testar multiplayer; no "game", 1 ou 2.
     #[serde(default)]
     player: Player,
     /// Nome da resource dona da NUI (ex.: "painel").
@@ -79,7 +79,7 @@ struct ClickArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
     env: Env,
-    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    /// Qual player: 1 (padrão) a 4, para testar multiplayer; no "game", 1 ou 2.
     #[serde(default)]
     player: Player,
     /// Nome da resource dona da NUI.
@@ -99,7 +99,7 @@ struct TypeArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
     env: Env,
-    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    /// Qual player: 1 (padrão) a 4, para testar multiplayer; no "game", 1 ou 2.
     #[serde(default)]
     player: Player,
     /// Texto a acrescentar ao campo.
@@ -115,7 +115,7 @@ struct KeyArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
     env: Env,
-    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    /// Qual player: 1 (padrão) a 4, para testar multiplayer; no "game", 1 ou 2.
     #[serde(default)]
     player: Player,
     /// Escape, Enter, Tab, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight ou um caractere.
@@ -129,7 +129,7 @@ struct NuiEvalArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
     env: Env,
-    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    /// Qual player: 1 (padrão) a 4, para testar multiplayer; no "game", 1 ou 2.
     #[serde(default)]
     player: Player,
     /// Nome da resource dona da NUI.
@@ -152,7 +152,7 @@ struct LogsArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
     env: Env,
-    /// Qual FiveM: 1 (padrão) ou 2 (o segundo client, para testar multiplayer).
+    /// Qual player: 1 (padrão) a 4, para testar multiplayer; no "game", 1 ou 2.
     #[serde(default)]
     player: Player,
     /// "server" (console do FXServer), "client" (log do FiveM) ou "nui" (console JS das NUIs). client e nui seguem `player`.
@@ -271,28 +271,28 @@ impl Fxdev {
         description = "Estado do player no game: coordenadas, direção, velocidade, vida, veículo, se há NUI com foco. Não usa teclado, mouse nem foco da janela."
     )]
     async fn game_state(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
-        reply(self.on(a.env).get(a.player).client("state", Value::Null).await)
+        reply(self.player(a.env, a.player)?.client("state", Value::Null).await)
     }
 
     #[tool(
         description = "Executa Lua no client ou no servidor do FiveM e devolve o valor. Use para natives, exports, eventos e leitura de estado. Devolve { ok, result } ou { ok: false, error }."
     )]
     async fn game_lua(&self, Parameters(a): Parameters<LuaArgs>) -> Result<CallToolResult, String> {
-        reply(self.on(a.env).get(a.player).lua(a.side, &a.code).await)
+        reply(self.player(a.env, a.player)?.lua(a.side, &a.code).await)
     }
 
     #[tool(
-        description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Cada passo aceita `player` (1 ou 2) no lugar do da chamada, para intercalar os dois num lote. Devolve o resultado de cada passo, o estado final do player da chamada (`state`; o do outro, se usado, em `state1`/`state2`) e os erros novos dos logs (server, client, nui; client2, nui2 do player 2). Se o último passo for nui_click, nui_key ou command, ele já traz em `screen` a NUI do player daquele passo depois da reação: não chame nui_snapshot em seguida. Prefira esta tool a várias chamadas soltas."
+        description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Cada passo aceita `player` (1 a 4; no \"game\", 1 ou 2) no lugar do da chamada, para intercalar os players num lote. Devolve o resultado de cada passo, o estado final do player da chamada (`state`; os dos outros usados, em `state1` a `state4`) e os erros novos dos logs (server, client, nui; client2, nui2 do player 2, e assim por diante). Se o último passo for nui_click, nui_key ou command, ele já traz em `screen` a NUI do player daquele passo depois da reação: não chame nui_snapshot em seguida. Prefira esta tool a várias chamadas soltas."
     )]
     async fn game_run(&self, Parameters(a): Parameters<RunArgs>) -> Result<CallToolResult, String> {
-        reply(Ok(self.on(a.env).run(a.player, &a.steps, a.settle_ms.unwrap_or(SETTLE_MS)).await))
+        reply(self.on(a.env).run(a.player, &a.steps, a.settle_ms.unwrap_or(SETTLE_MS)).await)
     }
 
     #[tool(
         description = "Captura o cenário do jogo em JPEG (com env \"sim\", a câmera atrás do player, com bonecos no lugar dos modelos; a camada NUI não aparece; para a interface use nui_screenshot). Prefira game_state e nui_snapshot quando texto resolver: são muito mais rápidos."
     )]
     async fn game_screenshot(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
-        image(self.on(a.env).get(a.player).screenshot_game().await)
+        image(self.player(a.env, a.player)?.screenshot_game().await)
     }
 
     #[tool(
@@ -326,7 +326,7 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Entra no servidor. Sem env (modo Emulator, o preferido), sobe o emulador e entra nele em segundos, sem abrir o jogo; o banco dele é uma cópia do real, feita na hora. Com env \"game\", leva o client FiveM para dentro do servidor local de verdade (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar. Com env \"game\", abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). É o jeito de abrir o jogo: nunca rode FiveM.exe nem fivem:// por fora. Com player 2, abre um segundo client (FiveM -cl2) para testar multiplayer: só depois de o player 1 estar aberto, e escolhendo outro personagem na tela de personagens (o mesmo nos dois é derrubado). A janela do fxpilot troca de modo sozinha; no Emulator ela mostra o emulador ao vivo (ui_open, se o usuário quiser ver)."
+        description = "Entra no servidor. Sem env (modo Emulator, o preferido), sobe o emulador e entra nele em segundos, sem abrir o jogo; o banco dele é uma cópia do real, feita na hora. Com env \"game\", leva o client FiveM para dentro do servidor local de verdade (abre o FiveM se estiver fechado) e espera o game responder; pode levar minutos. Use quando o client estiver na tela inicial ou após o servidor reiniciar. Com env \"game\", abre junto a interface do fxpilot e devolve em `interface` o resultado (opened, already_open, disabled ou failed: motivo). É o jeito de abrir o jogo: nunca rode FiveM.exe nem fivem:// por fora. Para testar multiplayer, chame de novo com outro `player`: no Emulator, de 2 a 4, cada um uma conta nova, sem personagem; com env \"game\", só o 2, um segundo client (FiveM -cl2), depois de o player 1 estar aberto e escolhendo outro personagem na tela de personagens (o mesmo nos dois é derrubado). A janela do fxpilot troca de modo sozinha; no Emulator ela mostra o emulador ao vivo (ui_open, se o usuário quiser ver)."
     )]
     async fn game_connect(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
         if a.env == Env::Sim {
@@ -337,7 +337,7 @@ impl Fxdev {
         } else if let Err(e) = self.daemon.set_mode("game").await {
             eprintln!("fxpilot: a janela não trocou para o modo Jogo: {e:#}");
         }
-        reply(self.on(a.env).get(a.player).connect().await)
+        reply(self.player(a.env, a.player)?.connect().await)
     }
 
     #[tool(
@@ -354,14 +354,14 @@ impl Fxdev {
         description = "Lista as resources cuja NUI tem texto visível agora, com uma prévia. Use para descobrir qual interface está aberta."
     )]
     async fn nui_list(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
-        reply(self.on(a.env).get(a.player).nui_list().await)
+        reply(self.player(a.env, a.player)?.nui_list().await)
     }
 
     #[tool(
         description = "Lê a NUI de uma resource: texto visível e elementos clicáveis (tag, rótulo, centro x/y). Substitui screenshot para entender a tela."
     )]
     async fn nui_snapshot(&self, Parameters(a): Parameters<ResourceArgs>) -> Result<CallToolResult, String> {
-        reply(self.on(a.env).get(a.player).nui_snapshot(&a.resource).await)
+        reply(self.player(a.env, a.player)?.nui_snapshot(&a.resource).await)
     }
 
     #[tool(
@@ -369,8 +369,7 @@ impl Fxdev {
     )]
     async fn nui_click(&self, Parameters(a): Parameters<ClickArgs>) -> Result<CallToolResult, String> {
         reply(
-            self.on(a.env)
-                .get(a.player)
+            self.player(a.env, a.player)?
                 .nui_click(&a.resource, &a.text, &a.selector, a.timeout_ms.unwrap_or(2000), a.settle_ms.unwrap_or(SETTLE_MS))
                 .await,
         )
@@ -380,31 +379,31 @@ impl Fxdev {
         description = "Escreve texto num campo da NUI: o do seletor, ou o último clicado com nui_click. Acrescenta ao valor atual e dispara os eventos de input; funciona com o game sem foco."
     )]
     async fn nui_type(&self, Parameters(a): Parameters<TypeArgs>) -> Result<CallToolResult, String> {
-        reply(self.on(a.env).get(a.player).nui_type(&a.resource, &a.selector, &a.text).await)
+        reply(self.player(a.env, a.player)?.nui_type(&a.resource, &a.selector, &a.text).await)
     }
 
     #[tool(
         description = "Envia uma tecla à NUI que está com o foco do jogo (ex.: Escape para fechar, Enter para confirmar). Não edita campos de texto; para isso use nui_type. Depois de um nui_click, devolve em `screen` a NUI clicada após a reação."
     )]
     async fn nui_key(&self, Parameters(a): Parameters<KeyArgs>) -> Result<CallToolResult, String> {
-        reply(self.on(a.env).get(a.player).nui_key(&a.key, a.settle_ms.unwrap_or(SETTLE_MS)).await)
+        reply(self.player(a.env, a.player)?.nui_key(&a.key, a.settle_ms.unwrap_or(SETTLE_MS)).await)
     }
 
     #[tool(description = "Avalia JavaScript no contexto da NUI de uma resource e devolve o valor.")]
     async fn nui_eval(&self, Parameters(a): Parameters<NuiEvalArgs>) -> Result<CallToolResult, String> {
-        reply(self.on(a.env).get(a.player).cdp.eval(&a.resource, &a.code).await)
+        reply(self.player(a.env, a.player)?.cdp.eval(&a.resource, &a.code).await)
     }
 
     #[tool(
         description = "Captura só a camada NUI em JPEG (o cenário do jogo sai preto). Mais rápido que game_screenshot para conferir layout de interface."
     )]
     async fn nui_screenshot(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
-        image(self.on(a.env).get(a.player).screenshot_nui().await)
+        image(self.player(a.env, a.player)?.screenshot_nui().await)
     }
 
     #[tool(description = "Executa um comando no console do servidor (ensure, restart, stop, refresh, etc.) e devolve a saída.")]
     async fn server_command(&self, Parameters(a): Parameters<CommandArgs>) -> Result<CallToolResult, String> {
-        reply(self.on(a.env).one.server_command(&a.command).await)
+        reply(self.on(a.env).one().server_command(&a.command).await)
     }
 
     #[tool(
@@ -416,11 +415,11 @@ impl Fxdev {
         if a.env == Env::Game && matches!(a.source, LogSource::Server) && self.daemon.running().await {
             return reply(self.daemon.server_logs(a.since, a.contains.as_deref(), limit).await);
         }
-        reply(self.on(a.env).get(a.player).logs(a.source, a.since, a.contains.as_deref(), limit).await)
+        reply(self.player(a.env, a.player)?.logs(a.source, a.since, a.contains.as_deref(), limit).await)
     }
 
     #[tool(
-        description = "Estado do ambiente local: banco, FXServer, client FiveM (`client` = player 1, `client2` = player 2) e emulador (`sim`). `mode` é o modo da janela: emulator ou game. Para cada um diz se está rodando e se foi o fxpilot que iniciou (owned). Só o servidor iniciado pelo fxpilot tem log completo."
+        description = "Estado do ambiente local: banco, FXServer, client FiveM (`client` = player 1, `client2` = player 2) e emulador (`sim`). `mode` é o modo da janela: emulator ou game. Para cada um diz se está rodando e se foi o fxpilot que iniciou (owned); `sim.players` são os players dentro do emulador, de até `max_players`. Só o servidor iniciado pelo fxpilot tem log completo."
     )]
     async fn env_status(&self) -> Result<CallToolResult, String> {
         reply(self.daemon.status().await)
@@ -487,7 +486,7 @@ impl Fxdev {
 #[tool_handler(
     router = self.tool_router,
     name = "fxpilot",
-    instructions = "Controle de um ambiente FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Há dois modos, e você escolhe pelo contexto, com preferência pelo Emulator. Emulator (env \"sim\", o padrão das tools): um servidor emulado roda as resources do disco com um player dentro, em segundos, sem FiveM, FXServer nem MariaDB; o banco dele é uma cópia em memória do real, refeita a cada início, e some ao parar. Use-o para lógica, eventos, comandos, NUI e banco. Jogo (env \"game\"): o FiveM, o servidor e o banco de verdade. Use-o só quando o teste depende do que o emulador não tem (física, veículos e tráfego, animação, imagem 3D, mapa base do GTA), quando o Emulator não reproduz o caso, ou quando o usuário pedir o jogo ou já estiver nele (env_status: client rodando). Passe env \"game\" em toda chamada desse modo. Comece por game_connect no modo escolhido: a janela do fxpilot acompanha. Não suba o servidor nem o FiveM de verdade para um teste que o Emulator resolve. Depois de editar um script: server_command \"restart <resource>\". Ao entregar, diga em qual modo testou e o que só o jogo confirmaria (logs com source simulator lista as natives que a resource chamou e que não têm efeito no emulador). Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. env_status e env_control cuidam do emulador e de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2; no modo Jogo, na tela de personagens do player 2, escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo no Jogo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. No modo Jogo, game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco. Ao ver no console uma tabela criada por palpite no emulador, confira com db_tables, corrija com define e avise o usuário que o banco real não a tem. coords_check diz se uma coordenada está livre, dentro de parede ou no ar, e a livre mais próxima: confira nela toda CDS que você escolher. O usuário desenha por cima do jogo na interface e envia com um recado: o desenho chega sozinho no resultado de qualquer tool, e é uma mensagem dele para tratar na hora. Quando ele disser que desenhou ou marcou algo na tela e nada tiver chegado, chame user_drawing. Quando você terminar o que foi pedido e o usuário estiver testando no jogo ou for desenhar, chame user_drawing com wait_s 50 e, se nada chegar, chame de novo, por até uns 10 minutos, a menos que esta conversa já receba os desenhos sozinha como prompts (Claude Code com o plugin do fxpilot)."
+    instructions = "Controle de um ambiente FiveM local de desenvolvimento, sem usar teclado, mouse nem foco da janela. Há dois modos, e você escolhe pelo contexto, com preferência pelo Emulator. Emulator (env \"sim\", o padrão das tools): um servidor emulado roda as resources do disco com um player dentro, em segundos, sem FiveM, FXServer nem MariaDB; o banco dele é uma cópia em memória do real, refeita a cada início, e some ao parar. Use-o para lógica, eventos, comandos, NUI e banco. Jogo (env \"game\"): o FiveM, o servidor e o banco de verdade. Use-o só quando o teste depende do que o emulador não tem (física, veículos e tráfego, animação, imagem 3D, mapa base do GTA), quando o Emulator não reproduz o caso, ou quando o usuário pedir o jogo ou já estiver nele (env_status: client rodando). Passe env \"game\" em toda chamada desse modo. Comece por game_connect no modo escolhido: a janela do fxpilot acompanha. Não suba o servidor nem o FiveM de verdade para um teste que o Emulator resolve. Depois de editar um script: server_command \"restart <resource>\". Ao entregar, diga em qual modo testou e o que só o jogo confirmaria (logs com source simulator lista as natives que a resource chamou e que não têm efeito no emulador). Fluxo típico: game_run com vários passos (abrir interface por command, nui_wait, nui_click, wait_until) e ler o estado e os erros que ele devolve. Use nui_snapshot para ler uma interface e game_lua para qualquer native. env_status e env_control cuidam do emulador e de banco, servidor e client. Para testar multiplayer: game_connect (player 1), depois game_connect com player 2 (no Emulator, também 3 e 4, cada um uma conta nova, sem personagem); no modo Jogo, na tela de personagens do player 2, escolha OUTRO personagem com nui_snapshot e nui_click com player 2 (a licença é a mesma, e o mesmo personagem nos dois é derrubado); então use `player` nas tools e nos passos do game_run. Para fechá-lo no Jogo: env_control com target client2. Abra o servidor e o FiveM somente por estas tools (env_control e game_connect): nunca rode FiveM.exe, links fivem:// nem o .bat do servidor, senão o jogo abre fora do fxpilot, sem a interface e sem logs. No modo Jogo, game_connect e env_control (client ou all) abrem a interface junto: confira o campo `interface` do resultado (opened ou already_open; em failed avise o usuário do motivo; disabled = desligado em client.open_ui). Quando o usuário pedir para abrir ou rodar o fxpilot, chame ui_open: ele abre a interface e confirma que a janela subiu. Nunca diga que algo abriu sem conferir o resultado da tool ou env_status. db_query e db_snapshot/db_restore, do banco. Ao ver no console uma tabela criada por palpite no emulador, confira com db_tables, corrija com define e avise o usuário que o banco real não a tem. coords_check diz se uma coordenada está livre, dentro de parede ou no ar, e a livre mais próxima: confira nela toda CDS que você escolher. O usuário desenha por cima do jogo na interface e envia com um recado: o desenho chega sozinho no resultado de qualquer tool, e é uma mensagem dele para tratar na hora. Quando ele disser que desenhou ou marcou algo na tela e nada tiver chegado, chame user_drawing. Quando você terminar o que foi pedido e o usuário estiver testando no jogo ou for desenhar, chame user_drawing com wait_s 50 e, se nada chegar, chame de novo, por até uns 10 minutos, a menos que esta conversa já receba os desenhos sozinha como prompts (Claude Code com o plugin do fxpilot)."
 )]
 impl ServerHandler for Fxdev {
     /// Toda tool que dá certo leva junto os desenhos ainda não vistos: um agente remoto não tem quem os entregue.
@@ -530,6 +529,10 @@ impl Fxdev {
             Env::Game => &self.game,
             Env::Sim => &self.sim,
         }
+    }
+
+    fn player(&self, env: Env, player: Player) -> Result<&Game, String> {
+        self.on(env).get(player).map_err(|e| format!("{e:#}"))
     }
 
     /// `home` é onde o daemon se anuncia.
