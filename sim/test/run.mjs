@@ -125,6 +125,8 @@ const lua = async (code, more = {}) => (await run({ do: 'lua', code, ...more }))
 const equal = (got, want) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`esperava ${JSON.stringify(want)}, veio ${JSON.stringify(got)}`)
 }
+/** O que nenhum log do fxpilot diz: o nome do motor, nem simulador ou emulador. */
+const BANNED = /fiverunner|simulad|simulator|emulad|emulator|emulated/i
 const saldo = async () => (await call('db_query', { sql: "SELECT saldo FROM contas WHERE nome = 'Agente'" })).rows[0].saldo
 
 let failed = 0
@@ -309,8 +311,9 @@ await test('o console do servidor diz o que foi criado', async () => {
   const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
   const server = (await (await fetch('http://127.0.0.1:30925/logs/server?env=sim&raw=1', { headers })).json()).lines
   const notes = (await call('logs', { source: 'simulator', contains: 'skins_timed_grants', limit: 100 })).lines
+  const told = ['skins_timed_grants', 'não existe no banco real', 'faltando', 'O banco real não foi alterado']
   for (const lines of [server, notes]) {
-    if (!lines.some((line) => line.includes('skins_timed_grants') && line.includes('não existe no banco real') && line.includes('faltando'))) throw new Error(JSON.stringify(lines.slice(-20)))
+    if (!lines.some((line) => told.every((part) => line.includes(part)))) throw new Error(JSON.stringify(lines.slice(-20)))
   }
 })
 await test('GetFrameTime anda', async () => equal(await lua('Wait(0) local t = GetFrameTime() return t > 0 and t <= 0.1'), true))
@@ -838,7 +841,7 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
   await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
   equal((await page.world()).scene.game, true)
 })
-await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do emulador', async () => {
+await test('natives que guardam estado o devolvem, e o que não faz nada fica nas notas', async () => {
   equal(
     await lua(`
       DecorRegister('fx_nivel', 3)
@@ -848,7 +851,7 @@ await test('natives que guardam estado o devolvem, e o que não faz nada fica no
   )
   await lua('SetPlayerWantedLevel(PlayerId(), 0, false) SetPlayerWantedLevelNow(PlayerId(), false) SetVisualSettingFloat("a", 1.0) ClearAreaOfPeds(10.5, 20.5, 30.5, 5.0, 0)')
   const { lines } = await call('logs', { source: 'simulator', contains: 'SetVisualSettingFloat' })
-  equal([lines.length, lines[0].includes('FiveRunner')], [1, false])
+  equal([lines.length, BANNED.test(lines[0]), lines[0].includes('is not implemented'), lines[0].includes('returns zero values')], [1, false, true, true])
   equal((await call('logs', { source: 'client', contains: 'SetVisualSettingFloat' })).lines, [])
   equal((await call('logs', { source: 'simulator', contains: 'ClearAreaOfPeds' })).lines, [])
 })
@@ -1065,6 +1068,142 @@ await test('queda, munição, partículas e cenas começam e acabam', async () =
       StopParticleFxLooped(fx, false) RemoveAllPedWeapons(ped, true) Wait(1100)
       return { during, { IsPedRagdoll(ped), DoesParticleFxLoopedExist(fx), IsSynchronizedSceneRunning(NetworkGetLocalSceneFromNetworkId(scene)) } }`),
     [[1, 1, 1, 12], [false, false, false]],
+  )
+})
+/** O ped num canto sem mapa, onde `body` roda; no fim, ele volta para onde e como estava. */
+const aside = (body) =>
+  lua(`
+    local ped = PlayerPedId()
+    local antes, virado = GetEntityCoords(ped), GetEntityHeading(ped)
+    SetEntityCoords(ped, 600.0, 600.0, 30.0) SetEntityHeading(ped, 0.0) Wait(200)
+    local p = GetEntityCoords(ped)
+    local function model(name) RequestModel(name) while not HasModelLoaded(name) do Wait(0) end return name end
+    local function far(entity, at) return #(GetEntityCoords(entity) - at) end
+    local result = (function() ${body} end)()
+    SetEntityCoords(ped, antes.x, antes.y, antes.z) SetEntityHeading(ped, virado) Wait(300)
+    return result`)
+await test('um script empurra o ped e o carro dele: velocidade e forças', async () => {
+  equal(
+    await aside(`
+      SetEntityVelocity(ped, 4.0, 0.0, 6.0) Wait(200)
+      local v = GetEntityVelocity(ped)
+      local up = { IsEntityInAir(ped) and true, IsPedJumping(ped) and true, v.x, v.z > 0, GetEntityCoords(ped).z > p.z + 0.5 }
+      Wait(2000)
+      local down = GetEntityCoords(ped) Wait(300)
+      local landed = { IsEntityInAir(ped) and true, math.abs(down.z - p.z) < 0.01, down.x - p.x > 3.0, far(ped, down) < 0.01 }
+      SetEntityVelocity(ped, 10.0, 0.0, 0.0) Wait(300)
+      local slid = far(ped, down)
+      ApplyForceToEntity(ped, 1, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 0, false, false, true, false, true) Wait(200)
+      local forced = { IsEntityInAir(ped) and true, IsPedJumping(ped) and true }
+      Wait(1500)
+      local at = GetEntityCoords(ped)
+      ApplyForceToEntityCenterOfMass(ped, 1, 0.0, 3.0, 4.0, false, true, true, false) Wait(1500)
+      local ahead = GetEntityCoords(ped).y - at.y > 1.0
+      local car = CreateVehicle(model('sultan'), 606.0, 600.0, p.z, 0.0, false, false)
+      ApplyForceToEntity(car, 1, 0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0, false, false, true, false, true) Wait(100)
+      local empty = GetEntitySpeed(car)
+      SetPedIntoVehicle(ped, car, -1) Wait(100)
+      ApplyForceToEntityCenterOfMass(car, 1, 0.0, 5.0, 0.0, false, true, true, false) Wait(100)
+      local driven = GetEntitySpeed(car)
+      DeleteEntity(car)
+      return { up, landed, slid > 0.0 and slid <= 1.01, forced, ahead, empty, driven > 4.0 and driven <= 5.0 }`),
+    [[true, false, 4, true, true], [false, true, true, true], true, [true, false], true, 0, true],
+  )
+})
+await test('o multiplicador de corrida e o ritmo forçado mudam a velocidade, sem uma corrida virar disparo', async () => {
+  equal(
+    await aside(`
+      local function go(rate)
+        local t, at
+        for i = 1, 40 do
+          SetControlNormal(0, 31, -1.0) if rate then SetPedMoveRateOverride(ped, rate) end Wait(0)
+          if i == 10 then t, at = GetGameTimer(), GetEntityCoords(ped) end
+        end
+        return far(ped, at) / (GetGameTimer() - t) * 1000, GetEntitySpeed(ped), IsPedRunning(ped) and true
+      end
+      local plain = go()
+      SetRunSprintMultiplierForPlayer(PlayerId(), 9.0)
+      local fast, speed, running = go()
+      SetRunSprintMultiplierForPlayer(PlayerId(), 0.5)
+      local slow, normal = go()
+      local half = go(0.5)
+      Wait(100)
+      local npc = CreatePed(4, model('a_m_y_business_01'), 603.0, 600.0, p.z, 0.0, false, false)
+      TaskGoStraightToCoord(npc, 603.0, 650.0, p.z, 1.0, -1, 0.0, 0.0)
+      for i = 1, 5 do SetPedMoveRateOverride(npc, 2.0) Wait(0) end
+      local hurried = GetEntitySpeed(npc)
+      Wait(200)
+      local after = GetEntitySpeed(npc)
+      DeleteEntity(npc)
+      return { fast > plain * 1.3 and fast < plain * 1.7, speed > 6.9 and speed < 7.0, running, math.abs(slow - plain) < plain * 0.2, normal, half < plain * 0.7, math.abs(hurried - 2.8) < 0.01, math.abs(after - 1.4) < 0.01 }`),
+    [true, true, true, true, 5, true, true, true],
+  )
+})
+await test('NPCs passeiam, fogem e dirigem até um lugar, e param quando a task é limpa', async () => {
+  equal(
+    await aside(`
+      local function doing(entity, task) return GetScriptTaskStatus(entity, GetHashKey(task)) end
+      local npc = CreatePed(4, model('a_m_y_business_01'), 603.0, 600.0, p.z, 0.0, false, false)
+      local home = GetEntityCoords(npc)
+      TaskWanderInArea(npc, home.x, home.y, home.z, 5.0, 1.0, 0.0)
+      local most = 0.0
+      for i = 1, 10 do Wait(500) most = math.max(most, far(npc, home)) end
+      local area = { most > 0.5, most < 5.2, doing(npc, 'SCRIPT_TASK_WANDER_STANDARD') }
+      ClearPedTasks(npc)
+      local at = GetEntityCoords(npc) Wait(500)
+      local cleared = { far(npc, at), doing(npc, 'SCRIPT_TASK_WANDER_STANDARD') }
+      TaskWanderStandard(npc, 10.0, 10) Wait(2000)
+      local wandered = far(npc, at) > 1.0
+      TaskGoStraightToCoord(npc, 603.0, 600.0, p.z, 1.0, -1, 0.0, 0.0)
+      local replaced = { doing(npc, 'SCRIPT_TASK_WANDER_STANDARD'), doing(npc, 'SCRIPT_TASK_GO_STRAIGHT_TO_COORD') }
+      SetEntityCoords(npc, 603.0, 600.0, p.z)
+      TaskSmartFleeCoord(npc, p.x, p.y, p.z, 20.0, -1, false, false) Wait(200)
+      local running = { IsPedSprinting(npc) and true, doing(npc, 'SCRIPT_TASK_SMART_FLEE_PED'), doing(npc, 'SCRIPT_TASK_GO_STRAIGHT_TO_COORD') }
+      Wait(5000)
+      local fled = { far(npc, p) >= 20.0, far(npc, p) < 22.0, doing(npc, 'SCRIPT_TASK_SMART_FLEE_PED') }
+      TaskSmartFleePed(npc, ped, 60.0, 1000, false, false) Wait(2000)
+      local timed = { far(npc, p) > 23.0, far(npc, p) < 40.0, doing(npc, 'SCRIPT_TASK_SMART_FLEE_PED') }
+
+      local car = CreateVehicle(model('sultan'), 610.0, 600.0, p.z, 0.0, false, false)
+      SetPedIntoVehicle(npc, car, -1)
+      local goal = vector3(610.0, 630.0, p.z + 0.8)
+      TaskVehicleDriveToCoord(npc, car, goal.x, goal.y, goal.z, 10.0, 0, GetEntityModel(car), 786603, 2.0, 1.0) Wait(1000)
+      local driving = { math.abs(GetEntitySpeed(car) - 10.0) < 0.01, doing(npc, 'SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD') }
+      Wait(3000)
+      local arrived = { far(car, goal) < 2.0, GetEntitySpeed(car), doing(npc, 'SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD') }
+      TaskVehicleDriveToCoordLongrange(npc, car, 610.0, 900.0, p.z, 10.0, 786603, 5.0) Wait(500)
+      local long = doing(npc, 'SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE')
+      ClearPedTasks(npc) Wait(100)
+      local stopped = { long, GetEntitySpeed(car), doing(npc, 'SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE') }
+      DeleteEntity(npc) DeleteEntity(car)
+      return { area, cleared, wandered, replaced, running, fled, timed, driving, arrived, stopped }`),
+    [[true, true, 1], [0, 7], true, [7, 1], [true, 1, 7], [true, true, 7], [true, true, 7], [true, 1], [true, 0, 7], [1, 0, 7]],
+  )
+})
+await test('um script desliga a colisão de vez e limpa uma área, menos o que é de missão', async () => {
+  equal(
+    await aside(`
+      local function make(x)
+        return {
+          CreatePed(4, model('a_m_y_business_01'), x, 600.0, p.z, 0.0, false, false),
+          CreateVehicle(model('sultan'), x, 604.0, p.z, 0.0, false, false),
+          CreateObject(model('prop_chair_01a'), x, 596.0, p.z, false, false, false),
+        }
+      end
+      local function there(list) return { DoesEntityExist(list[1]) and true, DoesEntityExist(list[2]) and true, DoesEntityExist(list[3]) and true } end
+      local mission, loose = make(604.0), make(608.0)
+      SetEntityCompletelyDisableCollision(mission[1], false, false)
+      local off = GetEntityCollisionDisabled(mission[1]) and true
+      for _, entity in ipairs(loose) do SetEntityAsNoLongerNeeded(entity) end
+      ClearAreaOfPeds(p.x, p.y, p.z, 50.0, false)
+      local peds = there(loose)
+      ClearAreaOfVehicles(p.x, p.y, p.z, 50.0, false, false, false, false, false)
+      local vehicles = there(loose)
+      ClearArea(p.x, p.y, p.z, 50.0, true, false, false, false)
+      local all, kept = there(loose), there(mission)
+      for _, entity in ipairs(mission) do DeleteEntity(entity) end
+      return { off, peds, vehicles, all, kept, DoesEntityExist(ped) and true }`),
+    [true, [false, true, true], [false, false, true], [false, false, false], [true, true, true], true],
   )
 })
 await test('coords_check sem mapa ali responde desconhecido', async () => {
@@ -1386,6 +1525,16 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
   equal(await mode(), 'game')
   await call('game_connect')
   equal(await mode(), 'emulator')
+})
+await test('nenhuma linha dos logs cita o motor nem se diz simulador ou emulador', async () => {
+  const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
+  const logs = {}
+  for (const name of ['server', 'client', 'client2', 'nui', 'nui2']) {
+    logs[name] = (await (await fetch(`http://127.0.0.1:30925/logs/${name}?env=sim&raw=1&limit=100000`, { headers })).json()).lines
+  }
+  logs.notes = (await call('logs', { source: 'simulator', limit: 100_000 })).lines
+  equal([logs.server.length > 0, logs.client.length > 0, logs.notes.length > 0], [true, true, true])
+  equal(Object.entries(logs).flatMap(([name, lines]) => lines.filter((line) => BANNED.test(line)).map((line) => `${name}: ${line}`)), [])
 })
 page?.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))

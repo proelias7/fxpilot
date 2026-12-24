@@ -142,12 +142,12 @@ async function openHeadless(browser: string, port: number, profile: string): Pro
   }
   if (url === undefined) {
     child.kill()
-    throw new Error(`a tela do emulador não abriu (${browser}): ${failure ?? `sem DevTools na porta ${port} em 15 s`}`)
+    throw new Error(`a tela não abriu (${browser}): ${failure ?? `sem DevTools na porta ${port} em 15 s`}`)
   }
   const socket = new WebSocket(url)
   await new Promise<void>((resolve, reject) => {
     socket.addEventListener('open', () => resolve(), { once: true })
-    socket.addEventListener('error', () => reject(new Error('não conectei no navegador do emulador')), { once: true })
+    socket.addEventListener('error', () => reject(new Error('não conectei no navegador das telas')), { once: true })
   })
   type Reply = { id?: number; result?: Record<string, string>; error?: { message: string } }
   const calls = new Map<number, (reply: Reply) => void>()
@@ -158,12 +158,12 @@ async function openHeadless(browser: string, port: number, profile: string): Pro
     calls.delete(reply.id ?? 0)
   })
   socket.addEventListener('close', () => {
-    for (const answer of calls.values()) answer({ error: { message: 'o navegador do emulador fechou' } })
+    for (const answer of calls.values()) answer({ error: { message: 'o navegador das telas fechou' } })
     calls.clear()
   })
   const call = (method: string, params: object) =>
     new Promise<Record<string, string>>((resolve, reject) => {
-      if (socket.readyState !== WebSocket.OPEN) return reject(new Error('o navegador do emulador fechou'))
+      if (socket.readyState !== WebSocket.OPEN) return reject(new Error('o navegador das telas fechou'))
       calls.set(++id, ({ result, error }) => (error === undefined ? resolve(result ?? {}) : reject(new Error(error.message))))
       socket.send(JSON.stringify({ id, method, params }))
     })
