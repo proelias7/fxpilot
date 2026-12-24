@@ -2,7 +2,7 @@
 //! os frameworks comuns; o que um servidor faz diferente é salvo em `actions.json`, ao lado do fxpilot.toml.
 
 use crate::game::{Game, Side};
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -29,6 +29,9 @@ pub struct Action {
     pub side: Side,
     #[serde(skip)]
     pub code: String,
+    /// Lua que roda antes, no client do player, para recusar argumentos que o servidor não sabe conferir.
+    #[serde(skip)]
+    check: &'static str,
 }
 
 impl Action {
@@ -87,27 +90,41 @@ ClearPedBloodDamage(ped)
 return { health = GetEntityHealth(ped), armour = GetPedArmour(ped) }
 "#;
 
+/// O modelo só pode ser conferido no client.
+const VEHICLE_CHECK: &str = r#"
+if type(a.model) ~= 'string' or a.model == '' then error('missing model', 0) end
+local exists = IsModelInCdimage(GetHashKey(a.model))
+if not exists or exists == 0 then error('unknown vehicle model: ' .. a.model, 0) end
+"#;
+
+/// No servidor: muitas bases apagam o veículo que um client cria.
 const VEHICLE: &str = r#"
-local model = a.model
-if type(model) ~= 'string' or model == '' then error('missing model', 0) end
-local hash = GetHashKey(model)
-local exists = IsModelInCdimage(hash)
-if not exists or exists == 0 then error('unknown vehicle model: ' .. model, 0) end
-RequestModel(hash)
-local limit = GetGameTimer() + 5000
-while true do
-    local loaded = HasModelLoaded(hash)
-    if loaded and loaded ~= 0 then break end
-    if GetGameTimer() > limit then error('the model did not load: ' .. model, 0) end
-    Wait(0)
+local function yes(value) return value and value ~= 0 end
+local function wait_for(limit, done)
+    local at = GetGameTimer() + limit
+    while not done() do
+        if GetGameTimer() > at then return false end
+        Wait(50)
+    end
+    return true
 end
-local ped = PlayerPedId()
+local ped = GetPlayerPed(src)
 local at = GetEntityCoords(ped)
-local vehicle = CreateVehicle(hash, at.x, at.y, at.z, GetEntityHeading(ped), true, false)
-if vehicle == 0 then error('the vehicle was not created: ' .. model, 0) end
+local vehicle = CreateVehicle(GetHashKey(a.model), at.x, at.y, at.z, GetEntityHeading(ped), true, true)
+if not wait_for(5000, function() return yes(DoesEntityExist(vehicle)) end) then error('the vehicle was not created: ' .. a.model, 0) end
+local bucket = GetPlayerRoutingBucket(src)
+if bucket ~= 0 then SetEntityRoutingBucket(vehicle, bucket) end
 SetPedIntoVehicle(ped, vehicle, -1)
-SetModelAsNoLongerNeeded(hash)
-return { model = model, plate = GetVehicleNumberPlateText(vehicle) }
+-- Uma base que apaga o veículo o faz logo depois.
+Wait(500)
+if not yes(DoesEntityExist(vehicle)) then error('something in this server deleted the vehicle', 0) end
+local inside = wait_for(3000, function()
+    if GetVehiclePedIsIn(ped, false) == vehicle then return true end
+    SetPedIntoVehicle(ped, vehicle, -1)
+    return false
+end)
+if not inside then error('the vehicle is there, but the player did not get in', 0) end
+return { model = a.model, plate = GetVehicleNumberPlateText(vehicle) }
 "#;
 
 const WEAPON: &str = r#"
@@ -202,18 +219,22 @@ fn built_in() -> Vec<Action> {
         origin: "built-in",
         side,
         code,
+        check: "",
     };
     vec![
         action("heal", Side::Client, "{armour?} Full health and armour; revives a dead player.", HEAL.into()),
         action(
             "item",
             Side::Server,
-            "{item, amount?} Gives an item (ox_inventory, qb/qbx, esx, vRP); the names are the server's own.",
+            "{item, amount?} Gives an item (ox_inventory, qb/qbx, esx, vRP). Take the name from the server's own item list: vRP accepts names that do not exist.",
             format!("{FRAMEWORK}{ITEM}"),
         ),
         action("money", Side::Server, "{amount, account?} Gives money; account is cash (default) or bank.", format!("{FRAMEWORK}{MONEY}")),
         action("teleport", Side::Client, "{x?, y?, z?, heading?} Without x and y, goes to the map waypoint.", TELEPORT.into()),
-        action("vehicle", Side::Client, "{model} Spawns a vehicle and puts the player in the driver seat.", VEHICLE.into()),
+        Action {
+            check: VEHICLE_CHECK,
+            ..action("vehicle", Side::Server, "{model} Spawns a vehicle and puts the player in the driver seat.", VEHICLE.into())
+        },
         action("weapon", Side::Client, "{weapon, ammo?} Gives a GTA weapon; where weapons are inventory items, use item.", WEAPON.into()),
     ]
 }
@@ -264,7 +285,7 @@ impl Actions {
     pub fn list(&self) -> Result<Vec<Action>> {
         let mut all: BTreeMap<String, Action> = built_in().into_iter().map(|a| (a.name.clone(), a)).collect();
         for (name, Saved { description, side, code }) in self.saved()? {
-            all.insert(name.clone(), Action { name, description, origin: "saved", side, code });
+            all.insert(name.clone(), Action { name, description, origin: "saved", side, code, check: "" });
         }
         Ok(all.into_values().collect())
     }
@@ -292,22 +313,28 @@ impl Actions {
     /// Roda a ação `name` no player de `game`, com `args` em `a` e o id de servidor dele em `src`.
     pub async fn run(&self, game: &Game, name: &str, args: &Value) -> Result<Value> {
         let action = self.get(name)?.ok_or_else(|| anyhow!("não há a ação {name}: chame game_action sem `action` para ver a lista"))?;
+        let args = if args.is_null() { json!({}) } else { args.clone() };
+        let args = format!("local a = json.decode({})\n", lua_literal(&args.to_string()));
+        let failed = |answer: &Value| {
+            let error = reason(answer["error"].as_str().unwrap_or("erro sem mensagem"));
+            anyhow!(
+                "{name}: {error}. Se a função não serve para este servidor, ache a certa nos scripts dele e salve com game_action_save \
+                 com o mesmo nome"
+            )
+        };
         let src = match action.side {
             Side::Client => "GetPlayerServerId(PlayerId())".to_string(),
             Side::Server => {
-                let id = game.lua(Side::Client, "GetPlayerServerId(PlayerId())").await?;
+                let id = game.lua(Side::Client, &format!("{args}{}\nreturn GetPlayerServerId(PlayerId())", action.check)).await?;
+                if id["ok"] == false {
+                    return Err(failed(&id));
+                }
                 id["result"].as_i64().context("não descobri o id do player no servidor")?.to_string()
             }
         };
-        let args = if args.is_null() { json!({}) } else { args.clone() };
-        let code = format!("local a = json.decode({})\nlocal src = {src}\n{}", lua_literal(&args.to_string()), action.code);
-        let answer = game.lua(action.side, &code).await?;
+        let answer = game.lua(action.side, &format!("{args}local src = {src}\n{}", action.code)).await?;
         if answer["ok"] == false {
-            let error = reason(answer["error"].as_str().unwrap_or("erro sem mensagem"));
-            bail!(
-                "{name}: {error}. Se a função não serve para este servidor, ache a certa nos scripts dele e salve com game_action_save \
-                 com o mesmo nome"
-            );
+            return Err(failed(&answer));
         }
         Ok(answer["result"].clone())
     }
