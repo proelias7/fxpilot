@@ -126,6 +126,10 @@ export class Body {
   #leap: { readonly floor: number; z: number } | undefined
   /** O chão embaixo do player, se ele está no ar. */
   #under: number | undefined
+  /** O chão desenhado, onde o player ou o carro dele estava no último frame e, voando, o chão embaixo dele. */
+  #plane = 0
+  #at: Vec3 | undefined
+  #aloft: number | undefined
   #last = 0
   /** Duração do último frame. */
   #seconds = 1 / 60
@@ -169,12 +173,14 @@ export class Body {
   /** Como o player está, para os outros clients. */
   get posture(): Posture {
     const ped = this.#world.playerPed
-    return { low: crouched(ped), under: this.#under, floor: loose(ped) && ped.vehicle === undefined ? this.floor : undefined }
+    return { low: crouched(ped), under: this.#under, floor: loose(ped) && ped.vehicle === undefined ? this.floor : undefined, hidden: !ped.visible }
   }
 
-  /** O chão do player: o que ele pisa ou, no ar, o que está embaixo dele. */
+  /** O chão do player: o que ele pisa ou, no ar, o que está embaixo dele. Voando, o que ficou lá embaixo. */
   get floor(): number {
-    return this.#under ?? this.#world.playerPed.z - PED_HEIGHT
+    const ped = this.#world.playerPed
+    const aloft = (ped.vehicle ?? ped).collision ? undefined : this.#aloft
+    return aloft ?? this.#under ?? ped.z - PED_HEIGHT
   }
 
   /** Se o ped do player está caindo. */
@@ -240,6 +246,7 @@ export class Body {
     }
     const mover = ped.vehicle ?? ped
     const from: Vec3 = [mover.x, mover.y, mover.z]
+    const { rotation } = ped
     tick()
     // Scripts deste frame leem o controle como foi pedido, não girado.
     if (steering) {
@@ -252,7 +259,12 @@ export class Body {
     const fastest = kept.get(mover, 'fastest', 0)
     if (fastest > 0) mover.speed = Math.max(-fastest, Math.min(fastest, mover.speed))
     const walking = mover.x !== from[0] || mover.y !== from[1]
-    if (walking) {
+    if (mover === ped && !ped.collision) {
+      // Sem colisão não há chão onde andar: no jogo as teclas não o movem, só o script.
+      if (walking) ped.moveTo(...from)
+      ped.rotation = rotation
+      ped.speed = 0
+    } else if (walking) {
       if (mover === ped) this.#walk(ped, from, mover.x, mover.y)
       else this.#drive(mover, from)
     }
@@ -260,8 +272,32 @@ export class Body {
     this.#settle(seconds)
     if (mover === ped) this.#drop(ped, seconds)
     else [this.#fall, this.#leap, this.#under] = [0, undefined, undefined]
+    this.#level()
     this.#motion.turn(now, this.#under)
     this.scene.lift(this.#leap === undefined ? 0 : Math.max(0, ped.z - PED_HEIGHT - this.#leap.floor), seconds)
+  }
+
+  /**
+   * O chão que a janela desenha, um plano sem fim. Quem anda o leva nos pés; quem voa sem colisão o deixa parado, ou
+   * voar pareceria andar no chão. Ele nunca sobe durante o voo, para não pular a cada telhado.
+   */
+  #level(): void {
+    const ped = this.#world.playerPed
+    const mover = ped.vehicle ?? ped
+    const { x, y, z, attachedTo, collision } = mover
+    const feet = mover === ped ? z - PED_HEIGHT : z + baseOf(mover)
+    // O noclip mais rápido faz 100 m num frame: mais que isto é um teleporte.
+    const jumped = this.#at === undefined || Math.hypot(x - this.#at[0], y - this.#at[1], z - this.#at[2]) > 120
+    this.#at = [x, y, z]
+    const flying = !collision && attachedTo === undefined
+    const below = flying ? this.#map.ground(x, y, feet + 0.55) : undefined
+    if (!flying) this.#plane = this.#under ?? feet
+    else if (jumped) this.#plane = below ?? feet
+    else if (below !== undefined) this.#plane = Math.min(this.#plane, below)
+    // Sem mapa embaixo, quem mergulha abaixo dele acha o nível do mar.
+    else if (feet < this.#plane) this.#plane = feet > 0 ? 0 : feet
+    this.#aloft = flying ? (below ?? this.#plane) : undefined
+    this.scene.plane = flying ? this.#plane : undefined
   }
 
   /** Leva o ped de `from` a (x, y) com colisão. */
@@ -679,7 +715,7 @@ export function describeWorld(
       // O nome do que alguém leva ficaria por cima dele.
       model: type === 'ped' || carried(entity) ? '' : (models.of(entity.model) ?? ''),
       plate: entity.plate.trim(),
-      hidden: !entity.visible || entity.alpha === 0,
+      hidden: scene.hides(entity),
       dead: type === 'ped' && entity.health < 100,
       inside: entity.vehicle !== undefined,
     }
@@ -704,7 +740,7 @@ export function describeWorld(
       name: player ?? '',
       model: type === 'ped' ? '' : (models.of(entity.state.model) ?? ''),
       plate: entity.state.plate?.trim() ?? '',
-      hidden: false,
+      hidden: entity.type === NetObjType.player && entity.owner !== undefined && scene.hidesPlayer(entity.owner.netId),
       dead: false,
       inside: false,
     })

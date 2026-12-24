@@ -554,6 +554,80 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
   await api('/sim/view?player=1', { follow: true })
   await pause(300)
 })
+await test('o noclip some com o player, voa igual para a frente e para trás e deixa o chão parado', async () => {
+  const where = (player = 1) => lua('local c = GetEntityCoords(PlayerPedId()) return { c.x, c.y, c.z, GetEntityHeading(PlayerPedId()) }', { player })
+  const home = [await where(), await where(2)]
+  const put = (x, y, z, heading) => `SetEntityCoordsNoOffset(PlayerPedId(), ${x}, ${y}, ${z}, false, false, false) SetEntityHeading(PlayerPedId(), ${heading})`
+  await lua(`${put(500.0, 500.0, 30.0, 0.0)} Wait(100) SetGameplayCamRelativeHeading(0.0)`, { player: 2 })
+  await lua(`${put(500.0, 505.0, 30.0, 0.0)} Wait(600) SetGameplayCamRelativeHeading(0.0) SetGameplayCamRelativePitch(0.0, 1.0) Wait(100)`)
+  const second = await open(2)
+  const seen = async () => (await second.world()).scene.actors.some(({ player }) => player === 1)
+  equal(await seen(), true)
+  // O loop do noclip do ecco, contando em quantos frames cada tecla andou.
+  await lua(`
+    noclip = { on = true, frames = {} }
+    local ped, speed = PlayerPedId(), 0.2
+    SetEntityCollision(ped, false, false)
+    SetEntityVisible(ped, false, false)
+    CreateThread(function()
+      while noclip.on do
+        local c = GetEntityCoords(ped)
+        local heading = math.rad(GetGameplayCamRelativeHeading() + GetEntityHeading(ped))
+        local pitch = math.rad(GetGameplayCamRelativePitch())
+        local dx, dy, dz = -math.sin(heading) * math.cos(pitch), math.cos(heading) * math.cos(pitch), math.sin(pitch)
+        local x, y, z = c.x, c.y, c.z
+        local function held(control)
+          if not IsControlPressed(1, control) then return false end
+          noclip.frames[control] = (noclip.frames[control] or 0) + 1
+          return true
+        end
+        if held(32) then
+          x, y, z = x + speed * dx, y + speed * dy, z + speed * dz
+          noclip.only = { not not IsControlPressed(0, 268), not not IsControlPressed(0, 269) }
+        end
+        if held(269) then x, y, z = x - speed * dx, y - speed * dy, z - speed * dz end
+        if held(10) then z = z + speed end
+        SetEntityCoordsNoOffset(ped, x, y, z, true, true, true)
+        Wait(0)
+      end
+    end)
+    Wait(100)`)
+  const hold = async (key, code, keyCode, control) => {
+    const from = await where()
+    await page.press(key, code, keyCode, ['keyDown'])
+    await pause(400)
+    await page.press(key, code, keyCode, ['keyUp'])
+    await pause(150)
+    const to = await where()
+    const frames = await lua(`return noclip.frames[${control}] or 0`)
+    if (frames < 5) throw new Error(`${key}: só ${frames} frames`)
+    return [0, 1, 2].map((n) => (to[n] - from[n]) / frames)
+  }
+  try {
+    const { scene } = await page.world()
+    equal([scene.game, scene.actors.some(({ self }) => self), await seen()], [true, false, false])
+    const ahead = await hold('w', 'KeyW', 87, 32)
+    const back = await hold('s', 'KeyS', 83, 269)
+    for (const [name, [x, y, z], sign] of [['W', ahead, 1], ['S', back, -1]]) {
+      if (Math.abs(y - sign * 0.2) > 0.01 || Math.abs(x) > 0.01 || Math.abs(z) > 0.01) throw new Error(`${name} andou ${[x, y, z]} por frame`)
+    }
+    equal(await lua('return noclip.only'), [true, false])
+    const [start, [, , low]] = [(await page.world()).scene, await where()]
+    await hold('PageUp', 'PageUp', 33, 10)
+    const [end, [x, y, high]] = [(await page.world()).scene, await where()]
+    if (high - low < 1) throw new Error(`subiu ${high - low} m`)
+    equal([end.floor, end.game], [start.floor, true])
+    // A câmera vai junto, sem parar no chão nem ficar para trás.
+    const far = Math.hypot(end.camera.x - x, end.camera.y - y, end.camera.z - high)
+    if (far > 6) throw new Error(`a câmera ficou a ${far} m`)
+  } finally {
+    await lua(`noclip.on = false Wait(50) ${put(...home[0])} SetEntityCollision(PlayerPedId(), true, true) SetEntityVisible(PlayerPedId(), true, false) SetGameplayCamRelativePitch(-9.0, 1.0)`)
+    await lua(put(...home[1]), { player: 2 })
+    second.close()
+  }
+  await pause(300)
+  equal((await page.world()).scene.actors.some(({ self }) => self), true)
+})
 await test('ESC abre o mapa da cidade e volta, e os scripts mandam no menu de pausa', async () => {
   const paused = async () => [await lua('return IsPauseMenuActive() == true or IsPauseMenuActive() == 1'), (await page.world()).paused]
   const esc = async () => {

@@ -67,6 +67,8 @@ interface Link {
 export class Scene {
   /** Se quem olha trocou a câmera pelo mapa visto de cima, com o norte para cima. */
   above = false
+  /** O chão que se desenha enquanto o player voa sem colisão, parado embaixo dele; sem valor no resto do tempo. */
+  plane: number | undefined
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
@@ -110,7 +112,8 @@ export class Scene {
   look(right: number, down: number, zoom: number): void {
     this.#heading = this.heading - right
     this.#pitch = Math.max(LOWEST, Math.min(HIGHEST, this.#pitch - down))
-    this.#zoom = Math.max(CLOSEST, Math.min(FARTHEST, this.#zoom * zoom))
+    // Voando, a roda é do script, que muda a velocidade com ela.
+    if (!this.#flying) this.#zoom = Math.max(CLOSEST, Math.min(FARTHEST, this.#zoom * zoom))
     this.#orbit()
   }
 
@@ -128,8 +131,8 @@ export class Scene {
     const [sx, sy, sz] = this.#seen
     this.#seen = [x, y, z]
     this.#outfits.wear(this.#playerOf(undefined)!.number, this.#world.playerPed.appearance, this.#client.time())
-    // Depois da câmera de um script ou de um teleporte ela volta para trás do player.
-    if (this.#world.cameras.rendered !== undefined || Math.hypot(x - sx, y - sy, z - sz) > JUMP) this.#heading = undefined
+    // Depois da câmera de um script ou de um teleporte ela volta para trás do player. Voando, um salto grande é só pressa.
+    if (this.#world.cameras.rendered !== undefined || (!this.#flying && Math.hypot(x - sx, y - sy, z - sz) > JUMP)) this.#heading = undefined
     // Dirigindo, ela acompanha a direção do carro.
     else if (vehicle !== undefined && Math.abs(vehicle.speed) > 1) {
       this.#heading = this.heading + wrap(headingOf(vehicle.rotation) - this.heading) * Math.min(1, seconds * 2.5)
@@ -140,6 +143,12 @@ export class Scene {
       if (this.#world.cameras.get(camera.handle) !== camera) this.#links.delete(camera)
       else this.#follow(camera, link)
     }
+  }
+
+  /** Se o player, ou o veículo em que está, anda sem colisão, como no noclip. */
+  get #flying(): boolean {
+    const ped = this.#world.playerPed
+    return !(ped.vehicle ?? ped).collision
   }
 
   /** Põe a câmera do jogo atrás de quem ela segue, ou mais perto dele se houver uma parede no meio. */
@@ -153,10 +162,12 @@ export class Scene {
     const back = this.#zoom * (box ? 2.5 + (box[4] - box[1]) : BACK)
     const rotation = fromEuler(this.#pitch, 0, this.heading, 2)
     const [bx, by, bz] = apply(rotation, 0, -back, 0)
-    const free = this.#map.empty ? undefined : this.#map.ray([...target], [x + bx, y + by, target[2] + bz])
+    // Voando, ela atravessa as paredes e o chão com ele.
+    const flying = this.#flying
+    const free = flying || this.#map.empty ? undefined : this.#map.ray([...target], [x + bx, y + by, target[2] + bz])
     const k = free === undefined ? 1 : Math.max(0.1, (free.distance - 0.2) / back)
     const feet = z + (box ? box[2] : -PED_HEIGHT)
-    Object.assign(this.#game, { x: x + bx * k, y: y + by * k, z: Math.max(feet + 0.15, target[2] + bz * k), rotation })
+    Object.assign(this.#game, { x: x + bx * k, y: y + by * k, z: flying ? target[2] + bz : Math.max(feet + 0.15, target[2] + bz * k), rotation })
   }
 
   #follow(camera: Camera, { at, on }: Link): void {
@@ -194,20 +205,28 @@ export class Scene {
     return [dx / length, dy / length, dz / length]
   }
 
+  /** Se um script escondeu a entidade: aqui ou, se é o ped de outro player, no client dele. */
+  hides(entity: ClientEntity): boolean {
+    return hidden(entity) || (entity.type === NetObjType.player && entity.owner !== undefined && this.hidesPlayer(entity.owner))
+  }
+
+  /** O motor não sincroniza a visibilidade: quem a conta é o client dono do ped. */
+  hidesPlayer(netId: number): boolean {
+    return this.#playerOf(netId)?.posture?.hidden === true
+  }
+
   /**
-   * Quem a câmera mostra, do mais perto para o mais longe. Quem um script escondeu a janela desenha translúcido: na
-   * câmera do jogo só o player vem assim, para nunca sumir de quem testa; na de um script, qualquer ped, que pode ser
-   * o personagem da tela.
+   * Quem a câmera mostra, do mais perto para o mais longe. Quem um script escondeu some na câmera do jogo, o player
+   * também, como no jogo; na de um script os peds vêm translúcidos, que podem ser o personagem da tela.
    */
   #actors(camera: Camera): ClientEntity[] {
-    const { playerPed } = this.#world
     const far = (entity: ClientEntity) => Math.hypot(entity.x - camera.x, entity.y - camera.y, entity.z - camera.z)
     return [...this.#world.entities]
       .filter((entity) => {
         const type = entityTypeOf(entity.type)
         const reach = REACH[type]
         if (reach === undefined || entity.vehicle !== undefined || far(entity) > reach) return false
-        if (hidden(entity) && entity !== playerPed && (type !== EntityType.ped || camera === this.#game)) return false
+        if (this.hides(entity) && (type !== EntityType.ped || camera === this.#game)) return false
         // De perto só um pedaço cabe na tela: vale qualquer altura do corpo. Um carro é maior que o ponto do meio dele.
         return type === EntityType.vehicle || [-0.9, -0.45, 0, 0.4, 0.66].some((up) => this.project(entity.x, entity.y, entity.z + up).visible)
       })
@@ -237,7 +256,7 @@ export class Scene {
       m: entity.rotation,
       model: entity.model >>> 0,
       alpha: Math.round((entity.alpha / 255) * 100) / 100,
-      hidden: hidden(entity),
+      hidden: this.hides(entity),
       self: entity === this.#world.playerPed,
     }
   }
@@ -282,7 +301,7 @@ export class Scene {
       entityTypeOf(entity.type) === EntityType.ped ? this.#motion.place(entity)[2] - PED_HEIGHT - this.#motion.air(entity) : entity.z + (vehicleBox(entity.model)?.[2] ?? -0.6)
     if (first !== undefined) return under(first)
     const ped = this.#world.playerPed
-    if (Math.hypot(ped.x - camera.x, ped.y - camera.y) < 400) return under(ped.vehicle ?? ped)
+    if (Math.hypot(ped.x - camera.x, ped.y - camera.y) < 400) return this.plane ?? under(ped.vehicle ?? ped)
     // Uma vista da cidade: a altura em que ficam quase todas as ruas dela.
     return Math.min(30, camera.z - 2)
   }

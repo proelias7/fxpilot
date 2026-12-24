@@ -28,6 +28,8 @@ export interface Posture {
   readonly under: number | undefined
   /** A altura do chão dele, pisando nele ou no ar; sem valor para quem não está solto a pé. */
   readonly floor: number | undefined
+  /** Se um script o escondeu, o que o jogo conta aos outros. */
+  readonly hidden: boolean
 }
 
 /** A postura do ped de um player, pelo net id do client dele. */
