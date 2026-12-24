@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 
 import {
   Engine,
@@ -34,6 +36,15 @@ import { Profile } from './profile.ts'
 import { Body, describeWorld } from './world.ts'
 
 const FRAME = 1000 / 60
+/**
+ * Limpeza completa da memória do Node. A de um client está quase toda fora do que ele conta, e sem pedir ela ficaria
+ * muito tempo ocupada; subir as resources também deixa a dele com o dobro do tamanho. Leva uns 100 ms.
+ */
+const clean = (() => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as (options: { type: 'major'; execution: 'sync'; flavor: 'last-resort' }) => void
+  return () => gc({ type: 'major', execution: 'sync', flavor: 'last-resort' })
+})()
 /** Quanto o relógio pode ficar para trás antes de desistir de alcançar a hora real. */
 const MAX_LAG = 250
 /** Quanto tempo de máquina cada rajada do relógio acelerado usa antes de devolver a vez à NUI e à rede. */
@@ -402,6 +413,7 @@ export class Simulator {
       throw new Error(`o player ${number} não entrou no servidor emulado: ${reason}${database}`)
     }
     client.loading.loaded(this.notes)
+    clean()
     return client
   }
 
@@ -419,8 +431,14 @@ export class Simulator {
 
   #forget(manager: ResourceManager): void {
     const added = manager as unknown as Added
-    added.leave()
     this.#clientLogs.delete(added.process)
+    try {
+      added.leave()
+    } catch (error) {
+      this.notes.push({ channel: 'emulador', text: `part of the memory of a player who left stays in use: ${(error as Error).message}` })
+    }
+    // Quem chamou ainda o segura.
+    setTimeout(clean, 1000).unref()
   }
 
   /** Comando no console do servidor; devolve o que ele imprimiu até o tick seguinte. */

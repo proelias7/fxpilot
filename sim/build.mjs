@@ -117,6 +117,18 @@ const FIXES = {
     client.pace(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME)
     client.leave = () => {
       stop()
+      // O JavaScript de todos os processos vive num módulo só, que segura o de quem não se fecha.
+      for (const resource of client.resources) {
+        for (const runtime of resource.runtimes) {
+          if (runtime === resource.runtime) continue
+          client.pushCall(resource, runtime)
+          try {
+            runtime.close()
+          } finally {
+            client.popCall()
+          }
+        }
+      }
       if (this.#clients.includes(client)) this.#clients.splice(this.#clients.indexOf(client), 1)
     }
     client.process = name`,
