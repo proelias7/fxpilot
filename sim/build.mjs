@@ -1,0 +1,116 @@
+// Monta dist/: o motor (fiverunner, no commit de engine.json) mais o simulador do fxpilot num arquivo só.
+// O motor não é copiado para o repositório: é baixado para engine/, que o git ignora.
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const here = (path) => fileURLToPath(new URL(path, import.meta.url))
+const { repository, commit } = JSON.parse(readFileSync(here('engine.json'), 'utf8'))
+const engine = here('engine')
+const run = (command, args) => execFileSync(command, args, { cwd: engine, stdio: 'inherit', shell: process.platform === 'win32' })
+
+if (!existsSync(here('engine/package.json'))) {
+  mkdirSync(engine, { recursive: true })
+  run('git', ['init', '-q'])
+  run('git', ['fetch', '-q', '--depth', '1', repository, commit])
+  run('git', ['checkout', '-q', 'FETCH_HEAD'])
+}
+const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: engine, encoding: 'utf8' }).trim()
+if (head !== commit) throw new Error(`sim/engine está em ${head}, e engine.json pede ${commit}: apague sim/engine e rode de novo`)
+if (!existsSync(here('engine/node_modules/vite'))) run('npm', ['ci', '--no-audit', '--no-fund'])
+
+/**
+ * Correções no motor que ainda não estão no commit fixado, aplicadas só no pacote. Um trecho que não existe
+ * mais derruba o build: é o aviso para conferir se o motor já corrigiu.
+ */
+const FIXES = {
+  // Uma linha do information_schema virava um SELECT do UNION ALL, e o SQLite aceita 500: bastava um banco de verdade.
+  'core/db/compile.ts': [
+    [
+      `: values
+            .map(
+              (row) =>
+                \`SELECT \${row.map((value, i) => \`\${typeof value === 'number' ? String(value) : value === null ? 'NULL' : this.bind(value)} AS \${sqliteName(columns[i]![0])}\`).join(', ')}\`,
+            )
+            .join(' UNION ALL ')`,
+      `: \`SELECT \${columns.map(([column], i) => \`value ->> \${i} AS \${sqliteName(column)}\`).join(', ')} FROM json_each(\${this.bind(JSON.stringify(values, (_key, value) => (typeof value === 'bigint' ? Number(value) : value)))})\``,
+    ],
+  ],
+  // Cada player copiava os arquivos de NUI de todas as resources, e o servidor os lia inteiros na partida: num
+  // servidor de 144 resources, 0,5 GB dele e 1 GB do player. Agora os bytes vêm quando alguém os pede, e são os mesmos.
+  'core/engine/files.ts': [
+    [
+      `  list(path: string): readonly FileEntry[] | undefined {
+    const entries`,
+      `  defer(path: string, read: () => string | Uint8Array): void {
+    this.makeDirectory(parentOf(path))
+    this.#directory(parentOf(path))!.set(nameOf(path), false)
+    this.#files.delete(path)
+    const bytes = () => { const data = read(); return typeof data === 'string' ? encoder.encode(data) : data }
+    this.#unread.set(path, { source: { list: () => [], read: bytes }, path })
+  }
+
+  list(path: string): readonly FileEntry[] | undefined {
+    const entries`,
+    ],
+  ],
+  'core/engine/resource.ts': [
+    [
+      `    for (const [path, data] of Object.entries(files)) {
+      addFile(own, normalizePath(\`\${this.#root}/\${path}\`), data)
+    }`,
+      `    for (const path of Object.keys(files)) own.defer(normalizePath(\`\${this.#root}/\${path}\`), () => files[path])`,
+    ],
+    [
+      `addFile(files, path, given.read(path)!)`,
+      `if (files instanceof MemoryFileSystem) files.defer(path, () => given.read(path)!)
+          else addFile(files, path, given.read(path)!)`,
+    ],
+    [
+      `      const data = files.read(\`\${this.#root}/\${path}\`)
+      if (data !== undefined) packed[path] = data`,
+      // Os scripts ficam como estavam na partida, como no pacote do FXServer.
+      `      const at = \`\${this.#root}/\${path}\`
+      if (path.endsWith('.lua')) packed[path] = files.read(at)!
+      else Object.defineProperty(packed, path, { enumerable: true, get: () => files.read(at) ?? new Uint8Array() })`,
+    ],
+  ],
+}
+const fixes = {
+  name: 'fxpilot-fixes',
+  enforce: 'pre',
+  transform(code, id) {
+    const file = Object.keys(FIXES).find((name) => id.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
+    if (file === undefined) return null
+    for (const [from, to] of FIXES[file]) {
+      if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor`)
+      code = code.replace(from, () => to)
+    }
+    return { code, map: null }
+  },
+}
+
+const require = createRequire(here('engine/package.json'))
+const { build } = await import(pathToFileURL(require.resolve('vite')).href)
+const out = here('dist')
+rmSync(out, { recursive: true, force: true })
+await build({
+  configFile: false,
+  root: here('.'),
+  logLevel: 'warn',
+  plugins: [fixes],
+  ssr: { noExternal: true },
+  build: {
+    ssr: here('src/main.ts'),
+    outDir: out,
+    target: 'node22',
+    minify: true,
+    rolldownOptions: { output: { entryFileNames: 'fxpilot-sim.js', codeSplitting: false } },
+  },
+})
+copyFileSync(here('engine/src/core/lua/cfxlua.wasm'), here('dist/cfxlua.wasm'))
+copyFileSync(here('engine/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm'), here('dist/quickjs.wasm'))
+copyFileSync(here('engine/node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm'), here('dist/sqlite3.wasm'))
+copyFileSync(here('engine/LICENSE'), here('dist/FIVERUNNER-LICENSE.txt'))
+copyFileSync(here('engine/THIRD_PARTY_NOTICES.md'), here('dist/THIRD_PARTY_NOTICES.md'))

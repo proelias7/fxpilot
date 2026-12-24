@@ -1,0 +1,407 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import {
+  Engine,
+  fetchHttpClient,
+  type HttpClient,
+  licenseOf,
+  MemoryFileSystem,
+  type NuiRequest,
+  type NuiResponse,
+  type Player,
+  type ResourceManager,
+  sqliteDatabase,
+} from '../engine/src/core/engine/index.ts'
+import { normalizePath } from '../engine/src/core/engine/glob.ts'
+import { LuaFatalError } from '../engine/src/core/lua/index.ts'
+import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
+import { Database, readable } from './database.ts'
+import { ignoreCase, ServerFiles } from './files.ts'
+import { GameMap } from './geometry/map.ts'
+import { Log } from './log.ts'
+import { Body, describeWorld } from './world.ts'
+
+const FRAME = 1000 / 60
+/** Quanto o relógio pode ficar para trás antes de desistir de alcançar a hora real. */
+const MAX_LAG = 250
+/** Quanto tempo de máquina cada rajada do relógio acelerado usa antes de devolver a vez à NUI e à rede. */
+const BURST = 8
+/** Sem movimento da NUI, da rede ou do banco por este tempo real, o relógio pode acelerar. */
+const QUIET = { walk: 0, wait: 400 } as const
+/** Tempo do servidor antes de o primeiro player entrar: os scripts usam os primeiros frames para se registrar. */
+const STARTUP = 1000
+
+/** Quanto tempo do servidor um player espera na fila antes de a conexão ser dada como presa. */
+const MAX_JOIN = 180_000
+
+export interface Assets {
+  readonly cfxlua: WebAssembly.Module
+  readonly quickjs: WebAssembly.Module
+  readonly sqlite: WebAssembly.Module
+}
+
+export interface SimulatorOptions {
+  /** Pasta do servidor, a que tem `resources`. */
+  readonly dir: string
+  /** Cfg do servidor, a partir de `dir`. */
+  readonly cfg: string
+  /** Argumentos do FXServer: valem os `+set` e `+exec`. */
+  readonly args: readonly string[]
+  /** Só estas resources (e as dependências delas) sobem. Vazio: as do cfg. */
+  readonly only: readonly string[]
+  /** Se os scripts do servidor podem fazer pedidos HTTP de verdade. */
+  readonly http: boolean
+  /** Dump SQL que enche o banco na partida. */
+  readonly seed: string | undefined
+  /** Por que o banco simulado está sem a cópia do real. */
+  readonly seedProblem: string | undefined
+  readonly map: boolean
+  /** Arquivos da resource agent_bridge, por nome. */
+  readonly bridge: Readonly<Record<string, string>>
+  readonly token: string
+  readonly port: number
+}
+
+export interface Client {
+  readonly number: number
+  readonly manager: ResourceManager
+  readonly player: Player
+  readonly log: Log
+  readonly body: Body
+}
+
+type Pace = keyof typeof QUIET
+
+/**
+ * O servidor e os clients simulados, vivos entre uma chamada e outra. O relógio anda com a hora real;
+ * enquanto o agente espera algo do jogo (andar, Wait, wait_until) e nada de fora está em curso, ele
+ * corre tão rápido quanto a máquina deixa.
+ */
+export class Simulator {
+  readonly engine: Engine
+  readonly map: GameMap
+  readonly database: Database
+  readonly serverLog: Log
+  readonly started: { resources: number; ms: number; seedErrors: string[] } = { resources: 0, ms: 0, seedErrors: [] }
+  readonly #options: SimulatorOptions
+  readonly #files: ServerFiles
+  readonly #clients = new Map<number, Client>()
+  readonly #clientLogs = new Map<string, Log>()
+  /** O que o servidor espera de fora: respostas HTTP e o banco abrindo. */
+  readonly #pending: Set<Promise<unknown>>
+  readonly #waits = new Map<symbol, Pace>()
+  #touched = 0
+  #real = 0
+  #timer: NodeJS.Timeout | NodeJS.Immediate | undefined
+  #stopped = false
+  /** Tempo simulado que passou além do real. */
+  skipped = 0
+  crash: string | undefined
+
+  private constructor(engine: Engine, map: GameMap, parts: Parts, options: SimulatorOptions) {
+    this.engine = engine
+    this.map = map
+    this.database = parts.database
+    this.serverLog = parts.serverLog
+    this.#clientLogs = parts.clientLogs
+    this.#pending = parts.pending
+    this.#files = parts.files
+    this.#options = options
+  }
+
+  static async start(options: SimulatorOptions, assets: Assets): Promise<Simulator> {
+    const begin = performance.now()
+    ignoreCase()
+    // A bridge do simulador é a da memória; a cópia instalada para o jogo real não pode aparecer duas vezes.
+    const files = new ServerFiles(options.dir, ['agent_bridge'])
+    const disk = new MemoryFileSystem()
+    disk.mount('', files)
+    const serverLog = new Log()
+    const clientLogs = new Map<string, Log>()
+    const pending = new Set<Promise<unknown>>()
+    const track = <T>(promise: Promise<T>): Promise<T> => {
+      pending.add(promise)
+      const done = () => void pending.delete(promise)
+      promise.then(done, done)
+      return promise
+    }
+    const database = new Database()
+    const seedErrors: string[] = []
+    const output = new LineOutput((line) => {
+      const log = line.process === 'server' ? serverLog : clientLogs.get(line.process)
+      log?.push(textOf(line))
+    })
+    const open = sqliteDatabase(assets.sqlite)
+    const http: HttpClient = options.http
+      ? (request) => track(fetchHttpClient(request))
+      : async () => ({ code: 7, message: 'o simulador não faz pedidos HTTP (sim.http = false)' })
+    const lines = commands(options)
+    const engine = await Engine.create({
+      cfxlua: assets.cfxlua,
+      quickjs: assets.quickjs,
+      output: ({ name }) => {
+        if (name !== 'server' && !clientLogs.has(name)) clientLogs.set(name, new Log())
+        return output.of(name)
+      },
+      server: {
+        files: disk,
+        http,
+        watchdog: { timeoutMs: 15_000 },
+        oneSync: !lines.some((line) => /^set\s+onesync\s+"?(off|false|0)\b/i.test(line)),
+        database: (connection) =>
+          track(
+            open(connection).then((client) => {
+              database.opened(client)
+              if (options.seed !== undefined) {
+                seedErrors.push(...client.seed([{ path: 'seed', sql: readable(readFileSync(options.seed, 'utf8')) }]))
+              }
+              return client
+            }),
+          ),
+      },
+    })
+    const { server } = engine
+    const simulator = new Simulator(
+      engine,
+      new GameMap(),
+      { database, serverLog, clientLogs, pending, files },
+      options,
+    )
+    simulator.#survive(() => {
+      server.scanResources()
+      server.addResource('agent_bridge', { files: options.bridge })
+      const run = (line: string) => server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
+      for (const line of lines) run(line)
+      // Por último: o cfg do servidor não pode trocar o modo nem o token.
+      run('set server_mode development')
+      run(`set agent_bridge_token ${options.token}`)
+      run('ensure agent_bridge')
+      server.endInitialConfiguration()
+    })
+    const map = options.map ? GameMap.load(simulator.#started(), join(options.dir, 'resources')) : simulator.map
+    ;(simulator as { map: GameMap }).map = map
+    while (engine.clock.now < STARTUP && simulator.crash === undefined) {
+      await Promise.allSettled([...pending])
+      simulator.#survive(() => engine.advance(50))
+    }
+    simulator.started.seedErrors.push(...seedErrors)
+    simulator.started.resources = simulator.#started().length
+    simulator.started.ms = Math.round(performance.now() - begin)
+    simulator.#real = performance.now()
+    simulator.#schedule()
+    return simulator
+  }
+
+  get clients(): ReadonlyMap<number, Client> {
+    return this.#clients
+  }
+
+  /** Resources no ar, com a pasta delas no disco. */
+  #started(): { name: string; path: string }[] {
+    return [...this.engine.server.resources]
+      .filter(({ state }) => state === 'started')
+      .map(({ name, path }) => ({ name, path: join(this.#options.dir, normalizePath(path)) }))
+  }
+
+  /** Conecta o player `number` e espera ele entrar. */
+  async connect(number: number, ready: (client: Client) => void): Promise<Client> {
+    const existing = this.#clients.get(number)
+    if (existing !== undefined && existing.player.state === 'joined') return existing
+    const name = number === 1 ? 'Agente' : `Agente ${number}`
+    const { client: manager, player } = await this.engine.connect(
+      { name, identifiers: [licenseOf(name), `steam:11000010000000${number}`, `discord:10000000000000000${number}`, 'ip:127.0.0.1'] },
+      { watchdog: { timeoutMs: 15_000 } },
+    )
+    const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
+    const client: Client = { number, manager, player, log, body: new Body(manager, this.map) }
+    this.#clients.set(number, client)
+    ready(client)
+    const done = this.expect('wait')
+    try {
+      // O prazo fica abaixo dos 90 s do fxpilot: quem espera recebe o motivo, não um timeout. Um servidor de
+      // 150 resources leva uns 15 s para carregar no client.
+      const deadline = performance.now() + 60_000
+      const patience = this.engine.clock.now + MAX_JOIN
+      while (player.state === 'connecting' && performance.now() < deadline && this.engine.clock.now < patience && this.crash === undefined) await sleep(5)
+      // Mais uns frames: as resources do client sobem no tick seguinte ao da entrada.
+      const until = this.engine.clock.now + 250
+      while (this.engine.clock.now < until && this.crash === undefined) await sleep(2)
+    } finally {
+      done()
+    }
+    if (player.state !== 'joined') {
+      this.#clients.delete(number)
+      if (player.state === 'connecting' && this.crash === undefined) this.#survive(() => player.quit('Exiting'))
+      const reason = this.crash ?? player.rejection ?? player.message ?? `ficou em "${player.state}"`
+      const database = this.#options.seedProblem === undefined ? '' : `. O banco simulado está vazio: ${this.#options.seedProblem}`
+      throw new Error(`o player ${number} não entrou no servidor simulado: ${reason}${database}`)
+    }
+    return client
+  }
+
+  disconnect(number: number): boolean {
+    const client = this.#clients.get(number)
+    if (client === undefined) return false
+    this.#survive(() => client.player.quit('Exiting'))
+    this.#clients.delete(number)
+    return true
+  }
+
+  /** Comando no console do servidor; devolve o que ele imprimiu até o tick seguinte. */
+  async command(line: string): Promise<string> {
+    const from = this.serverLog.cursor
+    const { server } = this.engine
+    this.#survive(() => {
+      const [name, target] = line.trim().split(/\s+/)
+      if (/^(refresh|ensure|restart|start)$/i.test(name ?? '')) this.#reload(target?.replaceAll('"', ''))
+      server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
+    })
+    const until = this.engine.clock.now + 50
+    this.#touch()
+    while (this.engine.clock.now < until && this.crash === undefined && !this.#stopped) await sleep(1)
+    return this.serverLog.since(from).lines.join('\n')
+  }
+
+  /** Relê do disco o que mudou na resource (ou em todas): é o que o restart de verdade faz. */
+  #reload(name: string | undefined): void {
+    const { server } = this.engine
+    const resource = name === undefined ? undefined : server.getResource(name)
+    const changed = this.#files.changed(resource === undefined ? '' : normalizePath(resource.path))
+    if (server.files instanceof MemoryFileSystem) for (const path of changed) server.files.refresh(path)
+  }
+
+  /** Um pedido da NUI de um client. */
+  async request(client: Client, host: string, request: NuiRequest): Promise<NuiResponse> {
+    // As ações da bridge esperam o jogo: é nelas que o relógio pode correr.
+    if (host.toLowerCase() === 'agent_bridge') {
+      const done = this.expect(paceOf(request.body))
+      return client.manager.nui!.request(host, request).finally(done)
+    }
+    this.#touch()
+    return client.manager.nui!.request(host, request).finally(() => this.#touch())
+  }
+
+  /** Alguém espera o jogo andar: enquanto isso, e com tudo quieto, o relógio acelera. */
+  expect(pace: Pace): () => void {
+    const id = Symbol(pace)
+    this.#waits.set(id, pace)
+    // Já: o laço pode estar dormindo até o próximo frame.
+    this.#schedule()
+    return () => void this.#waits.delete(id)
+  }
+
+  /** Algo de fora do relógio aconteceu: a NUI recebeu ou mandou alguma coisa. */
+  touch = (): void => this.#touch()
+
+  #touch(): void {
+    this.#touched = performance.now()
+  }
+
+  world(client: Client, radius: number) {
+    const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
+    return describeWorld(this.engine, client.manager, client.player.name, players, this.map, radius)
+  }
+
+  stop(): void {
+    this.#stopped = true
+    clearTimeout(this.#timer as NodeJS.Timeout)
+    clearImmediate(this.#timer as NodeJS.Immediate)
+  }
+
+  #hurry(): boolean {
+    if (this.#waits.size === 0 || this.#pending.size > 0) return false
+    const quiet = performance.now() - this.#touched
+    for (const pace of this.#waits.values()) if (quiet < QUIET[pace]) return false
+    return true
+  }
+
+  #schedule(): void {
+    if (this.#stopped || this.crash !== undefined) return
+    clearTimeout(this.#timer as NodeJS.Timeout)
+    clearImmediate(this.#timer as NodeJS.Immediate)
+    this.#timer = this.#hurry() ? setImmediate(this.#turn) : setTimeout(this.#turn, Math.max(1, FRAME - (performance.now() - this.#real)))
+  }
+
+  readonly #turn = (): void => {
+    const now = performance.now()
+    const lag = now - this.#real
+    if (this.#hurry()) {
+      const before = this.engine.clock.now
+      while (performance.now() - now < BURST && this.crash === undefined && this.#hurry()) {
+        this.#survive(() => this.engine.advance(FRAME))
+      }
+      this.skipped += Math.max(0, this.engine.clock.now - before - lag)
+    } else {
+      this.#survive(() => this.engine.advance(Math.min(lag, MAX_LAG)))
+    }
+    this.#real = now
+    this.#schedule()
+  }
+
+  /** Um runtime que estoura leva o simulador junto; o erro fica para quem perguntar. */
+  #survive(run: () => void): void {
+    if (this.crash !== undefined) throw new Error(this.crash)
+    try {
+      run()
+    } catch (error) {
+      if (!(error instanceof LuaFatalError)) throw error
+      this.crash = `um script derrubou o simulador: ${error.message} (reinicie com env_control sim restart)`
+      this.serverLog.push(this.crash)
+    }
+  }
+}
+
+interface Parts {
+  readonly database: Database
+  readonly serverLog: Log
+  readonly clientLogs: Map<string, Log>
+  readonly pending: Set<Promise<unknown>>
+  readonly files: ServerFiles
+}
+
+export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/** Andar e segurar controle não dependem de nada fora do jogo; o resto pode estar esperando a NUI. */
+function paceOf(body: Uint8Array): Pace {
+  return /^\{"action":"(go_to|controls)"/.test(Buffer.from(body.subarray(0, 40)).toString('latin1')) ? 'walk' : 'wait'
+}
+
+function textOf({ kind, channel, text }: OutputLine): string {
+  if (kind === 'console') return `[${channel.replace(/^script:/, 'script:')}] ${text}`
+  return `[${channel}] ${kind === 'warning' ? 'warning' : 'simulador'}: ${text}`
+}
+
+/** Os comandos que o FXServer rodaria: os dos argumentos e, no lugar de cada exec, os do cfg. */
+export function commands({ dir, cfg, args, only }: Pick<SimulatorOptions, 'dir' | 'cfg' | 'args' | 'only'>): string[] {
+  const lines: string[] = []
+  const read = (file: string, open: readonly string[]) => {
+    if (open.includes(file) || open.length > 16) return
+    let text
+    try {
+      text = readFileSync(join(dir, file), 'utf8')
+    } catch {
+      return
+    }
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim()
+      if (line === '' || line.startsWith('#') || line.startsWith('//')) continue
+      const exec = /^exec\s+"?([^"#]+?)"?\s*(#.*)?$/i.exec(line)
+      if (exec !== null) read(exec[1]!, [...open, file])
+      else lines.push(line)
+    }
+  }
+  let executed = false
+  for (let i = 0; i < args.length; i++) {
+    if (!args[i]!.startsWith('+')) continue
+    const words = [args[i]!.slice(1)]
+    while (i + 1 < args.length && !args[i + 1]!.startsWith('+')) words.push(args[++i]!)
+    if (words[0] === 'exec' && words[1] !== undefined) {
+      executed = true
+      read(words[1], [])
+    } else lines.push(words.map((word) => (/\s/.test(word) ? `"${word}"` : word)).join(' '))
+  }
+  if (!executed) read(cfg, [])
+  if (only.length === 0) return lines
+  return [...lines.filter((line) => !/^(ensure|start|restart|stop)\s/i.test(line)), ...only.map((name) => `ensure "${name}"`)]
+}

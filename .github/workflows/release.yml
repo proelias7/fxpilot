@@ -9,6 +9,8 @@ on:
       - "src/**"
       - "ui/**"
       - "bridge/**"
+      - "sim/**"
+      - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
   workflow_dispatch:
@@ -116,6 +118,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: ui/package-lock.json
+
+      # Antes do cargo: o build.rs embute sim/dist no executável.
+      - name: Montar o simulador
+        run: node sim/build.mjs
 
       - name: Testes do núcleo
         run: cargo test --release

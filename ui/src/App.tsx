@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Action, DaemonDown, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, reviveDaemon, sendCommand } from "./api";
+import { Action, DaemonDown, Env, Mode, Player, Source, Proc, Status, Target, control, getLogs, getStatus, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
 import GameActions from "./GameActions";
 import GameSlot from "./GameSlot";
+import SimSlot from "./SimSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
 import UpdateBar from "./Update";
 
@@ -10,6 +11,11 @@ const PROCS: { id: Proc; label: string }[] = [
   { id: "server", label: "Server" },
   { id: "client", label: "FiveM" },
   { id: "client2", label: "FiveM, player 2" },
+];
+
+const MODES: { id: Mode; label: string; title: string }[] = [
+  { id: "headless", label: "Headless", title: "A simulated server runs your scripts, without FiveM" },
+  { id: "game", label: "Game", title: "The real database, server and FiveM" },
 ];
 
 const SOURCES: { id: Source; label: string; empty: string }[] = [
@@ -23,6 +29,15 @@ const SOURCES_2: typeof SOURCES = [
   { id: "client2", label: "Client 2", empty: "No lines. This log comes from the log file of the second FiveM." },
   { id: "nui2", label: "NUI 2", empty: "No console messages. They show up once player 2 is inside the server." },
 ];
+
+// Com o simulador, as mesmas abas mostram os logs dele.
+const EMPTY_SIM: Record<Source, string> = {
+  server: "No lines yet from the simulated server.",
+  client: "No lines. This log starts when player 1 joins the simulator.",
+  nui: "No console messages. They show up once player 1 joins the simulator.",
+  client2: "No lines. This log starts when player 2 joins the simulator.",
+  nui2: "No console messages. They show up once player 2 joins the simulator.",
+};
 
 // O jogador 2 é opcional: "Start all" e "Restart all" cuidam só do ambiente principal.
 const MAIN = ["db", "server", "client"] as const;
@@ -70,6 +85,29 @@ function ActionButton({ action, name, busy, onRun }: { action: Action; name: str
         <path d={ICONS[action]} fill={action === "restart" ? "none" : "currentColor"} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </button>
+  );
+}
+
+/** Uma linha da lateral. Sem `state`, o daemon ainda não disse nada. */
+function ProcRow({ label, state, up, offline, busy, startDisabled, onRun }: { label: string; state?: string; up: boolean; offline: boolean; busy: boolean; startDisabled?: boolean; onRun: (action: Action) => void }) {
+  return (
+    <li className="proc" data-state={!state ? "unknown" : up ? "up" : "down"}>
+      <span className="dot" aria-hidden="true" />
+      <span className="proc-text">
+        <span className="proc-name">{label}</span>
+        <span className="proc-state">{state ?? (offline ? "unknown" : "…")}</span>
+      </span>
+      <span className="proc-actions">
+        {up ? (
+          <>
+            <ActionButton action="restart" name={label} busy={busy} onRun={() => onRun("restart")} />
+            <ActionButton action="stop" name={label} busy={busy} onRun={() => onRun("stop")} />
+          </>
+        ) : (
+          <ActionButton action="start" name={label} busy={busy || !state || !!startDisabled} onRun={() => onRun("start")} />
+        )}
+      </span>
+    </li>
   );
 }
 
@@ -125,9 +163,11 @@ export default function App() {
   // Estado dos processos.
   useEffect(() => {
     let live = true;
+    let timer = 0;
     let misses = 0;
-    const tick = () =>
-      getStatus()
+    // Uma consulta por vez: empilhadas, tomariam as conexões que o navegador abre com o daemon.
+    const tick = async () => {
+      await getStatus()
         .then((s) => {
           if (!live) return;
           if (misses >= MISSES_OFFLINE) {
@@ -145,37 +185,48 @@ export default function App() {
           // Só uma vez por queda, e com folga: um fxpilot de outra versão pode estar trocando o daemon agora.
           if (misses === MISSES_REVIVE) reviveDaemon();
         });
-    tick();
-    const id = setInterval(tick, 2000);
+      if (live) timer = window.setTimeout(tick, 2000);
+    };
+    void tick();
     return () => {
       live = false;
-      clearInterval(id);
+      clearTimeout(timer);
     };
   }, []);
+
+  // O modo é do daemon: o agente o troca ao escolher onde testar, e a janela acompanha.
+  const mode: Mode = status?.mode ?? "headless";
+  const headless = mode === "headless";
+  const env: Env = headless ? "sim" : "game";
+  // O que estava digitado era para o outro: não pode sair no servidor de verdade por engano.
+  useEffect(() => setCommand(""), [env]);
 
   // Logs da aba ativa, lidos de forma incremental pelo cursor.
   useEffect(() => {
     let live = true;
+    let timer = 0;
     let cursor: number | undefined;
     setLines([]);
     setFollow(true);
     const tick = async () => {
       try {
-        const page = await getLogs(source, cursor);
+        const page = await getLogs(env, source, cursor);
         if (!live) return;
-        cursor = page.cursor;
+        // O simulador reiniciou e conta do zero: relê desde o começo.
+        const restarted = cursor !== undefined && page.cursor < cursor;
+        cursor = restarted ? undefined : page.cursor;
         if (page.lines.length) setLines((old) => [...old, ...page.lines].slice(-MAX_LINES));
       } catch {
         // O aviso de daemon fora do ar já vem do status.
       }
+      if (live) timer = window.setTimeout(tick, 1000);
     };
-    tick();
-    const id = setInterval(tick, 1000);
+    void tick();
     return () => {
       live = false;
-      clearInterval(id);
+      clearTimeout(timer);
     };
-  }, [source, daemonRun]);
+  }, [env, source, daemonRun]);
 
   const needle = filter.trim().toLowerCase();
   const shown = lines.filter((l) => {
@@ -196,13 +247,41 @@ export default function App() {
     setNotice(null);
     try {
       const r = await control(target, action);
-      setStatus(r.status);
+      setStatus((old) => ({ ...old, ...r.status }) as Status);
       setNotice({ text: r.done.join(" · "), error: false });
     } catch (e) {
       setNotice({ text: String((e as Error).message ?? e), error: true });
     } finally {
       setBusy(null);
       setStarting2(false);
+    }
+  };
+
+  const switchMode = async (next: Mode) => {
+    const back = mode;
+    setStatus((old) => old && { ...old, mode: next });
+    try {
+      await setMode(next);
+    } catch (e) {
+      setStatus((old) => old && { ...old, mode: back });
+      setNotice({ text: String((e as Error).message ?? e), error: true });
+    }
+  };
+
+  // Headless: o servidor simulado e o jogador dentro dele.
+  const runSim = async (what: "server" | "player" | "all", action: Action) => {
+    setBusy("sim");
+    setNotice(null);
+    try {
+      if (what !== "player" && action !== "start") await control("sim", "stop");
+      if (what === "player" && action !== "start") await leaveSim(1);
+      if (what === "server" && action !== "stop") await control("sim", "start");
+      if (what !== "server" && action !== "stop") await joinSim(1);
+      setStatus(await getStatus());
+    } catch (e) {
+      setNotice({ text: String((e as Error).message ?? e), error: true });
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -227,10 +306,16 @@ export default function App() {
   const player2Up = status?.client2?.running ?? false;
   // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
   const showPlayer2 = player2Up || starting2;
-  const sources = player2Up || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
+  const logs2 = env === "sim" ? !!status?.sim?.players?.includes(2) : player2Up;
+  const sources = logs2 || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
+  const simUp = known?.sim?.running ?? false;
+  const inSim = known?.sim?.players?.includes(1) ?? false;
   const allUp = !!known && MAIN.every((id) => known[id].running);
   const anyUp = !!known && PROCS.some(({ id }) => known[id]?.running);
+  const everyUp = headless ? inSim : allUp;
   const isClientLog = source === "client" || source === "client2";
+
+  const commandName = `${env === "sim" ? "simulated " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
 
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
 
@@ -240,11 +325,11 @@ export default function App() {
     if (!text) return;
     setCommand("");
     try {
-      const { output } = await sendCommand(text, source);
+      const { output } = await sendCommand(text, env, source);
       // O client não devolve saída: o eco marca onde o comando entrou no log.
       // Com o servidor iniciado por fora não há log ao vivo: mostra a resposta aqui.
       if (isClientLog) setLines((old) => [...old, `> ${text}`]);
-      else if (output && !status?.server.owned) setLines((old) => [...old, `> ${text}`, ...output.split("\n")]);
+      else if (output && (env === "sim" || !status?.server.owned)) setLines((old) => [...old, `> ${text}`, ...output.split("\n")]);
     } catch (err) {
       setNotice({ text: String((err as Error).message ?? err), error: true });
     }
@@ -276,56 +361,60 @@ export default function App() {
         style={logsOpen ? { flexBasis: `clamp(${SPLIT_MIN_PX}px, ${split}%, calc(100% - ${SPLIT_MIN_PX}px))` } : undefined}
       >
         <aside className="side" aria-label="Processes">
-          <ul className="procs">
-            {PROCS.map(({ id, label }) => {
-              const p = known?.[id];
-              // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
-              const state = !p ? (offline ? "unknown" : "…") : !p.running ? "stopped" : p.owned || id === "client" || id === "client2" ? "running" : "running, external";
-              // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
-              const waitsPlayer1 = id === "client2" && !player1Up;
+          <div className="modes" role="group" aria-label="Mode">
+            {MODES.map((m) => {
+              // O que ficou rodando no outro modo não pode sumir de vista.
+              const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
               return (
-                <li key={id} className="proc" data-state={!p ? "unknown" : p.running ? "up" : "down"}>
-                  <span className="dot" aria-hidden="true" />
-                  <span className="proc-text">
-                    <span className="proc-name">{label}</span>
-                    <span className="proc-state">{state}</span>
-                  </span>
-                  <span className="proc-actions">
-                    {p?.running ? (
-                      <>
-                        <ActionButton action="restart" name={label} busy={busy !== null} onRun={() => run(id, "restart")} />
-                        <ActionButton action="stop" name={label} busy={busy !== null} onRun={() => run(id, "stop")} />
-                      </>
-                    ) : (
-                      <ActionButton action="start" name={label} busy={busy !== null || !p || waitsPlayer1} onRun={() => run(id, "start")} />
-                    )}
-                  </span>
-                </li>
+                <button key={m.id} aria-pressed={mode === m.id} disabled={!known} onClick={() => switchMode(m.id)} title={left ? `${m.title}. Still running` : m.title}>
+                  {m.label}
+                  {left && <span className="dot" role="img" aria-label="Still running" />}
+                </button>
               );
             })}
+          </div>
+          <ul className="procs">
+            {headless ? (
+              <>
+                <ProcRow label="Server" state={!known ? undefined : simUp ? "simulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
+                <ProcRow label="Simulator" state={!known ? undefined : inSim ? "player 1 inside" : "stopped"} up={inSim} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("player", a)} />
+              </>
+            ) : (
+              PROCS.map(({ id, label }) => {
+                const p = known?.[id];
+                // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
+                const state = p && (!p.running ? "stopped" : p.owned || !["db", "server"].includes(id) ? "running" : "running, external");
+                // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
+                const waitsPlayer1 = id === "client2" && !player1Up;
+                return <ProcRow key={id} label={label} state={state} up={p?.running ?? false} offline={!!offline} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)} />;
+              })
+            )}
           </ul>
           <div className="side-actions">
-            <button className="btn" disabled={busy !== null || !known} onClick={() => run("all", allUp ? "restart" : "start")}>
-              {busy ? "Please wait…" : allUp ? "Restart all" : "Start all"}
+            <button className="btn" disabled={busy !== null || !known} onClick={() => (headless ? runSim : run)("all", everyUp ? "restart" : "start")}>
+              {busy ? "Please wait…" : everyUp ? "Restart all" : "Start all"}
             </button>
-            <button className="btn" disabled={busy !== null || !anyUp} onClick={() => run("all", "stop")}>
+            <button className="btn" disabled={busy !== null || !(headless ? simUp : anyUp)} onClick={() => (headless ? runSim : run)("all", "stop")}>
               Stop all
             </button>
-            <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
-              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
-                <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
-                <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
-              </svg>
-              Database
-            </button>
+            {!headless && (
+              <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
+                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
+                  <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
+                  <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
+                </svg>
+                Database
+              </button>
+            )}
           </div>
-          <GameActions players={showPlayer2 ? [1, 2] : [1]} docked={docked} onNotice={onNotice} />
+          {!headless && <GameActions players={showPlayer2 ? [1, 2] : [1]} docked={docked} onNotice={onNotice} />}
         </aside>
 
         <main className="stage">
           <div className="slots">
-            <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onDocked={onDocked} />
-            {showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onDocked={onDocked} />}
+            {headless && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
+            {!headless && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onDocked={onDocked} />}
+            {!headless && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onDocked={onDocked} />}
           </div>
         </main>
       </div>
@@ -394,7 +483,7 @@ export default function App() {
           }}
         >
           {shown.length === 0 ? (
-            <p className="log-empty">{lines.length ? "No lines match the filter." : sources.find((s) => s.id === source)!.empty}</p>
+            <p className="log-empty">{lines.length ? "No lines match the filter." : env === "sim" ? EMPTY_SIM[source] : sources.find((s) => s.id === source)!.empty}</p>
           ) : (
             shown.map((line, i) => <Line key={i} raw={line} />)
           )}
@@ -405,8 +494,8 @@ export default function App() {
             <input
               value={command}
               onChange={(e) => setCommand(e.target.value)}
-              placeholder={source === "server" ? "Server command (e.g. ensure panel)" : "Client command, like F8 (e.g. panel)"}
-              aria-label={source === "server" ? "Server command" : "Client command"}
+              placeholder={`${commandName} ${source === "server" ? "(e.g. ensure panel)" : "like F8 (e.g. panel)"}`}
+              aria-label={commandName}
               spellCheck={false}
             />
           </form>

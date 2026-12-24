@@ -519,6 +519,12 @@ impl Game {
 
     /// Leva o client para dentro do servidor configurado e espera a bridge responder.
     pub async fn connect(&self) -> Result<Value> {
+        if self.cfg.simulated {
+            let joined = self.bridge.sim("connect", &json!({ "player": self.player.number() })).await?;
+            let state = self.client("state", Value::Null).await?;
+            let how = if joined["already"] == true { "já estava no servidor simulado" } else { "entrou no servidor simulado" };
+            return Ok(json!({ "ok": true, "how": how, "state": state }));
+        }
         let endpoint = self.bridge.endpoint();
         // Garante a bridge rodando no servidor antes de o client carregar as resources.
         self.bridge.server("eval", &json!({ "code": "true" })).await?;
@@ -570,6 +576,15 @@ impl Game {
         }
     }
 
+    async fn client_log(&self, since: Option<u64>) -> Result<(Vec<String>, u64)> {
+        if !self.cfg.simulated {
+            return client_log(self.player, since);
+        }
+        let r = self.bridge.sim("logs", &json!({ "player": self.player.number(), "since": since.unwrap_or(0) })).await?;
+        let lines = r["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
+        Ok((lines, r["cursor"].as_u64().unwrap_or(0)))
+    }
+
     async fn log_lines(&self, source: LogSource, since: Option<u64>) -> Result<(Vec<String>, u64)> {
         match source {
             LogSource::Server => {
@@ -583,7 +598,7 @@ impl Game {
                 Ok((lines, r["cursor"].as_u64().unwrap_or(0)))
             }
             LogSource::Client => {
-                let (lines, cursor) = client_log(self.player, since)?;
+                let (lines, cursor) = self.client_log(since).await?;
                 Ok((lines.iter().map(|l| clean(l)).collect(), cursor))
             }
             LogSource::Nui => {
@@ -616,7 +631,7 @@ impl Game {
         };
         let local = async {
             let _ = self.cdp.resources().await;
-            (client_log(self.player, None).ok().map(|(_, cursor)| cursor), self.cdp.console.lock().unwrap().seq)
+            (self.client_log(None).await.ok().map(|(_, cursor)| cursor), self.cdp.console.lock().unwrap().seq)
         };
         let (server, (client, nui)) = tokio::join!(server, local);
         Marks { server, client, nui }

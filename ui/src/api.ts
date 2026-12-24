@@ -2,6 +2,10 @@
 // no navegador (vite dev), de VITE_FXPILOT_URL e VITE_FXPILOT_TOKEN em .env.local.
 import { invoke } from "@tauri-apps/api/core";
 
+import type { drawWorld } from "../../sim/src/page/plan.js";
+
+export type World = Parameters<typeof drawWorld>[1];
+
 export const inTauri = "__TAURI_INTERNALS__" in window;
 // A janela "draw" é a folha que fica por cima do game encaixado enquanto o usuário desenha.
 export const isDrawWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label === "draw";
@@ -44,24 +48,45 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
 export type ProcState = { running: boolean; owned: boolean };
 export type ClientState = ProcState & { loaded?: boolean };
 /** `client2` (segunda instância do FiveM) falta em daemon antigo. */
-export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState };
-export type Proc = keyof Status;
+export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] }; mode?: Mode };
+/** Headless: o simulador. Game: o banco, o servidor e o FiveM de verdade. */
+export type Mode = "headless" | "game";
+export type Proc = Exclude<keyof Status, "mode">;
 export type Player = 1 | 2;
 export type Target = Proc | "all";
 export type Action = "start" | "stop" | "restart";
 export type Source = "server" | "client" | "nui" | "client2" | "nui2";
+/** De onde vem o log e para onde vai o comando: o servidor e o FiveM de verdade, ou o simulador. */
+export type Env = "game" | "sim";
 export type LogPage = { lines: string[]; cursor: number };
 
 export const getStatus = () => call<Status>("/status");
-export const control = (target: Target, action: Action) => call<{ done: string[]; status: Status }>(`/control/${target}/${action}`, "POST");
-export const getLogs = (source: Source, since?: number) =>
-  call<LogPage>(`/logs/${source}?raw=1&limit=${since === undefined ? 400 : 2000}${since === undefined ? "" : `&since=${since}`}`);
+export const control = (target: Target, action: Action) => call<{ done: string[]; status: Partial<Status> }>(`/control/${target}/${action}`, "POST");
+export const getLogs = (env: Env, source: Source, since?: number) =>
+  call<LogPage>(`/logs/${source}?env=${env}&raw=1&limit=${since === undefined ? 400 : 2000}${since === undefined ? "" : `&since=${since}`}`);
+
+/** O mundo simulado em volta do jogador, no formato de drawWorld; null = ele ainda não entrou. */
+export const getSimWorld = (player: Player) => call<World | null>(`/sim/world?player=${player}`);
+
+/** Um quadro do mapa desenhado de Los Santos; o daemon baixa na primeira vez e guarda. */
+export async function getMapTile(zoom: number, x: number, y: number): Promise<ImageBitmap> {
+  const { url, token } = await daemon();
+  const res = await fetch(`${url}/map/${zoom}/${x}/${y}`, { headers: { "x-fxpilot-token": token } });
+  if (!res.ok) throw new Error(`the daemon answered ${res.status}`);
+  return createImageBitmap(await res.blob());
+}
+
+/** Põe o jogador no servidor simulado, subindo-o se preciso. */
+export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
+export const leaveSim = (player: Player) => call<{ ok: boolean }>(`/sim/disconnect?player=${player}`, "POST");
+
+export const setMode = (mode: Mode) => call<{ mode: Mode }>(`/mode/${mode}`, "POST");
 
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
 
-/** Comando no console do servidor ou, nas abas de client, no F8 do jogador. */
-export const sendCommand = (command: string, source: Source) =>
-  call<{ output?: string }>(source === "server" ? "/command" : `/client-command?player=${source === "client2" ? 2 : 1}`, "POST", { command });
+/** Comando no console do servidor (`env`: de verdade ou simulado) ou, nas abas de client, no F8 do jogador. */
+export const sendCommand = (command: string, env: Env, source: Source) =>
+  call<{ output?: string }>(source === "server" ? `/command?env=${env}` : `/client-command?env=${env}&player=${source === "client2" ? 2 : 1}`, "POST", { command });
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export const dockGame = (player: Player, rect: Rect) => invoke<void>("dock_game", { player, rect });

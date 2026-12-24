@@ -120,6 +120,48 @@ input {
   overflow: auto;
 }
 
+/* Headless ou Game: metade da lateral cada. */
+.modes {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+}
+
+.modes button {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-weight: 700;
+  line-height: 26px;
+  cursor: pointer;
+}
+
+.modes button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.modes button[aria-pressed="true"] {
+  background: rgba(247, 129, 53, 0.14);
+  color: var(--accent-hi);
+}
+
+.modes .dot {
+  width: 6px;
+  height: 6px;
+  background: var(--up);
+}
+
 .procs {
   display: flex;
   flex-direction: column;
@@ -391,6 +433,107 @@ button:disabled {
   display: grid;
   place-items: center;
   overflow: auto;
+}
+
+.slot-tools {
+  display: flex;
+  gap: 6px;
+}
+
+.slot-tools .link[aria-pressed="true"] {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+/* Planta 2D do simulador: ocupa o lugar todo, sem os 16:9 do game. */
+.sim-area {
+  position: relative;
+  overflow: hidden;
+}
+
+.sim-area canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.sim-area canvas[hidden] {
+  display: block;
+  visibility: hidden;
+}
+
+/* Tudo do simulador numa linha fina: nada fica por cima da planta. */
+.sim-bar {
+  height: 24px;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.sim-place {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sim-coords {
+  overflow: hidden;
+  color: var(--muted);
+  font: 11px/1 var(--mono);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+/* A área em volta é maior que o ponto, para a dica ser fácil de achar. */
+.sim-unknown {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: radial-gradient(circle, var(--accent) 2.5px, transparent 3px);
+}
+
+.sim-tools,
+.sim-tools > span {
+  display: flex;
+}
+
+.sim-tools {
+  flex: none;
+  gap: 8px;
+  margin: 0 -6px 0 auto;
+}
+
+.sim-tools button {
+  height: 23px;
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.sim-tools button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.sim-tools button[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.sim-tools button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sim-tools button:focus-visible {
+  outline-offset: -2px;
+  border-radius: 4px;
 }
 
 @container (max-aspect-ratio: 1 / 1) {
@@ -719,6 +862,7 @@ html[data-view="draw"] #root {
   display: flex;
 }
 
+/* De quem é o console, quando o servidor de verdade e o simulador rodam juntos. */
 .tab {
   height: 32px;
   padding: 0 10px;

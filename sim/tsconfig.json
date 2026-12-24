@@ -1,0 +1,5 @@
+{
+  "extends": "./engine/tsconfig.json",
+  "compilerOptions": { "types": ["node", "vite/client"], "typeRoots": ["./engine/node_modules/@types", "./engine/node_modules"] },
+  "include": ["src"]
+}

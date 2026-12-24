@@ -241,7 +241,13 @@ mod tests {
         let tools = client.list_all_tools().await.unwrap();
         let control = describe(tools.iter().find(|t| t.name == "env_control").unwrap());
         assert!(control.starts_with("env_control {action*, target*}\n"), "{control}");
-        let ok = client.call_tool(CallToolRequestParams::new("db_snapshots")).await.unwrap();
+        let ok = client
+            .call_tool(
+                CallToolRequestParams::new("db_snapshots")
+                    .with_arguments(serde_json::json!({ "env": "game" }).as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
         assert_ne!(ok.is_error, Some(true));
         assert!(render(&cfg.dir, "db_snapshots", &ok).unwrap()[0].contains("snapshots"));
         assert!(client.call_tool(CallToolRequestParams::new("nope")).await.is_err());
@@ -256,7 +262,7 @@ mod tests {
         }
         let run = serde_json::to_string(&tools.iter().find(|t| t.name == "game_run").unwrap().input_schema).unwrap();
         assert!(run.contains("nui_click") && run.matches(r#""enum":[1,2]"#).count() == 2, "{run}");
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         // Player inválido é recusado antes de qualquer acesso ao game, com a mensagem.
         let bad = serde_json::json!({ "player": 3 }).as_object().unwrap().clone();
         let error = match client.call_tool(CallToolRequestParams::new("game_state").with_arguments(bad)).await {
@@ -264,7 +270,7 @@ mod tests {
             Err(e) => e.to_string(),
         };
         assert!(error.contains("player inválido: 3"), "{error}");
-        assert_eq!(call(cfg.clone(), &["db_snapshots".into()]).await.unwrap(), 0);
+        assert_eq!(call(cfg.clone(), &["db_snapshots".into(), r#"{"env":"game"}"#.into()]).await.unwrap(), 0);
         assert!(call(cfg, &["nope".into()]).await.is_err());
     }
 
