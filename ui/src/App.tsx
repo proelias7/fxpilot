@@ -4,6 +4,7 @@ import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Stat
 import GameSlot from "./GameSlot";
 import { Icon, IconName, Tool } from "./Icon";
 import LogPane from "./LogPane";
+import PerfPane, { usePerf } from "./PerfPane";
 import SimSlot from "./SimSlot";
 import Stage, { Divider } from "./Stage";
 import UpdateBar from "./Update";
@@ -153,6 +154,8 @@ export default function App() {
   const [onServer, setOnServer] = useState(true);
   const [logPlayer, setLogPlayer] = useState<Player>(1);
   const [playerLog, setPlayerLog] = useState<PlayerLog>("client");
+  // A aba de desempenho, no lugar do log. Escolher um jogador no preview não a fecha: ela é do emulador inteiro.
+  const [onPerf, setOnPerf] = useState(false);
   // Logs recolhidos: o palco do game ocupa a altura toda.
   const [logsOpen, setLogsOpen] = useState(() => localStorage.getItem("logsOpen") !== "0");
   const toggleLogs = () => {
@@ -249,10 +252,12 @@ export default function App() {
     setOnServer(false);
   }, []);
   const openServer = () => {
+    setOnPerf(false);
     setOnServer(true);
     setPlayerLog("client");
   };
   const openLog = (next: PlayerLog, player: Player) => {
+    setOnPerf(false);
     selected.current = player;
     setLogPlayer(player);
     setPlayerLog(next);
@@ -437,6 +442,9 @@ export default function App() {
     const el = logsRef.current;
     return Math.max(1, (el ? (stacked ? el.offsetHeight : el.offsetWidth) : 1) - GAP);
   };
+  const showPerf = onPerf && emulated;
+  const [perf, rereadPerf] = usePerf(emulated && simUp && logsOpen, showPerf);
+  const troubles = perf?.problems.filter(({ severity }) => severity !== "low").length ?? 0;
   const pane = { env, daemonRun, serverOwned: status?.server.owned ?? false, open: logsOpen, onBarDown, onNotice };
   const handle = (
     <>
@@ -444,6 +452,65 @@ export default function App() {
       <Tool label={logsOpen ? "Collapse logs" : "Expand logs"} expanded={logsOpen} onClick={toggleLogs}>
         <Icon name="chevron" />
       </Tool>
+    </>
+  );
+
+  // A barra do painel, com as abas: a mesma no log e no desempenho.
+  const lead = (
+    <>
+      {!sideBySide && handle}
+      <div className="tabs" role="tablist" aria-label="Log">
+        {!sideBySide && (
+          <button role="tab" aria-selected={onServer && !showPerf} className="tab" data-server="" onClick={openServer}>
+            Server
+          </button>
+        )}
+        {emulated && (
+          <button
+            role="tab"
+            aria-selected={showPerf}
+            className="tab"
+            data-perf=""
+            aria-label="Performance"
+            title={`Performance: ${troubles ? `${troubles} ${troubles === 1 ? "problem" : "problems"} in the scripts` : "scripts that cost too much, and where"}`}
+            onClick={() => setOnPerf(true)}
+          >
+            <Icon name="pulse" />
+            {troubles > 0 && <span className="tab-count">{troubles}</span>}
+          </button>
+        )}
+        {logPlayers.map((n) => {
+          const open = !showPerf && (sideBySide || !onServer) && n === logPlayer;
+          return (
+            <div key={n} className="tab-group" role="presentation" data-player={n} data-open={open || undefined}>
+              <button role="tab" aria-selected={open} aria-label={`Player ${n}`} className="tab" onClick={() => openLog(playerLog, n)}>
+                <Icon name="player" />
+                <span className="tab-word">Player</span> {n}
+              </button>
+              {open &&
+                CONSOLES.map((c) => (
+                  <button key={c.id} className="tab-console" aria-pressed={playerLog === c.id} aria-label={`${c.label} of player ${n}`} onClick={() => openLog(c.id, n)}>
+                    {c.label}
+                  </button>
+                ))}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+  const trail = (
+    <>
+      <Tool label="Split logs" hint="the server on one side, the selected player on the other" pressed={divided} onClick={toggleDivided}>
+        <Icon name="columns" />
+      </Tool>
+      <div className="seg docks" role="group" aria-label="Logs position">
+        {DOCKS.map((d) => (
+          <Tool key={d.id} label={d.label} pressed={dock === d.id} onClick={() => setDock(d.id)}>
+            <Icon name={d.icon} />
+          </Tool>
+        ))}
+      </div>
     </>
   );
 
@@ -653,55 +720,11 @@ export default function App() {
             onReset={() => setShare(0.5)}
           />
         )}
-        <LogPane
-          key="log"
-          {...pane}
-          source={onServer && !sideBySide ? "server" : sourceOf(playerLog, logPlayer)}
-          size={sideBySide ? 1 - share : 1}
-          lead={
-            <>
-              {!sideBySide && handle}
-              <div className="tabs" role="tablist" aria-label="Log">
-                {!sideBySide && (
-                  <button role="tab" aria-selected={onServer} className="tab" data-server="" onClick={openServer}>
-                    Server
-                  </button>
-                )}
-                {logPlayers.map((n) => {
-                  const open = (sideBySide || !onServer) && n === logPlayer;
-                  return (
-                    <div key={n} className="tab-group" role="presentation" data-player={n} data-open={open || undefined}>
-                      <button role="tab" aria-selected={open} aria-label={`Player ${n}`} className="tab" onClick={() => openLog(playerLog, n)}>
-                        <Icon name="player" />
-                        <span className="tab-word">Player</span> {n}
-                      </button>
-                      {open &&
-                        CONSOLES.map((c) => (
-                          <button key={c.id} className="tab-console" aria-pressed={playerLog === c.id} aria-label={`${c.label} of player ${n}`} onClick={() => openLog(c.id, n)}>
-                            {c.label}
-                          </button>
-                        ))}
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          }
-          trail={
-            <>
-              <Tool label="Split logs" hint="the server on one side, the selected player on the other" pressed={divided} onClick={toggleDivided}>
-                <Icon name="columns" />
-              </Tool>
-              <div className="seg docks" role="group" aria-label="Logs position">
-                {DOCKS.map((d) => (
-                  <Tool key={d.id} label={d.label} pressed={dock === d.id} onClick={() => setDock(d.id)}>
-                    <Icon name={d.icon} />
-                  </Tool>
-                ))}
-              </div>
-            </>
-          }
-        />
+        {showPerf ? (
+          <PerfPane key="perf" perf={perf} up={simUp} open={logsOpen} size={sideBySide ? 1 - share : 1} lead={lead} trail={trail} onBarDown={onBarDown} onNotice={onNotice} onReset={rereadPerf} />
+        ) : (
+          <LogPane key="log" {...pane} source={onServer && !sideBySide ? "server" : sourceOf(playerLog, logPlayer)} size={sideBySide ? 1 - share : 1} lead={lead} trail={trail} />
+        )}
       </section>
     </div>
   );

@@ -100,6 +100,29 @@ export const setSimView = (player: Player, view: Partial<SimView> & { city?: tru
 export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
 export const leaveSim = (player: Player) => call<{ ok: boolean }>(`/sim/disconnect?player=${player}`, "POST");
 
+type Side = "client" | "server";
+/** Um problema de desempenho no emulador. `measured`: contado, igual no jogo; `suspect`: tirado do tempo do emulador. */
+export type PerfProblem = {
+  kind: "loop" | "native" | "nui" | "event" | "statebag" | "query" | "disk" | "hitch" | "heavy" | "memory" | "players";
+  severity: "high" | "medium" | "low";
+  certainty: "measured" | "suspect";
+  resource: string;
+  side: Side;
+  players?: Player[];
+  /** `resource/arquivo.lua`, a linha, o texto dela e o caminho no disco. */
+  file?: string;
+  line?: number;
+  code?: string;
+  path?: string;
+  data: Record<string, number | string>;
+};
+export type PerfResource = { resource: string; side: Side; ms: number; peak_ms: number; memory_mb: number; threads: number; natives_per_tick: number; events_per_s: number; queries_per_s: number };
+export type Perf = { seconds: number; warming: number; problems: PerfProblem[]; resources: PerfResource[] };
+
+export const getPerf = () => call<Perf>("/sim/perf");
+/** Zera as medidas, para comparar antes e depois de uma mudança. */
+export const resetPerf = () => call<Perf>("/sim/perf/reset", "POST");
+
 export const setMode = (mode: Mode) => call<{ mode: Mode }>(`/mode/${mode}`, "POST");
 
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
