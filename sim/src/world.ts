@@ -4,6 +4,7 @@ import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/
 import { fromSector } from '../engine/src/core/engine/world/quantize.ts'
 import { apply, fromHeading, headingOf, IDENTITY } from '../engine/src/core/engine/world/rotation.ts'
 import { LuaVector } from '../engine/src/core/lua/index.ts'
+import { RUN_SPEED, SPRINT_SPEED } from '../engine/src/core/engine/world/movement.ts'
 import type { NativePointer } from '../engine/src/core/natives/types.ts'
 import type { Hit } from './geometry/collision.ts'
 import { type GameMap, PED_HEIGHT, STEP } from './geometry/map.ts'
@@ -19,11 +20,12 @@ import { ofMenus, Pause } from './game/pause.ts'
 import { crouched, peds, ragdolled } from './game/peds.ts'
 import { colorOf, Radar } from './game/radar.ts'
 import { screen } from './game/screen.ts'
+import { Tasks } from './game/tasks.ts'
 import { vehicles } from './game/vehicles.ts'
 import { weapons } from './game/weapons.ts'
 import { type Box, type ModelNames, vehicleBox, vehicleModel } from './models.ts'
 import { mappedKey } from './keys.ts'
-import { adapt, before, kept, setterOf } from './natives.ts'
+import { adapt, before, callerOf, contextSetterOf, kept, setterOf, vector } from './natives.ts'
 import type { Outfits } from './outfits.ts'
 import { props } from './props.ts'
 import { type PlayerOf, Scene } from './scene.ts'
@@ -35,6 +37,11 @@ const GRAVITY = 9.8
 /** A velocidade com que um pulo sai do chão, em m/s: uns 0,9 m de altura. Agachado, anda-se à metade. */
 const LEAP = 4.2
 const CROUCHED = 0.5
+/** A maior velocidade que um script dá ao ped, de lado ou para cima, em m/s. */
+const FASTEST = 60
+
+/** A velocidade que os scripts leem de quem tem o passo multiplicado: uma corrida não passa a ser um disparo. */
+const paced = (speed: number, by: number) => (speed < SPRINT_SPEED ? Math.min(speed * by, SPRINT_SPEED - 0.01) : speed * by)
 /** Metros por segundo de cada ritmo das tasks: 1 anda, 2 corre, 3 dispara. */
 const PACES = [1.4, 1.4, 5, 7]
 /** Metros em volta de alguém em pé, onde o chão dele vale para um lugar sem mapa. */
@@ -110,6 +117,7 @@ export class Body {
   readonly #motion: Motion
   readonly #postureOf: PostureOf
   readonly #tasks = new Map<ClientEntity, Task>()
+  readonly #errands: Tasks
   readonly #rays = new Map<number, RayHit | undefined>()
   /** Onde os scripts pediram a colisão, os últimos. */
   readonly #asked: Vec3[] = []
@@ -122,8 +130,13 @@ export class Body {
   #camera = 0
   /** A velocidade da queda, em m/s; na subida de um pulo, negativa. */
   #fall = 0
-  /** Um pulo em curso: a altura dos pés de onde ele saiu, que é o chão onde não há mapa, e a do ped no último frame. */
-  #leap: { readonly floor: number; z: number } | undefined
+  /** Um pulo ou empurrão no ar: a altura dos pés de onde ele saiu, que é o chão onde não há mapa, e a do ped no último frame. */
+  #leap: { readonly floor: number; z: number; readonly jump: boolean } | undefined
+  /** A velocidade de lado que um script deu ao ped: dura até ele pousar e, no chão, só um frame. */
+  #push: readonly [number, number] | undefined
+  /** O que SetRunSprintMultiplierForPlayer pôs. */
+  #sprint = 1
+  #frame = 0
   /** O chão embaixo do player, se ele está no ar. */
   #under: number | undefined
   #last = 0
@@ -140,11 +153,19 @@ export class Body {
     this.drawn = new Drawn(client, this.scene)
     missing(client)
     this.#controlsOf()
+    this.#errands = new Tasks(client, {
+      map,
+      goTo: (ped, to, pace) => this.#route(ped, to, pace, false),
+      walking: (ped) => this.#tasks.has(ped),
+      stop: (ped) => this.#stop(ped),
+      drive: (vehicle, from) => this.#drive(vehicle, from),
+    })
     this.#natives()
     vehicles(client)
+    this.#forces()
     weapons(client)
     anims(client)
-    peds(client, (ped) => this.#tasks.has(ped))
+    peds(client, (ped) => this.#tasks.has(ped) && this.#errands.task(ped) === undefined, (ped) => this.#errands.task(ped))
     entities(client, this.scene, { boxOf, nameOf })
     screen(client, this.scene)
     this.pause = new Pause(client)
@@ -210,6 +231,7 @@ export class Body {
   #tick(now: number, tick: () => void): void {
     const seconds = Math.min((now - this.#last) / 1000, 0.1)
     this.#last = now
+    this.#frame++
     this.#seconds = seconds
     this.drawn.turn()
     this.radar.turn()
@@ -237,6 +259,7 @@ export class Body {
       this.#controls.set(MOVE_X, wx)
       this.#controls.set(MOVE_Y, -wy)
       this.#tasks.delete(ped)
+      this.#errands.cancel(ped)
     }
     const mover = ped.vehicle ?? ped
     const from: Vec3 = [mover.x, mover.y, mover.z]
@@ -249,17 +272,27 @@ export class Body {
       this.#controls.delete(MOVE_X)
       this.#controls.delete(MOVE_Y)
     }
+    const walking = mover.x !== from[0] || mover.y !== from[1]
+    let [toX, toY] = [mover.x, mover.y]
+    if (mover === ped && walking) {
+      const by = this.#sprint * this.#rate(ped)
+      ;[toX, toY] = [from[0] + (toX - from[0]) * by, from[1] + (toY - from[1]) * by]
+      ped.speed = paced(ped.speed, by)
+    }
     const fastest = kept.get(mover, 'fastest', 0)
     if (fastest > 0) mover.speed = Math.max(-fastest, Math.min(fastest, mover.speed))
-    const walking = mover.x !== from[0] || mover.y !== from[1]
-    if (walking) {
-      if (mover === ped) this.#walk(ped, from, mover.x, mover.y)
+    // Empurrado no ar, as teclas não mandam; no chão, elas vêm antes.
+    if (mover === ped && this.#push !== undefined && loose(ped) && (this.#leap !== undefined || !walking)) this.#carry(ped, from, seconds)
+    else if (walking) {
+      if (mover === ped) this.#walk(ped, from, toX, toY)
       else this.#drive(mover, from)
     }
+    this.#errands.turn(seconds)
     for (const [entity, task] of this.#tasks) this.#follow(entity, task, seconds)
     this.#settle(seconds)
     if (mover === ped) this.#drop(ped, seconds)
     else [this.#fall, this.#leap, this.#under] = [0, undefined, undefined]
+    if (this.#leap === undefined) this.#push = undefined
     this.#motion.turn(now, this.#under)
     this.scene.lift(this.#leap === undefined ? 0 : Math.max(0, ped.z - PED_HEIGHT - this.#leap.floor), seconds)
   }
@@ -277,6 +310,85 @@ export class Body {
     const z = this.#leap !== undefined && ped === this.#world.playerPed ? Math.max(at[2], feet[2]) : at[2]
     ped.moveTo(Math.fround(at[0]), Math.fround(at[1]), Math.fround(z + PED_HEIGHT))
     if (this.#leap !== undefined && ped === this.#world.playerPed) this.#leap.z = ped.z
+  }
+
+  /** O frame de quem um script empurrou, em passos curtos: no ar, o mapa só anda um de cada vez. */
+  #carry(ped: ClientEntity, from: Vec3, seconds: number): void {
+    const [vx, vy] = this.#push!
+    ped.moveTo(...from)
+    ped.speed = 0
+    const steps = Math.max(1, Math.ceil((Math.hypot(vx, vy) * seconds) / 0.2))
+    for (let i = 0; i < steps; i++) this.#walk(ped, [ped.x, ped.y, ped.z], ped.x + (vx * seconds) / steps, ped.y + (vy * seconds) / steps)
+  }
+
+  /** SetPedMoveRateOverride, como no jogo, vale para o frame em que é chamada (e o seguinte): quem quer mais a chama sempre. */
+  #rate(ped: ClientEntity): number {
+    const [rate, frame] = kept.get(ped, 'rate', [1, -2] as const)
+    return this.#frame - frame <= 1 ? rate : 1
+  }
+
+  /** A velocidade do ped do player a pé, em x, y e z. */
+  #velocity(ped: ClientEntity): Vec3 {
+    const [x, y] = this.#push ?? apply(ped.rotation, 0, ped.speed, 0)
+    return [x, y, this.#leap !== undefined || this.falling ? -this.#fall : 0]
+  }
+
+  /** Dá ao ped do player, a pé e solto, uma velocidade: para cima, ele sai do chão como num pulo. */
+  #fling(ped: ClientEntity, x: number, y: number, z: number): void {
+    if (ped !== this.#world.playerPed || ped.vehicle !== undefined || !loose(ped) || ![x, y, z].every(Number.isFinite)) return
+    const flat = Math.hypot(x, y)
+    if (flat > 0 || z > 0) {
+      this.#tasks.delete(ped)
+      this.#errands.cancel(ped)
+    }
+    if (this.#leap === undefined && (z > 0 || this.#under !== undefined)) this.#leap = { floor: this.#under ?? ped.z - PED_HEIGHT, z: ped.z, jump: false }
+    if (this.#leap !== undefined) this.#fall = -Math.min(z, FASTEST)
+    const cut = flat > FASTEST ? FASTEST / flat : 1
+    this.#push = flat > 0 ? [x * cut, y * cut] : undefined
+  }
+
+  /** Velocidade e forças: só o ped do player a pé e o veículo que ele dirige têm física aqui. */
+  #forces(): void {
+    const world = this.#world
+    const set = contextSetterOf(this.#client)
+    const onFoot = (handle: number) => (world.byHandle(handle) === world.playerPed && world.playerPed.vehicle === undefined ? world.playerPed : undefined)
+    const vehicle = callerOf(this.#client, 'SetEntityVelocity')
+    set('SetEntityVelocity', 'void', 'Entity entity, float x, float y, float z', (ctx, handle: number, x: number, y: number, z: number) => {
+      const ped = onFoot(handle)
+      if (ped === undefined) vehicle(ctx, handle, x, y, z)
+      else this.#fling(ped, x, y, z)
+    })
+    const read = callerOf(this.#client, 'GetEntityVelocity')
+    set('GetEntityVelocity', 'Vector3', 'Entity entity', (ctx, handle: number) => {
+      const ped = onFoot(handle)
+      return ped !== undefined && (this.#leap !== undefined || this.falling) ? vector(this.#velocity(ped)) : read(ctx, handle)
+    })
+    // Os tipos 1 e 3 são impulsos, em m/s; os outros são forças contínuas, que valem pelo tempo do frame.
+    const force = (ctx: Parameters<typeof read>[0], handle: number, type: number, by: Vec3, local: boolean) => {
+      const found = world.byHandle(handle)
+      if (found === undefined) return
+      const scale = type === 1 || type === 3 ? 1 : this.#seconds
+      const [x, y, z] = (local ? apply(found.rotation, ...by) : by).map((value) => value * scale) as [number, number, number]
+      const ped = onFoot(handle)
+      if (ped !== undefined) {
+        const [vx, vy, vz] = this.#leap !== undefined ? this.#velocity(ped) : [...(this.#push ?? [0, 0]), 0]
+        return this.#fling(ped, vx! + x, vy! + y, vz! + z)
+      }
+      // O veículo só fica com o que vai para onde ele aponta, como em SetEntityVelocity.
+      const speed = found.speed
+      vehicle(ctx, handle, found.rotation[1]! * speed + x, found.rotation[4]! * speed + y, z)
+    }
+    set('ApplyForceToEntity', 'void', 'Entity entity, int type, float x, float y, float z, float offX, float offY, float offZ, int bone, BOOL local, BOOL localOffset, BOOL scaleByMass, BOOL audio, BOOL scaleByTimeWarp',
+      (ctx, handle: number, type: number, x: number, y: number, z: number, _ox: number, _oy: number, _oz: number, _bone: number, local: boolean) => force(ctx, handle, type, [x, y, z], local),
+    )
+    set('ApplyForceToEntityCenterOfMass', 'void', 'Entity entity, int type, float x, float y, float z, BOOL p5, BOOL local, BOOL scaleByMass, BOOL p8',
+      (ctx, handle: number, type: number, x: number, y: number, z: number, _p5: boolean, local: boolean) => force(ctx, handle, type, [x, y, z], local),
+    )
+    set('SetRunSprintMultiplierForPlayer', 'void', 'Player player, float multiplier', (ctx, player: number, value: number) => {
+      // Como no jogo, de 1 a 1,49.
+      if (player === callerOf(this.#client, 'PlayerId')(ctx)) this.#sprint = value > 1 ? Math.min(value, 1.49) : 1
+    })
+    set('SetPedMoveRateOverride', 'void', 'Ped ped, float rate', (_ctx, handle: number, rate: number) => kept.set(world.byHandle(handle), 'rate', [rate > 0 ? Math.min(rate, 10) : 0, this.#frame]))
   }
 
   #drive(vehicle: ClientEntity, from: Vec3): void {
@@ -299,8 +411,10 @@ export class Body {
       this.#stop(ped)
       return
     }
-    ped.speed = task.speed
-    let left = task.speed * seconds
+    // O multiplicador de corrida é do player, e só de quem corre.
+    const by = (ped === this.#world.playerPed && task.speed >= RUN_SPEED ? this.#sprint : 1) * this.#rate(ped)
+    ped.speed = paced(task.speed, by)
+    let left = task.speed * by * seconds
     while (left > 0 && task.points.length > 0) {
       const [x, y] = task.points[0]!
       const distance = Math.hypot(x - ped.x, y - ped.y)
@@ -331,14 +445,15 @@ export class Body {
     const ped = this.#world.playerPed
     if (this.#fall !== 0 || this.#leap !== undefined) return
     this.#tasks.delete(ped)
-    this.#leap = { floor: ped.z - PED_HEIGHT, z: ped.z }
+    this.#errands.cancel(ped)
+    this.#leap = { floor: ped.z - PED_HEIGHT, z: ped.z, jump: true }
     this.#fall = -LEAP
   }
 
   #drop(ped: ClientEntity, seconds: number): void {
     this.#under = undefined
     // Um script o pôs noutro lugar no meio do pulo.
-    if (this.#leap !== undefined && this.#leap.z !== ped.z) [this.#fall, this.#leap] = [0, undefined]
+    if (this.#leap !== undefined && this.#leap.z !== ped.z) [this.#fall, this.#leap, this.#push] = [0, undefined, undefined]
     if (!loose(ped)) {
       this.#fall = 0
       this.#leap = undefined
@@ -382,7 +497,7 @@ export class Body {
   #settle(seconds: number): void {
     const { playerPed } = this.#world
     for (const entity of this.#world.entities) {
-      if (entity.owner !== undefined || entity === playerPed || entity.vehicle !== undefined) continue
+      if (entity.owner !== undefined || entity === playerPed || entity.vehicle !== undefined || this.#errands.holds(entity)) continue
       const type = entityTypeOf(entity.type)
       if (type === EntityType.vehicle ? grounded(entity) : type === EntityType.ped && loose(entity)) this.#rest(entity, SINKS * seconds, this.#near(entity))
     }
@@ -450,8 +565,14 @@ export class Body {
     return floor !== undefined && z - floor < PED_HEIGHT / 2 ? z + PED_HEIGHT : z
   }
 
+  /** Uma task de andar, que toma o lugar de passear, fugir ou dirigir. */
   #goTo(ped: ClientEntity | undefined, to: Vec3, pace: number, find: boolean): void {
     if (ped === undefined) return
+    this.#errands.cancel(ped)
+    this.#route(ped, to, pace, find)
+  }
+
+  #route(ped: ClientEntity, to: Vec3, pace: number, find: boolean): void {
     const feet: Vec3 = [ped.x, ped.y, ped.z - PED_HEIGHT]
     const target: Vec3 = [to[0], to[1], this.#map.ground(to[0], to[1], to[2] + 0.5) ?? to[2] - PED_HEIGHT]
     const speed = PACES[Math.max(0, Math.min(3, Math.round(pace)))]!
@@ -516,7 +637,10 @@ export class Body {
     for (const name of ['ClearPedTasks', 'ClearPedTasksImmediately', 'SetEntityCoords', 'SetEntityCoordsNoOffset']) {
       before(this.#client, name, (handle: number) => {
         const ped = entity(handle)
-        if (ped !== undefined) this.#stop(ped)
+        if (ped === undefined) return
+        this.#errands.cancel(ped)
+        this.#stop(ped)
+        if (ped === world.playerPed) this.#push = undefined
       })
     }
 
@@ -561,7 +685,7 @@ export class Body {
     // Scripts multiplicam por ela: com zero, a animação e o temporizador deles não andam.
     set('GetFrameTime', 'float', '', () => Math.fround(this.#seconds))
     set('IsPedFalling', 'BOOL', 'Ped ped', (handle: number) => entity(handle) === world.playerPed && this.falling)
-    set('IsPedJumping', 'BOOL', 'Ped ped', (handle: number) => entity(handle) === world.playerPed && this.#leap !== undefined)
+    set('IsPedJumping', 'BOOL', 'Ped ped', (handle: number) => entity(handle) === world.playerPed && this.#leap?.jump === true)
     set('IsEntityInAir', 'BOOL', 'Entity entity', (handle: number) => entity(handle) === world.playerPed && (this.falling || this.#leap !== undefined))
 
     const start = (from: Vec3, to: Vec3, flags: number, ignore: number) => {
