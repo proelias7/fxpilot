@@ -85,7 +85,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 - Emulador: um player que saía continuava rodando escondido, com os scripts e a memória dele, e cada saída e volta somava mais uns 150 MB. Agora ele para, e a memória volta.
 - Emulador: o mapa por onde o player já passou fica na memória só enquanto aparece na tela, e o chão é desenhado pela placa de vídeo.
-- Emulador: o lixo que os scripts deixam ao carregar é limpo na hora, e a memória do emulador cresce menos.
+- Emulador: o lixo que os scripts deixam ao carregar é limpo na hora, e a memória do emulador cresce menos. O Node também guarda menos memória de sobra.
 - Interface: com os dois players no palco, F8 fora das telas abria o console dos dois. Agora abre só o do primeiro.
 - `game_lua` e o passo `lua` ficavam sem resposta quando o script devolvia uma tabela que o JSON não carrega (lista com nomes misturados, infinito). Agora ela volta como objeto, no jogo e no emulador.
 - Emulador: sem o mapa do GTA, `GetGroundZFor_3dCoord` respondia a própria altura perguntada, e quem procura o chão de cima para baixo (o spawn do ecco) deixava o personagem 10 m no ar. O chão agora é o de quem está em pé ali perto, ou a altura em que o script pediu a colisão; longe do que o jogo teria carregado, não há chão, como no jogo. `SetEntityCoords` e `CreatePed` põem os pés do ped na altura pedida quando ela é o chão.
