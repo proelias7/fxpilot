@@ -207,9 +207,7 @@ export class Screen {
   async #start(): Promise<void> {
     await this.#call('Page.enable')
     await this.#call('Page.addScriptToEvaluateOnNewDocument', { source: FRAME_SCRIPT })
-    await this.#call('Emulation.setDeviceMetricsOverride', { ...SIZE, deviceScaleFactor: 1, mobile: false })
-    // Só as NUIs, sem fundo: a janela do fxpilot as desenha por cima da planta dela.
-    await this.#call('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } })
+    await this.#dress()
     await this.#call('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
     await this.#call('Page.navigate', { url: ROOT })
     for (let i = 0; i < 200; i++) {
@@ -347,10 +345,23 @@ export class Screen {
     this.#held.clear()
   }
 
+  /** O tamanho da tela e só as NUIs, sem fundo: a janela do fxpilot as desenha por cima da planta dela. */
+  async #dress(): Promise<void> {
+    await this.#call('Emulation.setDeviceMetricsOverride', { ...SIZE, deviceScaleFactor: 1, mobile: false })
+    await this.#call('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } })
+  }
+
   #cast({ data, sessionId }: { data: string; sessionId: number }): void {
     this.#call('Page.screencastFrameAck', { sessionId }).catch(() => {})
     if (this.#shooting) return
-    this.#frame = { id: ++this.#frames, png: Buffer.from(data, 'base64') }
+    const png = Buffer.from(data, 'base64')
+    // Outra conexão de DevTools que fecha (cada chamada do fxpilot pela linha de comando) desfaz o tamanho e a
+    // transparência: a tela viria branca. Tipo de cor 6 é RGB com transparência.
+    if (png[25] !== 6 || png.readUInt32BE(16) !== SIZE.width || png.readUInt32BE(20) !== SIZE.height) {
+      this.#dress().catch(() => {})
+      return
+    }
+    this.#frame = { id: ++this.#frames, png }
     for (const watcher of [...this.#watchers]) watcher()
   }
 

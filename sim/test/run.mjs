@@ -201,6 +201,13 @@ await test('a janela recebe as NUIs com transparência e devolve teclado e mouse
     return { id: bytes.readUInt32LE(0), width: bytes.readUInt32BE(20), color: bytes[29] }
   }
   const press = (key, code, keyCode) => ['keydown', 'keyup'].map((type) => ({ type, key, code, keyCode, modifiers: 0 }))
+  // Um DevTools de fora que se conecta e sai não pode deixar a tela branca.
+  const [page] = await (await fetch('http://127.0.0.1:13982/json')).json().then((all) => all.filter(({ type }) => type === 'page'))
+  const outside = new WebSocket(page.webSocketDebuggerUrl)
+  await once(outside, 'open')
+  outside.send(JSON.stringify({ id: 1, method: 'Emulation.setDefaultBackgroundColorOverride', params: {} }))
+  await once(outside, 'message')
+  outside.close()
   let last = await frame(0)
   equal([last.width, last.color], [1920, 6])
   // Sem NUI com foco a tecla é do jogo: F5 abre o painel pelo RegisterKeyMapping.
