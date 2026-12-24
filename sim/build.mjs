@@ -96,6 +96,30 @@ const FIXES = {
         },`,
     ],
   ],
+  // Atrasado, o relógio rodava todos os quadros perdidos dos players de uma vez, o que atrasava mais ainda: a 200 por segundo,
+  // uma parada curta virava segundos de tela travada. Como no jogo, um quadro atrasado só fica mais longo.
+  'core/engine/clock.ts': [
+    [`every(interval: number, fn: () => void): () => void {`, `every(interval: number, fn: () => void, frame = false): () => void {`],
+    [`const timer: Timer = { interval, fn,`, `const timer: Timer = { frame, interval, fn,`],
+    [
+      `    const end = this.#now + ms
+`,
+      `    const end = this.#now + ms
+    const gap = Math.max(1000 / 60, ms / 4)
+    const skip = (timer, from) => {
+      while (timer.next < from + gap && dueTime(timer.start, timer.interval, timer.runs + 2) <= end) timer.next = dueTime(timer.start, timer.interval, ++timer.runs + 1)
+    }
+    for (const timer of this.#timers) if (timer.frame) skip(timer, this.#now)
+`,
+    ],
+    [
+      `      due.next = dueTime(due.start, due.interval, due.runs + 1)
+`,
+      `      due.next = dueTime(due.start, due.interval, due.runs + 1)
+      if (due.frame) skip(due, this.#now)
+`,
+    ],
+  ],
   // As teclas dos controles vêm de sim/src/controls.ts: o motor só conhece parte delas.
   'core/engine/world/input.ts': [
     [`return CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`, `return this.keys?.get(control) ?? this.axes?.get(control) ?? CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`],
@@ -112,7 +136,7 @@ const FIXES = {
       `let stop
     client.pace = (interval) => {
       stop?.()
-      stop = this.clock.every(interval, () => client.tick())
+      stop = this.clock.every(interval, () => client.tick(), true)
     }
     client.pace(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME)
     client.leave = () => {

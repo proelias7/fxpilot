@@ -804,8 +804,7 @@ export function placeOf(client: ResourceManager, map: GameMap) {
 }
 
 /**
- * O que o desenho da planta precisa saber do mundo de um client. Quem já tem as paredes de perto daqui
- * (`known`, o lugar que veio junto delas) não as recebe de novo.
+ * O que o desenho precisa saber do mundo de um client, menos as paredes e o chão dos mapas (GameMap.planOrder).
  */
 export function describeWorld(
   engine: Engine,
@@ -815,8 +814,6 @@ export function describeWorld(
   players: ReadonlyMap<number, string>,
   map: GameMap,
   models: ModelNames,
-  radius: number,
-  known?: readonly number[],
 ) {
   const world = client.world!
   const ped = world.playerPed
@@ -871,8 +868,6 @@ export function describeWorld(
   // Objetos por baixo, depois veículos e peds; o player por cima de todos.
   const layer = { object: 0, vehicle: 1, ped: 2 }
   entities.sort((a, b) => Number(a.self) - Number(b.self) || layer[a.type] - layer[b.type])
-  const at = [ped.x, ped.y, floor] as const
-  const seen = known?.length === 3 && Math.hypot(at[0] - known[0]!, at[1] - known[1]!) < 40 && Math.abs(at[2] - known[2]!) < 0.4
   return {
     ...placeOf(client, map),
     paused: pause.open,
@@ -890,6 +885,6 @@ export function describeWorld(
     scene: scene.describe(),
     built: map.stamp,
     ...combat.describe(),
-    ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, floor, radius) } }),
+    feet: cm(floor),
   }
 }

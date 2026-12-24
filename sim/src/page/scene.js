@@ -126,9 +126,8 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
   g.drawImage(backdrop, 0, 0, width, height)
 
   // O chão dos mapas das resources, do mais baixo para o mais alto.
-  const { pieces, ready } = piecesIn(built, camera, zoom, width, height, arrived)
-  // Onde as construções já aparecem, só a colisão do que elas não mostram.
-  const [walls, f] = plan === undefined ? [[], []] : ready ? [plan.walls.slice(0, plan.bare[0]), plan.floors.slice(0, plan.bare[1])] : [plan.walls, plan.floors]
+  const pieces = piecesIn(built, camera, zoom, width, height, arrived)
+  const { walls, floors: f } = plan ?? { walls: [], floors: [] }
   const near = (x, y) => Math.hypot(x - camera.x, y - camera.y) < SIGHT
   const floors = []
   for (let i = 0; i < f.length; i += 7) if (f[i + 6] < camera.z && near(f[i], f[i + 1])) floors.push(i)

@@ -2,7 +2,7 @@ import { closeSync, openSync, readdirSync, readFileSync, readSync } from 'node:f
 import { join, relative } from 'node:path'
 
 import { readYbn, readYdr } from './bounds.ts'
-import { closestPoint, type Extent, extentOf, facingOf, heightAt, type Hit, normalOf, Piece, rayTriangle, WALKABLE } from './collision.ts'
+import { type Cells, cellsOf, clip, closestPoint, type Extent, extentOf, facingOf, heightAt, type Hit, normalOf, Piece, rayTriangle, WALKABLE } from './collision.ts'
 import { drawableIn, cornersOf } from './drawable.ts'
 import { type Archetype, joaat, type MapEntity, readYmap, readYtyp } from './meta.ts'
 import { apply, compose, fromQuaternion, Rsc, type Transform, UnreadableResource, type Vec3 } from './rsc.ts'
@@ -32,7 +32,7 @@ export interface MapReport {
 }
 
 /** Um pedaço de colisão: de que arquivo sai e onde fica. */
-interface Source extends Extent {
+export interface Source extends Extent {
   readonly file: string
   /** A colisão está dentro de um modelo (.ydr), e não num .ybn. */
   readonly model: boolean
@@ -88,8 +88,13 @@ export interface Plan {
   readonly walls: number[]
   /** x1, y1, x2, y2, x3, y3, z médio por triângulo. */
   readonly floors: number[]
-  /** Quantos números de cada lista, do começo, são do que a câmera não mostra com o modelo de verdade. */
-  readonly bare: readonly [walls: number, floors: number]
+}
+
+/** O que cortar para uma planta: os pés de quem a pede, os metros em volta e as peças que há ali. Passa de uma thread à outra. */
+export interface PlanOrder {
+  readonly at: readonly [x: number, y: number, feet: number]
+  readonly radius: number
+  readonly sources: readonly Source[]
 }
 
 /** O que há numa coordenada. `unknown` nunca quer dizer livre: é o mapa base do GTA ou um mapa que não deu para ler. */
@@ -120,6 +125,9 @@ const SIGHT = 60
 
 /** Quanto de colisão fica na memória, em bytes, e por quantos ms o que alguém usou não sai mesmo acima disso. */
 const [ROOM, KEPT] = [32 * 1024 * 1024, 10_000]
+
+/** A quantos metros de alguém a colisão já é lida, antes de os pés dele precisarem dela. */
+const AHEAD = 60
 
 /** Até quantos metros uma peça de mapa aparece, por maior que o mapa a queira: é o que cabe na memória de uma tela. */
 const FARTHEST = 150
@@ -286,16 +294,37 @@ function readable(file: string): boolean {
 }
 
 /** Os triângulos de um pedaço, lidos do arquivo e postos no lugar. */
-function trianglesOf({ file, model, transform }: Pick<Source, 'file' | 'model' | 'transform'>): Float32Array {
+function trianglesOf({ file, model, transform }: Pick<Source, 'file' | 'model' | 'transform'>): Float32Array<ArrayBuffer> {
   const read = model ? readYdr : readYbn
   const local = collect((emit) => read(readFileSync(file), emit))
   return transform === undefined ? local : moved(local, transform)
 }
 
+/** Os mesmos triângulos, ou nenhum se o arquivo foi apagado ou trocado no meio do teste: dali em diante não há nada ali. */
+function present(source: Source): Float32Array<ArrayBuffer> {
+  try {
+    return trianglesOf(source)
+  } catch {
+    return new Float32Array()
+  }
+}
+
+/** A colisão de um pedaço, pronta para GameMap.approach. */
+export const readCells = (source: Source): Cells => cellsOf(present(source), source.min, source.max)
+
+/** Lado dos quadrados em que as peças são procuradas, em metros, e quantos cabem numa coluna do mundo. */
+const [BLOCK, SPREAD] = [64, 65_536]
+const blockOf = (value: number) => Math.floor(value / BLOCK)
+
 /** O mapa que as resources trazem na pasta stream: colisão, chão e linha de visão. O mapa base do GTA não faz parte. */
 export class GameMap {
   readonly #pieces: Piece[] = []
-  #plan: { readonly key: string; readonly plan: Plan } | undefined
+  /** As peças de cada quadrado de `BLOCK` metros: um raio não passa por todas as da cidade. */
+  readonly #blocks = new Map<number, Piece[]>()
+  /** De onde sai cada peça que indexMap leu. */
+  readonly #sources = new Map<Piece, Source>()
+  /** As que outra thread está lendo. */
+  readonly #coming = new Set<Piece>()
   /** Onde há um mapa que não deu para ler, e o raio em volta em que nada se sabe. */
   readonly #blind: Blind[] = []
   #built: Built | undefined
@@ -313,30 +342,77 @@ export class GameMap {
   }
 
   /** `read` lê os mesmos triângulos de novo: eles não ficam na memória. */
-  add(triangles: Float32Array, read = () => triangles): void {
-    if (triangles.length > 0) this.#pieces.push(new Piece(extentOf(triangles), read))
+  add(triangles: Float32Array<ArrayBuffer>, read = () => triangles): void {
+    if (triangles.length > 0) this.#place(new Piece(extentOf(triangles), read))
+  }
+
+  #place(piece: Piece): void {
+    this.#pieces.push(piece)
+    for (let x = blockOf(piece.min[0]); x <= blockOf(piece.max[0]); x++) {
+      for (let y = blockOf(piece.min[1]); y <= blockOf(piece.max[1]); y++) {
+        const block = this.#blocks.get(x * SPREAD + y)
+        if (block === undefined) this.#blocks.set(x * SPREAD + y, [piece])
+        else block.push(piece)
+      }
+    }
+  }
+
+  /** As peças que tocam um retângulo. */
+  #over(minX: number, minY: number, maxX: number, maxY: number): Piece[] {
+    const [x0, x1, y0, y1] = [blockOf(minX), blockOf(maxX), blockOf(minY), blockOf(maxY)]
+    let found: Iterable<Piece> = this.#pieces
+    if (x0 === x1 && y0 === y1) found = this.#blocks.get(x0 * SPREAD + y0) ?? []
+    else if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 16) {
+      const each = new Set<Piece>()
+      for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const piece of this.#blocks.get(x * SPREAD + y) ?? []) each.add(piece)
+      found = each
+    }
+    const touched: Piece[] = []
+    for (const piece of found) if (piece.overlaps(minX, minY, maxX, maxY)) touched.push(piece)
+    return touched
   }
 
   /** Passa a valer o que indexMap leu, no lugar do que ele tinha lido antes. */
   fill({ sources, blind, built, report }: MapIndex): void {
     this.#pieces.length = this.#blind.length = 0
-    this.#plan = undefined
+    this.#blocks.clear()
+    this.#sources.clear()
+    this.#coming.clear()
     this.#built = built
     this.stamp++
     for (const source of sources) {
-      this.#pieces.push(
-        new Piece(source, () => {
-          try {
-            return trianglesOf(source)
-          } catch {
-            // Apagado ou trocado no meio do teste: dali em diante não há nada ali.
-            return new Float32Array()
-          }
-        }, source.dressed),
-      )
+      const piece = new Piece(source, () => present(source))
+      this.#place(piece)
+      this.#sources.set(piece, source)
     }
     this.#blind.push(...blind)
     this.report = report
+  }
+
+  /** Alguém chega perto de (x, y): `read` lê noutra thread a colisão dali que ainda não está na memória. */
+  approach(x: number, y: number, read: (source: Source) => Promise<Cells>): void {
+    for (const [piece, source] of this.#sources) {
+      if (!piece.overlaps(x - AHEAD, y - AHEAD, x + AHEAD, y + AHEAD)) continue
+      // A de perto não sai da memória, para não ser lida de novo.
+      if (piece.bytes > 0) piece.used = performance.now()
+      else if (!this.#coming.has(piece)) {
+        this.#coming.add(piece)
+        read(source)
+          .then((cells) => {
+            if (!this.#coming.has(piece)) return
+            piece.adopt(cells)
+            this.#makeRoom()
+          })
+          .catch(() => {})
+          .finally(() => this.#coming.delete(piece))
+      }
+    }
+  }
+
+  /** O que cortar para a planta em volta de (x, y); sem `whole`, só do que a câmera não mostra com o modelo de verdade. */
+  planOrder(x: number, y: number, feet: number, radius: number, whole: boolean): PlanOrder {
+    const near = [...this.#sources.values()].filter(({ min, max, dressed }) => (whole || !dressed) && min[0] <= x + radius && max[0] >= x - radius && min[1] <= y + radius && max[1] >= y - radius)
+    return { at: [x, y, feet], radius, sources: near }
   }
 
   /** As peças de mapa que podem aparecer para quem está a até `margin` metros daqui, das mais perto às mais longe. */
@@ -364,16 +440,18 @@ export class GameMap {
   }
 
   #near(x: number, y: number, radius: number, visit: (t: Float32Array, i: number) => void): void {
-    for (const piece of this.#pieces) this.#within(piece, x - radius, y - radius, x + radius, y + radius, visit)
+    for (const piece of this.#over(x - radius, y - radius, x + radius, y + radius)) this.#within(piece, x - radius, y - radius, x + radius, y + radius, visit)
   }
 
   #within(piece: Piece, minX: number, minY: number, maxX: number, maxY: number, visit: (t: Float32Array, i: number) => void): void {
-    if (!piece.overlaps(minX, minY, maxX, maxY)) return
-    if (piece.bytes === 0) {
-      piece.load()
-      this.#makeRoom()
-    }
+    this.#bring(piece)
     piece.within(minX, minY, maxX, maxY, visit)
+  }
+
+  #bring(piece: Piece): void {
+    if (piece.bytes > 0) return
+    piece.load()
+    this.#makeRoom()
   }
 
   /** Tira da memória a colisão de onde ninguém passa há mais tempo. */
@@ -406,23 +484,22 @@ export class GameMap {
     let hit: { t: Float32Array; i: number } | undefined
     const low = Math.min(from[2], to[2])
     const high = Math.max(from[2], to[2])
-    for (const piece of this.#pieces) {
-      const visit = (t: Float32Array, i: number) => {
-        if (t[i + 2]! < low && t[i + 5]! < low && t[i + 8]! < low) return
-        if (t[i + 2]! > high && t[i + 5]! > high && t[i + 8]! > high) return
+    for (const piece of this.#over(Math.min(from[0], to[0]), Math.min(from[1], to[1]), Math.max(from[0], to[0]), Math.max(from[1], to[1]))) {
+      // Pela caixa dela a reta pode nem passar, ou só depois do que já foi achado.
+      const spans = [0, 1, 2].map((axis) => clip(from[axis]!, d[axis]!, piece.min[axis]! - 0.01, piece.max[axis]! + 0.01))
+      const enter = Math.max(...spans.map(([enter]) => enter))
+      if (enter > best || enter > Math.min(...spans.map(([, leave]) => leave))) continue
+      this.#bring(piece)
+      piece.along(from, d, (t, i) => {
+        if (t[i + 2]! < low && t[i + 5]! < low && t[i + 8]! < low) return best
+        if (t[i + 2]! > high && t[i + 5]! > high && t[i + 8]! > high) return best
         const s = rayTriangle(t, i, from, d)
         if (s !== undefined && s >= 0 && s <= best) {
           best = s
           hit = { t, i }
         }
-      }
-      // Em pedaços curtos, para um raio longo na diagonal não varrer o retângulo inteiro.
-      const pieces = Math.max(1, Math.ceil(Math.hypot(d[0], d[1]) / 16))
-      for (let k = 0; k < pieces && k / pieces <= best; k++) {
-        const [x0, y0] = [from[0] + (d[0] * k) / pieces, from[1] + (d[1] * k) / pieces]
-        const [x1, y1] = [from[0] + (d[0] * (k + 1)) / pieces, from[1] + (d[1] * (k + 1)) / pieces]
-        this.#within(piece, Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1), visit)
-      }
+        return best
+      })
     }
     if (hit === undefined) return undefined
     const normal = facingOf(hit.t, hit.i)
@@ -648,27 +725,32 @@ export class GameMap {
     if (left(best.at) < SIZE) points.push(to)
     return points
   }
+}
 
-  /** A planta em volta de (x, y): a parede é o corte na altura do peito de quem está com os pés em `feet`. */
-  plan(x: number, y: number, feet: number, radius: number): Plan {
-    // Quem anda um pouco vê a mesma planta: recorta só a cada 8 m, ou quando muda de altura.
-    const [cx, cy, height] = [Math.round(x / 8) * 8, Math.round(y / 8) * 8, Math.round(feet * 2) / 2]
-    const key = `${cx},${cy},${height},${radius}`
-    if (this.#plan?.key !== key) this.#plan = { key, plan: this.#slice(cx, cy, height, radius + 8) }
-    return this.#plan.plan
-  }
+/** Os triângulos das últimas plantas: quem anda pede quase as mesmas peças de novo. */
+const sliced = new Map<string, Float32Array>()
 
-  #slice(x: number, y: number, feet: number, radius: number): Plan {
-    const cut = feet + 1.1
-    const walls: number[] = []
-    const floors: number[] = []
-    const cm = (v: number) => Math.round(v * 100) / 100
-    const bare: [number, number] = [0, 0]
-    const cutOf = (t: Float32Array, i: number) => {
+/** A planta de um lugar: a parede é o corte na altura do peito de quem está com os pés em `at`. */
+export function slice({ at: [x, y, feet], radius, sources }: PlanOrder): Plan {
+  const cut = feet + 1.1
+  const walls: number[] = []
+  const floors: number[] = []
+  const cm = (v: number) => Math.round(v * 100) / 100
+  const kept = new Set<string>()
+  for (const source of sources) {
+    const key = `${source.file}|${source.transform?.join() ?? ''}`
+    kept.add(key)
+    let t = sliced.get(key)
+    if (t === undefined) sliced.set(key, (t = present(source)))
+    for (let i = 0; i < t.length; i += 9) {
       const [z0, z1, z2] = [t[i + 2]!, t[i + 5]!, t[i + 8]!]
       const low = Math.min(z0, z1, z2)
+      if (low > cut) continue
       const high = Math.max(z0, z1, z2)
-      if (low <= cut && high >= cut && high - low > 0.01) {
+      if (high < feet - 6) continue
+      if (Math.max(t[i]!, t[i + 3]!, t[i + 6]!) < x - radius || Math.min(t[i]!, t[i + 3]!, t[i + 6]!) > x + radius) continue
+      if (Math.max(t[i + 1]!, t[i + 4]!, t[i + 7]!) < y - radius || Math.min(t[i + 1]!, t[i + 4]!, t[i + 7]!) > y + radius) continue
+      if (high >= cut && high - low > 0.01) {
         const ends: number[] = []
         for (const [a, b] of [[0, 3], [3, 6], [6, 0]] as const) {
           const [za, zb] = [t[i + a + 2]!, t[i + b + 2]!]
@@ -678,16 +760,18 @@ export class GameMap {
         }
         if (ends.length === 4 && (ends[0] !== ends[2] || ends[1] !== ends[3])) walls.push(...ends)
       }
-      if (low <= cut && high >= feet - 6 && normalOf(t, i)[2] >= WALKABLE) {
+      if (normalOf(t, i)[2] >= WALKABLE) {
         floors.push(cm(t[i]!), cm(t[i + 1]!), cm(t[i + 3]!), cm(t[i + 4]!), cm(t[i + 6]!), cm(t[i + 7]!), cm((z0 + z1 + z2) / 3))
       }
     }
-    for (const dressed of [false, true]) {
-      for (const piece of this.#pieces) if (piece.dressed === dressed) this.#within(piece, x - radius, y - radius, x + radius, y + radius, cutOf)
-      if (!dressed) [bare[0], bare[1]] = [walls.length, floors.length]
-    }
-    return { walls, floors, bare }
   }
+  let bytes = [...sliced.values()].reduce((sum, { byteLength }) => sum + byteLength, 0)
+  for (const [key, { byteLength }] of sliced) {
+    if (bytes <= ROOM) break
+    if (kept.has(key) || !sliced.delete(key)) continue
+    bytes -= byteLength
+  }
+  return { walls, floors }
 }
 
 interface Asset {
@@ -733,13 +817,13 @@ const round = (v: number) => Math.round(v * 100) / 100
 const transformOf = (entity: MapEntity): Transform =>
   fromQuaternion(entity.rotation, entity.position, [entity.scaleXY, entity.scaleXY, entity.scaleZ])
 
-function collect(read: (emit: (a: Vec3, b: Vec3, c: Vec3) => void) => void): Float32Array {
+function collect(read: (emit: (a: Vec3, b: Vec3, c: Vec3) => void) => void): Float32Array<ArrayBuffer> {
   const values: number[] = []
   read((a, b, c) => values.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]))
   return Float32Array.from(values)
 }
 
-function moved(triangles: Float32Array, transform: Transform): Float32Array {
+function moved(triangles: Float32Array<ArrayBuffer>, transform: Transform): Float32Array<ArrayBuffer> {
   const out = new Float32Array(triangles.length)
   for (let i = 0; i < triangles.length; i += 3) out.set(apply(transform, triangles[i]!, triangles[i + 1]!, triangles[i + 2]!), i)
   return out
