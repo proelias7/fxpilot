@@ -7,6 +7,8 @@
   html { background: #14161a }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none }
   canvas.still { cursor: default }
+  /* Com o mouse preso ele não está sobre nada. */
+  .locked iframe { pointer-events: none }
   /* Para as NUIs a tela tem sempre 1920 x 1080: numa janela menor elas encolhem inteiras (root.js). */
   iframe {
     position: fixed; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; scale: var(--fit, 1);
@@ -41,6 +43,15 @@
   }
   #meter b { margin-right: calc(4 * var(--px)); color: #98a2a6; font-weight: 400 }
   #meter[hidden], .shot #meter { display: none }
+  /* Como soltar o mouse, por uns segundos depois de ele ser preso (root.js). */
+  #hint {
+    --px: calc(var(--ratio, 1) * 1px);
+    position: fixed; z-index: 2147483647; left: 50%; bottom: calc(28 * var(--px)); translate: -50% 0; pointer-events: none; white-space: nowrap;
+    padding: calc(6 * var(--px)) calc(12 * var(--px)); border-radius: calc(8 * var(--px)); background: rgb(13 15 20 / .78); color: #e6edf3;
+    font: calc(12 * var(--px))/1.4 "Geist", system-ui, sans-serif;
+  }
+  #hint b { font-weight: 600 }
+  #hint[hidden], .shot #hint { display: none }
   /* O console do F8. */
   #console {
     --px: calc(var(--ratio, 1) * 1px);
@@ -56,6 +67,7 @@
 </style>
 <canvas></canvas>
 <div id="meter" hidden></div>
+<div id="hint" hidden>Mouse locked to the game. <b>Ctrl+Alt</b> releases it, <b>Esc</b> opens the map</div>
 <form id="console" hidden>
   <output></output>
   <label>&gt; <input autocomplete="off" spellcheck="false" placeholder="Command, as in the F8 console. Esc closes" aria-label="Command"></label>

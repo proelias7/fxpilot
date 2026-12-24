@@ -2,7 +2,7 @@
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
 import { piecesIn } from './built.js'
 import { isDui, showDui } from './duis.js'
-import { drawFigure, hsl } from './figure.js'
+import { drawFigure, drawHands, hsl } from './figure.js'
 import { drawItem, layered } from './hud.js'
 import { markerLayers } from './markers.js'
 import { drawTriangle, pictureOf, tinted } from './pictures.js'
@@ -11,7 +11,7 @@ import { depthOf, drawHoles, drawPieces, drawProps, frontOf, pagesOn, shapeOf } 
 const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /**
- * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
+ * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean, inside?: boolean }} Place
  * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number,
  *   weapon?: { group: string, model: string }, aim?: number, reloading?: boolean, shot?: number, struck?: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, doors: number[] }} Car
@@ -251,6 +251,10 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
     return [x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h]
   }
   const drawActor = (actor) => {
+    if (actor.inside) {
+      if (actor.type === 'ped' && !actor.hidden && !actor.dead) drawHands(g, actor, put, NEAREST)
+      return
+    }
     const at = world(actor)
     const spot = (point) => see(...at(point))
     const opacity = actor.hidden ? 0.45 : actor.alpha
@@ -317,6 +321,8 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
   const layers = actors.map((actor) => {
     const far = see(actor.x, actor.y, actor.z)[2]
     const radius = actor.type === 'ped' ? 1.4 : Math.hypot(actor.box[3] - actor.box[0], actor.box[4] - actor.box[1], actor.box[5] - actor.box[2]) / 2 + 0.3
+    // O que está na mão de quem olha fica na frente de tudo.
+    if (actor.inside) return { far: 0, near: 0, draw: () => drawActor(actor) }
     return { far, near: far - (actor.type === 'ped' ? 0.35 : radius), area: areaOf(actor.x, actor.y, actor.z, radius), draw: () => drawActor(actor) }
   })
   layers.push(...markerLayers(g, markers, { camera, floor, zoom, see, put, lens, nearest: NEAREST, arrived }))

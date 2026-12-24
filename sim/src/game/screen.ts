@@ -4,7 +4,7 @@ import type { LuaVector } from '../../engine/src/core/lua/index.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
 import { LETTER } from '../drawn.ts'
 import { before, callerOf, contextSetterOf, kept, quiet, setterOf, vector } from '../natives.ts'
-import type { Scene } from '../scene.ts'
+import { type Scene, VIEW } from '../scene.ts'
 import { SCREEN } from '../window.ts'
 import { SAFE_ZONE } from './radar.ts'
 
@@ -130,17 +130,16 @@ export function screen(client: ResourceManager, scene: Scene): void {
   set('IsScaleformMovieMethodReturnValueReady', 'BOOL', 'int value', () => true)
 
   // Câmera e carregamento.
-  const views = new Map<number, number>()
-  const VIEW = { ped: 0, vehicle: 1 }
-  const view = (context: number) => views.get(context) ?? 1
+  const view = (context: number) => scene.modeOf(context)
   set('GetCamViewModeForContext', 'int', 'int context', view)
-  set('SetCamViewModeForContext', 'void', 'int context, int mode', (context: number, mode: number) => void views.set(context, mode))
+  set('SetCamViewModeForContext', 'void', 'int context, int mode', (context: number, mode: number) => scene.setMode(context, mode))
   set('GetFollowPedCamViewMode', 'int', '', () => view(VIEW.ped))
-  set('SetFollowPedCamViewMode', 'void', 'int mode', (mode: number) => void views.set(VIEW.ped, mode))
+  set('SetFollowPedCamViewMode', 'void', 'int mode', (mode: number) => scene.setMode(VIEW.ped, mode))
   set('GetFollowVehicleCamViewMode', 'int', '', () => view(VIEW.vehicle))
-  set('SetFollowVehicleCamViewMode', 'void', 'int mode', (mode: number) => void views.set(VIEW.vehicle, mode))
-  set('GetCamActiveViewModeContext', 'int', '', () => (world.playerPed.vehicle === undefined ? VIEW.ped : VIEW.vehicle))
+  set('SetFollowVehicleCamViewMode', 'void', 'int mode', (mode: number) => scene.setMode(VIEW.vehicle, mode))
+  set('GetCamActiveViewModeContext', 'int', '', () => scene.context)
   set('GetFinalRenderedCamFov', 'float', '', () => scene.camera.fov)
+  set('DisableFirstPersonCamThisFrame', 'void', '', () => scene.barEyes())
   let loading = false
   const SPHERE = 'float x, float y, float z, float radius, int flags'
   set('NewLoadSceneStart', 'BOOL', 'float x, float y, float z, float dx, float dy, float dz, float radius, int flags', () => (loading = true))
@@ -199,7 +198,7 @@ export function screen(client: ResourceManager, scene: Scene): void {
     SetFocusArea SetStaticEmitterEnabled
     LinkStaticEmitterToEntity SetEmitterRadioStation SetAmbientZoneListStatePersistent ReleaseScriptAudioBank IsStreamPlaying ReplaceHudColourWithRgba ClearAllHelpMessages
     ClearHelp ClearBrief ClearPrints ClearSmallPrints SetFloatingHelpTextWorldPosition SetFloatingHelpTextStyle SetDeepOceanScaler SetCamNearClip SetCamFarClip SetCamAffectsAiming
-    SetCamShakeAmplitude SetGameplayCamShakeAmplitude DisableFirstPersonCamThisFrame SetGameplayCoordHint SetCinematicModeActive ShowCursorThisFrame SetMouseCursorActiveThisFrame
+    SetCamShakeAmplitude SetGameplayCamShakeAmplitude SetGameplayCoordHint SetCinematicModeActive ShowCursorThisFrame SetMouseCursorActiveThisFrame
     SetCursorSprite EnterCursorMode LeaveCursorMode SetRadarAsExteriorThisFrame SetRadarAsInteriorThisFrame SetBlipSecondaryColour SetPoliceRadarBlips DisableScreenblurFade
     ClearGpsMultiRoute StartGpsMultiRoute AddPointToGpsMultiRoute SetGpsMultiRouteRender ClearGpsCustomRoute SetGpsCustomRouteRender ClearGpsFlags SetScaleformFitRendertarget
     SetTvChannel SetTvChannelPlaylist SetTvAudioFrontend SetTvVolume RegisterFontFile ForceLightningFlash DisableVehicleDistantlights ClearReplayStats SetRandomEventFlag
