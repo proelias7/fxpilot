@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
 import type { NuiFrame, NuiResponse } from '../engine/src/core/engine/index.ts'
+import figure from './page/figure.js?raw'
 import page from './page/game.html?raw'
 import ground from './page/ground.js?raw'
 import plan from './page/plan.js?raw'
@@ -25,7 +26,7 @@ const UNWATCHED = 3000
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
 const JSON_TYPE = [{ name: 'Content-Type', value: 'application/json' }]
-const SCRIPTS: Record<string, string> = { 'ground.js': ground, 'plan.js': plan, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles }
+const SCRIPTS: Record<string, string> = { 'figure.js': figure, 'ground.js': ground, 'plan.js': plan, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles }
 
 /** O que o CEF do FiveM dá às páginas, e o que o simulador precisa saber de cada uma: o teclado e o mouse chegam direto a elas. */
 const FRAME_SCRIPT = `(() => {

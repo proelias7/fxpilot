@@ -1,100 +1,16 @@
-// O que a câmera vê, a do jogo ou a de um script: o chão (ground.js), as paredes dos mapas das resources e bonecos,
-// carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo. Nada vem dele: as cores só dizem que a peça de
-// roupa mudou, e as medidas são as mesmas dos ossos em sim/src/scene.ts.
+// O que a câmera vê, a do jogo ou a de um script: o chão (ground.js), as paredes dos mapas das resources, bonecos
+// (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
+import { drawFigure, hsl } from './figure.js'
 
-const SKINS = ['#f0cdb0', '#e6b893', '#d9a47c', '#c78d63', '#ad7449', '#8d5a36', '#6d4227', '#50301c']
-const HAIRS = ['#15110f', '#33241b', '#5a4030', '#846246', '#b08d66', '#dac39b', '#6b2b1c', '#b84d24', '#7239a0', '#c92f7b', '#2f67c9', '#1fa3a3', '#57b947', '#e8c62a', '#7c7d80', '#e6e6e4']
 const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
-const EYES = ['#5b3a22', '#3f6f9e', '#4f7d4a', '#7a7f86', '#8a5a2b']
-
-/** Uma cor para cada peça e textura: troca quando o script troca a roupa. */
-function clothColor(slot, [drawable, texture]) {
-  const hue = (slot * 67 + drawable * 47 + texture * 101) % 360
-  const [saturation, light] = [12 + ((drawable * 13 + texture * 29) % 24), 34 + ((drawable * 7 + texture * 17) % 26)]
-  return `hsl(${hue} ${saturation}% ${light}%)`
-}
 
 /**
  * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
  * @typedef {Place & { type: 'ped', dead: boolean, moving: boolean, female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
- *   beard: number, beardColour: number, lips: number, lipsColour: number, hair: number, eyes: number, skin: number }} Actor
+ *   skin: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene
  */
-
-/** Quem vai numa moto: a coxa para a frente, a canela para trás e as mãos no guidão. */
-function seated([a, b, h]) {
-  if (h > 0.41 || (h > -0.05 && Math.abs(a) < 0.19)) return [a, b + Math.max(0, h) * 0.3, h]
-  if (h > -0.2 && Math.abs(a) >= 0.19) return [a * 1.05, b + 0.12 + (0.41 - h) * 0.92, 0.41 - (0.41 - h) * 0.38]
-  const [thigh, shin] = [Math.min(0.43, -0.05 - h), Math.max(0, -0.48 - h)]
-  return [a * 1.7, b + thigh * 0.9 - shin * 0.35, -0.05 - thigh * 0.42 - shin * 0.92]
-}
-
-/** O passo de quem anda: as pernas e os braços balançam conforme o chão percorrido, então quem para, para no lugar. */
-function stride({ moving, x, y, m }) {
-  if (!moving) return (point) => point
-  const angle = Math.sin((x * m[1] + y * m[4]) * 2.6) * 0.5
-  return ([a, b, h]) => {
-    const leg = h < -0.05
-    if (!leg && (Math.abs(a) < 0.19 || h > 0.4)) return [a, b, h]
-    // A perna de um lado vai com o braço do outro.
-    const turn = angle * Math.sign(a) * (leg ? 1 : -1)
-    const from = leg ? -0.05 : 0.41
-    const [sin, cos] = [Math.sin(turn), Math.cos(turn)]
-    return [a, b * cos - (h - from) * sin, from + b * sin + (h - from) * cos]
-  }
-}
-
-/** As partes do corpo: cada uma vai de um ponto a outro (direita, frente, cima a partir da origem) e afina de um raio ao outro. */
-function bodyParts(actor) {
-  const { female, components, props } = actor
-  // Quem não é freemode não tem peças para trocar: a cor vem do modelo, para dois peds não ficarem iguais.
-  const piece = (slot) => components[slot] ?? [actor.freemode ? 0 : (actor.model >>> (slot % 8)) % 97, 0]
-  const skin = SKINS[actor.skin % SKINS.length]
-  const [top, legs, shoes] = [piece(11), piece(4), piece(6)]
-  // Os números que os servidores usam para "sem roupa" nos personagens freemode.
-  const bare = actor.freemode && top[0] === 15
-  const shorts = actor.freemode && legs[0] === (female ? 15 : 21)
-  const barefoot = actor.freemode && shoes[0] === (female ? 35 : 34)
-  const shirt = bare ? skin : clothColor(11, top)
-  const trousers = clothColor(4, legs)
-  const leg = shorts ? skin : trousers
-  const shoe = barefoot ? skin : clothColor(6, shoes)
-  const long = top[0] % 2 === 1 && !bare
-  const wide = female ? 0.155 : 0.18
-  const chest = female ? 0.125 : 0.15
-  const parts = []
-  const swing = actor.riding ? seated : stride(actor)
-  const add = (from, to, r1, r2, color) => parts.push({ from: swing(from), to: swing(to), r1, r2, color })
-  for (const side of [-1, 1]) {
-    add([side * 0.095, 0, -0.06], [side * 0.105, 0.01, -0.48], female ? 0.092 : 0.088, 0.058, leg)
-    add([side * 0.105, 0.01, -0.48], [side * 0.11, -0.02, -0.88], 0.06, 0.042, leg)
-    add([side * 0.11, -0.03, -0.94], [side * 0.125, 0.14, -0.96], 0.046, 0.036, shoe)
-    add([side * (wide + 0.02), 0, 0.41], [side * 0.245, -0.01, 0.16], 0.052, 0.042, shirt)
-    add([side * 0.245, -0.01, 0.16], [side * 0.27, 0.05, -0.08], 0.041, 0.031, long ? shirt : skin)
-    add([side * 0.272, 0.055, -0.11], [side * 0.278, 0.07, -0.17], 0.036, 0.028, piece(3)[0] > 15 ? clothColor(3, piece(3)) : skin)
-    // O tronco são duas metades: mais largo do que fundo.
-    add([side * (female ? 0.05 : 0.045), 0, -0.05], [side * 0.05, 0, 0.12], female ? 0.105 : 0.095, 0.09, shorts || !bare ? trousers : leg)
-    add([side * 0.045, 0, 0.08], [side * 0.06, 0, 0.32], female ? 0.082 : 0.1, chest - 0.02, shirt)
-    if (female) add([side * 0.065, 0.075, 0.3], [side * 0.065, 0.08, 0.29], 0.062, 0.062, shirt)
-  }
-  add([-wide + 0.02, 0, 0.41], [wide - 0.02, 0, 0.41], 0.066, 0.066, shirt)
-  if ((components[9]?.[0] ?? 0) > 0) add([0, 0.05, 0.08], [0, 0.06, 0.34], 0.13, 0.13, clothColor(9, components[9]))
-  add([0, 0, 0.45], [0, 0.01, 0.57], 0.056, 0.05, skin)
-  if ((components[7]?.[0] ?? 0) > 0) add([-0.04, 0.03, 0.47], [0.04, 0.03, 0.47], 0.05, 0.05, clothColor(7, components[7]))
-  add([0, 0.045, 0.605], [0, 0.02, 0.69], 0.074, 0.102, (components[1]?.[0] ?? 0) > 0 ? clothColor(1, components[1]) : skin)
-  const hair = piece(2)[0]
-  if (hair > 0 || !actor.freemode) {
-    const color = HAIRS[actor.hair % HAIRS.length]
-    add([0, -0.03, 0.725], [0, -0.02, 0.735], 0.108, 0.108, color)
-    if (female || hair % 3 === 2) add([0, -0.06, 0.68], [0, -0.075, hair % 2 === 0 ? 0.36 : 0.52], 0.095, 0.055, color)
-  }
-  if (props[0]) {
-    add([0, 0, 0.765], [0, 0, 0.79], 0.112, 0.095, clothColor(20, props[0]))
-    add([-0.05, 0.105, 0.752], [0.05, 0.105, 0.752], 0.026, 0.026, clothColor(20, props[0]))
-  }
-  return parts
-}
 
 /** Quem está escondido ou translúcido é desenhado aqui e vai inteiro para a tela: as peças não somam transparência. */
 const layer = new OffscreenCanvas(1, 1)
@@ -250,7 +166,7 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
       layer.height = height
       on = layer.getContext('2d')
     }
-    if (actor.type === 'ped') drawFigure(on, actor, spot, put, zoom, NEAREST)
+    if (actor.type === 'ped') drawFigure(on, actor, spot, put, NEAREST)
     else {
       const [m, dx, dy, dz] = [actor.m, camera.x - actor.x, camera.y - actor.y, camera.z - actor.z]
       const eye = [m[0] * dx + m[3] * dy + m[6] * dz, m[1] * dx + m[4] * dy + m[7] * dz]
@@ -260,7 +176,7 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
       // Do assento para cima, um atrás do outro.
       actor.riders.forEach((rider, i) => {
         const [back, up] = [y0 + l * 0.34 - i * 0.32, z0 + Math.min(z1 - z0, l * 0.53) * 0.66 + 0.13]
-        drawFigure(on, { ...rider, riding: true }, ([a, b, h]) => spot([middle + a, back + b, up + h]), put, zoom, NEAREST)
+        drawFigure(on, { ...rider, riding: true }, ([a, b, h]) => spot([middle + a, back + b, up + h]), put, NEAREST)
       })
     }
     if (on === g) return
@@ -335,75 +251,6 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     })
   }
   g.restore()
-}
-
-function drawFigure(g, actor, spot, put, zoom, nearest) {
-  const parts = bodyParts(actor)
-    .map((part) => ({ ...part, a: spot(part.from), b: spot(part.to) }))
-    .filter(({ a, b }) => a[2] > nearest && b[2] > nearest)
-    .sort((p, q) => q.a[2] + q.b[2] - p.a[2] - p.b[2])
-  for (const { a, b, r1, r2, color } of parts) capsule(g, put(a), (r1 * zoom) / a[2], put(b), (r2 * zoom) / b[2], color)
-
-  // O rosto só aparece para quem está na frente dele.
-  const [head, nose] = [spot([0, 0.02, 0.66]), spot([0, 0.13, 0.655])]
-  if (nose[2] > nearest && nose[2] < head[2] - 0.02) {
-    const size = zoom / nose[2]
-    const facing = Math.min(1, (head[2] - nose[2]) / 0.11)
-    g.globalAlpha = Math.min(1, facing * 2)
-    const dot = (point, w, h, color) => {
-      const [x, y] = put(spot(point))
-      g.fillStyle = color
-      g.beginPath()
-      g.ellipse(x, y, Math.max(0.5, w * size), Math.max(0.5, h * size), 0, 0, 7)
-      g.fill()
-    }
-    const hairColor = HAIRS[actor.hair % HAIRS.length]
-    const masked = (actor.components[1]?.[0] ?? 0) > 0
-    if (actor.beard !== 255 && !masked) dot([0, 0.095, 0.59], 0.06 * facing, 0.042, HAIRS[actor.beardColour % HAIRS.length])
-    for (const side of [-1, 1]) {
-      dot([side * 0.036, 0.115, 0.685], 0.0155 * facing, 0.0095, '#f4f1ec')
-      dot([side * 0.036, 0.117, 0.685], 0.0078 * facing, 0.0078, EYES[actor.eyes % EYES.length])
-      dot([side * 0.037, 0.113, 0.707], 0.021 * facing, 0.0045, hairColor)
-    }
-    if (!masked) {
-      dot([0, 0.13, 0.65], 0.0085, 0.013, 'rgba(60,25,10,.28)')
-      dot([0, 0.117, 0.608], 0.024 * facing, 0.0065, actor.lips !== 255 ? `hsl(${340 + ((actor.lipsColour * 11) % 40)} 60% 42%)` : 'rgba(110,45,35,.75)')
-    }
-    if (actor.props[1]) {
-      const color = clothColor(21, actor.props[1])
-      for (const side of [-1, 1]) dot([side * 0.037, 0.12, 0.684], 0.03 * facing, 0.021, color)
-      dot([0, 0.122, 0.688], 0.014, 0.004, color)
-    }
-    g.globalAlpha = 1
-  }
-}
-
-/** Dois círculos e o que há entre eles, com luz no meio e sombra nas bordas. */
-function capsule(g, [x1, y1], r1, [x2, y2], r2, color) {
-  const length = Math.hypot(x2 - x1, y2 - y1)
-  const big = Math.max(r1, r2)
-  g.beginPath()
-  if (length <= Math.abs(r1 - r2) + 0.5) g.arc(r1 > r2 ? x1 : x2, r1 > r2 ? y1 : y2, big, 0, 7)
-  else {
-    const angle = Math.atan2(y2 - y1, x2 - x1)
-    const lean = Math.acos((r1 - r2) / length)
-    g.arc(x1, y1, r1, angle + lean, angle - lean + 2 * Math.PI)
-    g.arc(x2, y2, r2, angle - lean, angle + lean)
-    g.closePath()
-  }
-  g.fillStyle = color
-  g.fill()
-  // Atravessada à peça; numa bola, da esquerda para a direita.
-  const [nx, ny] = length < big ? [1, 0] : [-(y2 - y1) / length, (x2 - x1) / length]
-  const flip = nx < 0 ? -1 : 1
-  const [mx, my] = [(x1 + x2) / 2, (y1 + y2) / 2]
-  const shade = g.createLinearGradient(mx - nx * big * flip, my - ny * big * flip, mx + nx * big * flip, my + ny * big * flip)
-  shade.addColorStop(0, 'rgba(0,0,0,.2)')
-  shade.addColorStop(0.32, 'rgba(255,255,255,.13)')
-  shade.addColorStop(0.6, 'rgba(0,0,0,.04)')
-  shade.addColorStop(1, 'rgba(0,0,0,.42)')
-  g.fillStyle = shade
-  g.fill()
 }
 
 /** Um carro ou uma moto de caixas, nas medidas do modelo. `eye` é a câmera vista por ele (direita, frente). */
@@ -487,12 +334,6 @@ function drawCar(g, car, spot, put, nearest, eye) {
       draw({ points: [[a, y, z0 + h * 0.4], [b, y, z0 + h * 0.4], [b, y, z0 + h * 0.48], [a, y, z0 + h * 0.48]], color })
     }
   }
-}
-
-function hsl(hue, saturation, light) {
-  const k = (n) => (n + hue / 30) % 12
-  const a = saturation * Math.min(light, 1 - light)
-  return [0, 8, 4].map((n) => 255 * (light - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))))
 }
 
 /** Diz que é um boneco: numa captura, o agente não pode achar que está vendo o modelo ou a roupa. */

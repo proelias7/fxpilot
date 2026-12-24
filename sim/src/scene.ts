@@ -32,7 +32,7 @@ const wrap = (degrees: number) => ((((degrees + 180) % 360) + 360) % 360) - 180
 
 /**
  * Onde ficam os ossos de um ped em pé, a partir da origem dele (direita, frente, cima). O boneco da janela
- * usa as mesmas medidas (sim/src/page/scene.js), então a câmera que segue um osso enquadra a parte certa.
+ * usa as mesmas medidas (sim/src/page/figure.js), então a câmera que segue um osso enquadra a parte certa.
  */
 const BONES: Record<number, Vec> = {
   31086: [0, 0.02, 0.66], 12844: [0, 0.02, 0.66], 65068: [0, 0.1, 0.66], 39317: [0, 0, 0.52],
@@ -230,7 +230,7 @@ export class Scene {
   }
 
   #ped(entity: ClientEntity) {
-    const { components, props, overlays, hair, headBlend, eyes } = entity.appearance
+    const { components, props, headBlend } = entity.appearance
     return {
       ...this.#place(entity),
       type: 'ped' as const,
@@ -240,12 +240,6 @@ export class Scene {
       freemode: FREEMODE.has(entity.model),
       components: Object.fromEntries([...components].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
       props: Object.fromEntries([...props].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
-      beard: overlays.get(1)?.value ?? 255,
-      beardColour: overlays.get(1)?.firstColour ?? 0,
-      lips: overlays.get(8)?.value ?? 255,
-      lipsColour: overlays.get(8)?.firstColour ?? 0,
-      hair,
-      eyes,
       skin: headBlend[7] > 0.5 ? headBlend[4] : headBlend[3],
     }
   }
