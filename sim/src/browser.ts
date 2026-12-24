@@ -139,6 +139,10 @@ export class Screen {
         '--no-first-run',
         '--no-default-browser-check',
         '--force-device-scale-factor=1',
+        // Aberto por um processo que nasceu do Explorer, o Edge se relança e este sai com código 0, como se
+        // tivesse falhado. O mesmo ao tirar o privilégio de administrador.
+        '--edge-skip-compat-layer-relaunch',
+        '--do-not-de-elevate',
         // Só nos testes em contêiner, onde o Chromium roda como root e não aceita a sandbox.
         ...(process.platform === 'linux' && process.getuid?.() === 0 ? ['--no-sandbox'] : []),
         'about:blank',
