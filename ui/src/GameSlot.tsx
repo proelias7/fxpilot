@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ClientState, Player, dockGame, inTauri, previewGame, undockGame } from "./api";
+import { ClientState, Player, dockGame, inTauri, openActions, previewGame, undockGame } from "./api";
 
 type Props = {
   player: Player;
@@ -13,22 +13,21 @@ type Props = {
   onShow: () => void;
   startDisabled: boolean;
   onStart: () => void;
-  /** O game encaixou ou saiu do lugar: Control e Draw só valem com ele encaixado. */
-  onDocked: (player: Player, docked: boolean) => void;
+  onNotice: (text: string, error: boolean) => void;
 };
 
 /** Lugar de um game no palco: encaixa a janela do FiveM do jogador nesta área e a faz acompanhar o fxpilot. */
-export default function GameSlot({ player, client, named, background, onShow, startDisabled, onStart, onDocked }: Props) {
+export default function GameSlot({ player, client, named, background, onShow, startDisabled, onStart, onNotice }: Props) {
   const wantKey = player === 1 ? "wantDock" : "wantDock2";
   const [docked, setDocked] = useState(false);
   // O game fica encaixado por padrão; "Show game window" o solta só naquela abertura.
   const [wantDock, setWantDock] = useState(() => localStorage.getItem(wantKey) !== "0");
   const [previewing, setPreviewing] = useState(false);
 
+  // Encaixado, o game ganha os ícones Control e Draw por cima; ao soltá-lo, o backend os esconde.
   useEffect(() => {
-    onDocked(player, docked);
-    return () => onDocked(player, false);
-  }, [player, docked, onDocked]);
+    if (docked) openActions(player).catch((e) => onNotice(String(e?.message ?? e), true));
+  }, [player, docked, onNotice]);
 
   const areaRef = useRef<HTMLDivElement>(null);
 
