@@ -502,6 +502,32 @@ await test('sem ninguém olhando, as NUIs desenham a metade dos quadros e os scr
   // De quem é a tela: dá a cor dele ao console do F8.
   equal(await page.evaluate('document.body.dataset.player'), '1')
 })
+await test('o limite de 30 ou 60 FPS é um teto, para a tela e para os scripts', async () => {
+  // Quantos quadros por segundo a tela desenha em 2 s, e quantos os scripts dela têm por segundo de jogo: o relógio do jogo
+  // corre enquanto o `lua` espera.
+  const count = async () => {
+    await lua('Ticks = 0 Counting = true CreateThread(function() Since = GetGameTimer() while Counting do Wait(0) Ticks = Ticks + 1 Until = GetGameTimer() end end)')
+    const drawn = await page.evaluate(`new Promise((done) => {
+      let n = 0
+      let from
+      const step = (now) => { from ??= now; if (now - from >= 2000) return done((n * 1000) / (now - from)); n++; requestAnimationFrame(step) }
+      requestAnimationFrame(step)
+    })`)
+    return [drawn, await lua('Counting = false return Ticks * 1000 / (Until - Since)')]
+  }
+  const fits = async (fps, asked = fps) => {
+    await api('/sim/view?player=1', { fps: asked })
+    await pause(300)
+    await api('/sim/screen?player=1')
+    const [drawn, ticks] = await count()
+    if (drawn > fps + 0.5 || drawn < fps * 0.8 || Math.abs(ticks - fps) > 1) throw new Error(`limite ${asked}: ${drawn.toFixed(1)} quadros e ${ticks.toFixed(1)} ticks por segundo`)
+  }
+  await fits(30)
+  equal(Math.abs((await lua('Wait(0) return GetFrameTime()')) - 1 / 30) < 0.002, true)
+  await fits(60)
+  // Uma janela mais antiga ainda pede 200.
+  await fits(60, 200)
+})
 await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
   const look = async () => (await api('/sim/screen?player=1')).json()
   const { x, view, window, playing } = await look()

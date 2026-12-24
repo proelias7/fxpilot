@@ -148,7 +148,7 @@ export default function App() {
   // O jogador do emulador que ocupa o preview inteiro. Quem fica fora do palco quase não desenha, mas os scripts dele seguem rodando.
   const [expanded, setExpanded] = useState(() => (Number(localStorage.getItem("expandedPlayer")) || null) as Player | null);
   useEffect(() => localStorage.setItem("expandedPlayer", String(expanded ?? "")), [expanded]);
-  // O limite de FPS da tela do emulador que está com o teclado. As outras ficam em 60.
+  // O limite de FPS das telas do emulador. Um valor salvo que não existe mais vira 60.
   const [fps, setFps] = useState<Fps>(() => FPS.find((n) => n === Number(localStorage.getItem("simFps"))) ?? 60);
   useEffect(() => localStorage.setItem("simFps", String(fps)), [fps]);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);

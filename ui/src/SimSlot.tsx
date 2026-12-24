@@ -50,7 +50,7 @@ type Props = {
   expanded: boolean;
   /** Expande a tela de um jogador; null volta a dividir o preview. */
   onExpand: (player: Player | null) => void;
-  /** O limite de FPS da tela com o teclado, o mesmo para todas. */
+  /** O limite de FPS, o mesmo para todas as telas. */
   fps: Fps;
   onFps: (fps: Fps) => void;
   /** Esta tela passou a ser a em uso: ganhou o teclado ou um clique na barra. */
@@ -221,7 +221,7 @@ export default function SimSlot({ player, up, entering, first, players, expanded
               <>
                 <Tool
                   label={`FPS limit: ${fps}`}
-                  hint="click to change. It applies to the screen you are playing on, and costs more CPU as it goes up. The others stay at 60"
+                  hint="click to switch between 30 and 60. It applies to every player and to their scripts, as in the game. 30 uses less CPU"
                   onClick={() => onFps(FPS[(FPS.indexOf(fps) + 1) % FPS.length])}
                 >
                   <span className="sim-fps">{fps}</span>
