@@ -14,6 +14,8 @@ const [JUMP, ENTER, DUCK, HEADLIGHT, EXIT, HANDBRAKE, HORN] = [22, 23, 36, 74, 7
 const [MOVE_X, MOVE_Y] = [30, 31]
 /** Até onde o F acha um veículo, em metros da lataria, e quanto a altura pode diferir. */
 const [REACH, LEVEL] = [5, 3]
+/** Até onde o chão de quem estava a pé vale para o veículo em que ele entrou. */
+const NEAR = 10
 /** A folga entre a lataria e quem está à porta, e a distância em que ele já a alcança. */
 const [ASIDE, AT_DOOR] = [0.45, 0.8]
 /** Quanto dura cada parte, em ms: ir até a porta, no máximo; entrar; sair; e a porta aberta depois. */
@@ -54,6 +56,8 @@ export class Actions {
   #move: Move | undefined
   /** O veículo do player no fim do último frame: um script pode tê-lo posto ou tirado de lá com a mesma tecla. */
   #was: ClientEntity | undefined
+  /** Onde o player esteve a pé por último. */
+  #stood: Vec3 = [0, 0, 0]
   /** Portas que o player abriu, e quando fecham. */
   readonly #doors = new Map<ClientEntity, { door: number; until: number }>()
   /** Controles desabilitados há pouco. O comando de um RegisterKeyMapping roda antes do frame da tecla, e o que ele desabilita vale para ela. */
@@ -96,10 +100,13 @@ export class Actions {
   turn(now: number, menu: boolean): void {
     const ped = this.#world.playerPed
     const same = ped.vehicle === this.#was
+    // Um script o pôs ao volante, como quem cria o carro para ele.
+    if (!same && ped.vehicle !== undefined) this.#level(ped.vehicle)
     if (this.#move !== undefined) this.#go(this.#move, now)
     else if (!menu && same && this.#world.playerControl && ped.health >= PED_DEATH_HEALTH && !ragdolled(ped, now)) this.#keys(ped, now)
     this.#own()
     this.#was = ped.vehicle
+    if (ped.vehicle === undefined) this.#stood = [ped.x, ped.y, ped.z]
     if (this.#mayNot > 0) this.#mayNot--
     for (const [control, frames] of this.#barred) {
       if (frames === 1) this.#barred.delete(control)
@@ -208,12 +215,18 @@ export class Actions {
       other.leaveVehicle()
       this.#beside(other, vehicle, seat)
     }
-    // Para, ao sair, ele voltar à mesma altura: sem mapa, ninguém mais sabe onde é o chão.
-    kept.set(vehicle, 'floor', ped.z - vehicle.z)
+    this.#stood = [ped.x, ped.y, ped.z]
+    this.#level(vehicle)
     const { engineOn } = vehicle.parts
     kept.set(ped, 'stealth', false)
     ped.enterVehicle(vehicle, seat)
     if (ped.configFlags.has(NO_START)) vehicle.parts.engineOn = engineOn
+  }
+
+  /** Guarda a altura de quem entra em relação ao veículo, para ele sair nela: sem mapa, ninguém mais sabe onde é o chão. */
+  #level(vehicle: ClientEntity): void {
+    const [x, y, z] = this.#stood
+    if (Math.hypot(vehicle.x - x, vehicle.y - y) < NEAR && Math.abs(vehicle.z - z) < LEVEL) kept.set(vehicle, 'floor', z - vehicle.z)
   }
 
   /** O F dentro de um veículo: devagar, ele para e o player desce; depressa, o player se joga. */

@@ -701,6 +701,11 @@ await test('o F entra e sai do carro, menos quando um script o desabilita ou tra
   equal(await seat(), [false, false, false])
   const side = await lua('local o = GetOffsetFromEntityGivenWorldCoords(sultan, GetEntityCoords(PlayerPedId())) return { o.x, o.z }')
   if (side[0] > -0.9 || side[0] < -2.5) throw new Error(`saiu a ${side[0]} m do meio do carro`)
+  // O carro que um script cria na altura do player e o põe ao volante: quem desce volta ao chão de antes.
+  await lua(`SetEntityCoords(PlayerPedId(), 170.0, 150.0, 30.0) Wait(100) altura = GetEntityCoords(PlayerPedId()).z
+    local car = CreateVehicle('sultan', 170.0, 150.0, altura, 0.0, true, false) SetPedIntoVehicle(PlayerPedId(), car, -1) Wait(300)`)
+  await F(1000)
+  equal(await lua('local car = GetVehiclePedIsIn(PlayerPedId(), true) DeleteEntity(car) return { IsPedInAnyVehicle(PlayerPedId(), false), math.abs(GetEntityCoords(PlayerPedId()).z - altura) < 0.01 }'), [false, true])
   // Longe de qualquer veículo, o F não faz nada.
   await lua('SetEntityCoords(PlayerPedId(), 190.0, 150.0, 30.0) Wait(100)')
   await F(500)
