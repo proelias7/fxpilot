@@ -116,6 +116,8 @@ const lua = async (code, more = {}) => (await run({ do: 'lua', code, ...more }))
 const equal = (got, want) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`esperava ${JSON.stringify(want)}, veio ${JSON.stringify(got)}`)
 }
+/** O que nenhum log do fxpilot diz: o nome do motor, nem simulador ou emulador. */
+const BANNED = /fiverunner|simulad|simulator|emulad|emulator|emulated/i
 const saldo = async () => (await call('db_query', { sql: "SELECT saldo FROM contas WHERE nome = 'Agente'" })).rows[0].saldo
 
 let failed = 0
@@ -300,8 +302,9 @@ await test('o console do servidor diz o que foi criado', async () => {
   const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
   const server = (await (await fetch('http://127.0.0.1:30925/logs/server?env=sim&raw=1', { headers })).json()).lines
   const notes = (await call('logs', { source: 'simulator', contains: 'skins_timed_grants', limit: 100 })).lines
+  const told = ['skins_timed_grants', 'não existe no banco real', 'faltando', 'O banco real não foi alterado']
   for (const lines of [server, notes]) {
-    if (!lines.some((line) => line.includes('skins_timed_grants') && line.includes('não existe no banco real') && line.includes('faltando'))) throw new Error(JSON.stringify(lines.slice(-20)))
+    if (!lines.some((line) => told.every((part) => line.includes(part)))) throw new Error(JSON.stringify(lines.slice(-20)))
   }
 })
 await test('GetFrameTime anda', async () => equal(await lua('Wait(0) local t = GetFrameTime() return t > 0 and t <= 0.1'), true))
@@ -793,7 +796,7 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
   await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
   equal((await page.world()).scene.game, true)
 })
-await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do emulador', async () => {
+await test('natives que guardam estado o devolvem, e o que não faz nada fica nas notas', async () => {
   equal(
     await lua(`
       DecorRegister('fx_nivel', 3)
@@ -803,7 +806,7 @@ await test('natives que guardam estado o devolvem, e o que não faz nada fica no
   )
   await lua('SetPlayerWantedLevel(PlayerId(), 0, false) SetPlayerWantedLevelNow(PlayerId(), false) SetVisualSettingFloat("a", 1.0) ClearAreaOfPeds(10.5, 20.5, 30.5, 5.0, 0)')
   const { lines } = await call('logs', { source: 'simulator', contains: 'SetVisualSettingFloat' })
-  equal([lines.length, lines[0].includes('FiveRunner')], [1, false])
+  equal([lines.length, BANNED.test(lines[0]), lines[0].includes('is not implemented'), lines[0].includes('returns zero values')], [1, false, true, true])
   equal((await call('logs', { source: 'client', contains: 'SetVisualSettingFloat' })).lines, [])
   equal((await call('logs', { source: 'simulator', contains: 'ClearAreaOfPeds' })).lines, [])
 })
@@ -1334,6 +1337,16 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
   equal(await mode(), 'game')
   await call('game_connect')
   equal(await mode(), 'emulator')
+})
+await test('nenhuma linha dos logs cita o motor nem se diz simulador ou emulador', async () => {
+  const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
+  const logs = {}
+  for (const name of ['server', 'client', 'client2', 'nui', 'nui2']) {
+    logs[name] = (await (await fetch(`http://127.0.0.1:30925/logs/${name}?env=sim&raw=1&limit=100000`, { headers })).json()).lines
+  }
+  logs.notes = (await call('logs', { source: 'simulator', limit: 100_000 })).lines
+  equal([logs.server.length > 0, logs.client.length > 0, logs.notes.length > 0], [true, true, true])
+  equal(Object.entries(logs).flatMap(([name, lines]) => lines.filter((line) => BANNED.test(line)).map((line) => `${name}: ${line}`)), [])
 })
 page?.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))

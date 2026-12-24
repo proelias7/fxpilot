@@ -82,6 +82,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Corrigido
 
+- Emulator: os logs de Server, Client e NUI e as notas não citam mais o nome do motor nem chamam o fxpilot de emulador; onde o motor escrevia o próprio nome (mensagens, rastros de erro e nomes internos), agora é `fxpilot`.
 - Interface: com os dois players no palco, F8 fora das telas abria o console dos dois. Agora abre só o do primeiro.
 - `game_lua` e o passo `lua` ficavam sem resposta quando o script devolvia uma tabela que o JSON não carrega (lista com nomes misturados, infinito). Agora ela volta como objeto, no jogo e no emulador.
 - Emulador: sem o mapa do GTA, `GetGroundZFor_3dCoord` respondia a própria altura perguntada, e quem procura o chão de cima para baixo (o spawn do ecco) deixava o personagem 10 m no ar. O chão agora é o de quem está em pé ali perto, ou a altura em que o script pediu a colisão; longe do que o jogo teria carregado, não há chão, como no jogo. `SetEntityCoords` e `CreatePed` põem os pés do ped na altura pedida quando ela é o chão.

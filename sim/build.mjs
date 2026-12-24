@@ -208,8 +208,10 @@ const fixes = {
   },
   transform(code, id) {
     if (!id.replaceAll('\\', '/').includes('/sim/engine/src/')) return null
-    // Quem usa o fxpilot não conhece o motor: nas mensagens e no banco, é o simulador. O crédito vai na licença.
-    code = code.replaceAll('MariaDB-FiveRunner', 'MariaDB-fxpilot').replaceAll("'version_comment', 'FiveRunner'", "'version_comment', 'fxpilot'").replaceAll('FiveRunner', 'the emulator')
+    // Quem usa o fxpilot não conhece o motor: nas mensagens, nos rastros de erro e no banco, é o fxpilot. O crédito vai na
+    // licença. Ficam o sal de 20 bytes do node.js e, em runtime.ts, o namespace de importação que o wasm exige.
+    code = code.replaceAll('FiveRunner', 'fxpilot').replaceAll('FIVERUNNER', 'FXPILOT').replaceAll('Fiverunner', 'Fxpilot')
+    if (!id.replaceAll('\\', '/').endsWith('/core/lua/runtime.ts')) code = code.replace(/(?:fiverunner){1,2}/g, (name) => (name === 'fiverunner' ? 'fxpilot' : name))
     return { code: fixed(code, id), map: null }
   },
 }
