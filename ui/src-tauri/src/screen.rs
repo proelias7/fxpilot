@@ -44,6 +44,12 @@ pub fn requested() -> Option<(PathBuf, String)> {
 /// Abre a tela e vive até a entrada fechar: o simulador morreu. Na saída vai uma linha de JSON com o número da
 /// janela e, depois, uma a cada vez que ela ganha ou perde o teclado.
 pub fn run(profile: PathBuf, browser_args: &str) -> Result<(), Box<dyn std::error::Error>> {
+    // Quem abriu o fxpilot pode ser outro programa de WebView2, que passa estas variáveis adiante. Mesmo vazias elas
+    // valem mais do que o que se pede aqui: a tela cairia na pasta da janela do fxpilot, e o WebView2 a recusa.
+    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("WEBVIEW2_")) {
+        // SAFETY: na partida, antes de qualquer outra thread.
+        unsafe { std::env::remove_var(name) };
+    }
     let events = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title(TITLE)
