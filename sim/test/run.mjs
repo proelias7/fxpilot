@@ -654,6 +654,63 @@ await test('sprites, markers com textura e textos chegam à tela como o script p
   equal((await call('logs', { source: 'simulator', contains: 'nao/existe.png' })).lines.length, 1)
   if (process.env.SIM_SHOTS) writeFileSync(join(process.env.SIM_SHOTS, 'desenhos.jpg'), Buffer.from((await call('game_screenshot')).data, 'base64'))
 })
+await test('uma página de CreateDui aparece onde o script a desenha, atrás de quem está na frente, e recebe mensagens e cliques', async () => {
+  const [size, handle] = await lua(`
+    SetGameplayCamRelativeHeading(0.0)
+    _G.Dito = {}
+    RegisterNUICallback('tela', function(dados, cb) _G.Dito[#_G.Dito + 1] = dados cb('ok') end)
+    local dui = CreateDui('nui://controles/web/tela.html', 256, 128)
+    _G.Dui = dui
+    CreateRuntimeTextureFromDuiHandle(CreateRuntimeTxd('Telas'), 'tela', GetDuiHandle(dui))
+    local o, h = GetEntityCoords(PlayerPedId()), math.rad(GetEntityHeading(PlayerPedId()))
+    local frente, direita = vector3(-math.sin(h), math.cos(h), 0.0), vector3(math.cos(h), math.sin(h), 0.0)
+    local function canto(a, b) return o + frente * 2.0 + direita * a * 2.0 + vector3(0.0, 0.0, b) end
+    _G.Parede = true
+    CreateThread(function()
+      while _G.Dui do
+        if _G.Parede then
+          local a, b, c, d = canto(-1.0, 1.0), canto(1.0, 1.0), canto(1.0, -1.0), canto(-1.0, -1.0)
+          DrawSpritePoly(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, 255, 255, 255, 255, 'telas', 'tela', 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0)
+          DrawSpritePoly(a.x, a.y, a.z, c.x, c.y, c.z, d.x, d.y, d.z, 255, 255, 255, 255, 'telas', 'tela', 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0)
+        else
+          DrawSprite('telas', 'tela', 0.8, 0.25, 0.2, 0.2, 0.0, 255, 255, 255, 255)
+        end
+        Wait(0)
+      end
+    end)
+    Wait(300)
+    return { GetTextureResolution('telas', 'tela'), GetDuiHandle(dui) }`)
+  equal([size.x, size.y, handle !== ''], [256, 128, true])
+  /** As cores da captura em alguns pontos dela, em frações da tela: verde, vermelho ou o que houver do mundo. */
+  const colors = async (name, ...points) => {
+    const { data } = await call('game_screenshot')
+    if (process.env.SIM_SHOTS) writeFileSync(join(process.env.SIM_SHOTS, `${name}.jpg`), Buffer.from(data, 'base64'))
+    return page.evaluate(`fetch('data:image/jpeg;base64,${data}').then(async (r) => {
+      const image = await createImageBitmap(await r.blob())
+      const g = new OffscreenCanvas(image.width, image.height).getContext('2d')
+      g.drawImage(image, 0, 0)
+      return ${JSON.stringify(points)}.map(([x, y]) => {
+        const [r, green, b] = g.getImageData(Math.round(x * image.width), Math.round(y * image.height), 1, 1).data
+        return green > 150 && r < 60 && b < 120 ? 'verde' : r > 200 && green < 60 && b < 60 ? 'vermelho' : 'mundo'
+      })
+    })`)
+  }
+  const at = (a, b) => lua(`
+    local o, h = GetEntityCoords(PlayerPedId()), math.rad(GetEntityHeading(PlayerPedId()))
+    local p = o + vector3(-math.sin(h), math.cos(h), 0.0) * 2.0 + vector3(math.cos(h), math.sin(h), 0.0) * ${a} + vector3(0.0, 0.0, ${b})
+    local _, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { x, y }`)
+  const chest = await lua('local p = GetPedBoneCoords(PlayerPedId(), 24818, 0.0, 0.0, 0.0) local _, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { x, y }')
+  // Perto de cada canto, no meio de cada lado e no peito do player, que está na frente.
+  equal(await colors('dui-parede', await at(-1.9, 0.9), await at(1.9, 0.9), await at(1.9, -0.9), await at(-1.9, -0.9), chest, await at(-2.3, 0.5)), ['verde', 'verde', 'verde', 'verde', 'mundo', 'mundo'])
+  const told = async (code) => lua(`${code} local n = #_G.Dito + 1 for _ = 1, 100 do if _G.Dito[n] then break end Wait(20) end return _G.Dito[#_G.Dito] or false`)
+  equal(await told("SendDuiMessage(_G.Dui, json.encode({ classe = 'vidro' }))"), { classe: 'vidro', lado: [256, 128] })
+  equal(await told("SendDuiMouseMove(_G.Dui, 40, 90) SendDuiMouseDown(_G.Dui, 'left') SendDuiMouseUp(_G.Dui, 'left')"), { clique: [40, 90] })
+  // Sem fundo, a página deixa ver o mundo atrás dela.
+  await lua('_G.Parede = false Wait(700)')
+  equal(await colors('dui-vidro', [0.8, 0.25], [0.8, 0.18], [0.6, 0.25]), ['vermelho', 'mundo', 'mundo'])
+  equal(await lua("local antes = IsDuiAvailable(_G.Dui) DestroyDui(_G.Dui) local depois = IsDuiAvailable(_G.Dui) _G.Dui = nil Wait(200) return { antes, depois }"), [1, false])
+  equal(await page.evaluate("document.querySelectorAll('iframe.dui').length"), 0)
+})
 await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {
   equal((await page.world()).scene.game, true)
   const [x, y] = await lua(`

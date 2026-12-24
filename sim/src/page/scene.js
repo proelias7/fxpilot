@@ -1,5 +1,6 @@
 // O que a câmera vê, a do jogo ou a de um script: o chão (ground.js), as paredes dos mapas das resources, bonecos
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
+import { isDui, showDui } from './duis.js'
 import { drawFigure, hsl } from './figure.js'
 import { drawItem, layered } from './hud.js'
 import { markerLayers } from './markers.js'
@@ -42,6 +43,8 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     return [c[0] * dx + c[3] * dy + c[6] * dz, c[2] * dx + c[5] * dy + c[8] * dz, c[1] * dx + c[4] * dy + c[7] * dz]
   }
   const put = ([right, up, ahead]) => [width / 2 + (right / ahead) * zoom, height / 2 - (up / ahead) * zoom]
+  /** Como `put`, ainda por dividir pela distância: é o que torce uma página até o lugar dela. */
+  const lens = ([right, up, ahead]) => [(width / 2) * ahead + right * zoom, (height / 2) * ahead - up * zoom, ahead]
   const NEAREST = 0.08
   /** Traça um polígono do mundo, sem a parte dele que está atrás da câmera; false se não sobra nada. */
   const trace = (points) => {
@@ -108,6 +111,11 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
   for (const { points, rise = 0, color, image, uv } of areas) {
     const base = []
     for (let i = 0; i < points.length; i += 3) base.push(points.slice(i, i + 3))
+    if (isDui(image)) {
+      const seen = base.map((point) => see(...point))
+      if (seen.every((p) => p[2] >= NEAREST)) showDui(g, image, seen.map(lens), [0, 2, 4].map((i) => uv.slice(i, i + 2)), color[3] / 255)
+      continue
+    }
     const picture = pictureOf(image, arrived)
     if (picture !== undefined) {
       const seen = base.map((point) => see(...point))
@@ -180,7 +188,7 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
 
   // Do mais longe para o mais perto: paredes, objetos, carros e peds.
   const layers = actors.map((actor) => ({ far: see(actor.x, actor.y, actor.z)[2], draw: () => drawActor(actor) }))
-  layers.push(...markerLayers(g, markers, { camera, floor, zoom, see, put, nearest: NEAREST, arrived }))
+  layers.push(...markerLayers(g, markers, { camera, floor, zoom, see, put, lens, nearest: NEAREST, arrived }))
   const feet = (plan?.at[2] ?? floor)
   for (let i = 0; i < walls.length; i += 4) {
     const [x1, y1, x2, y2] = [walls[i], walls[i + 1], walls[i + 2], walls[i + 3]]
