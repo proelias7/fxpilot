@@ -6,8 +6,8 @@ export const inTauri = "__TAURI_INTERNALS__" in window;
 // A janela "draw" é a folha que fica por cima do game encaixado enquanto o usuário desenha.
 const windowLabel: string | undefined = inTauri ? (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label : undefined;
 export const isDrawWindow = windowLabel === "draw";
-/** As janelas "actions-1" e "actions-2" são os ícones por cima do game de cada jogador. */
-export const actionsPlayer: Player | null = windowLabel === "actions-1" ? 1 : windowLabel === "actions-2" ? 2 : null;
+/** As janelas "actions-1" a "actions-4" são os ícones por cima do game de cada jogador. */
+export const actionsPlayer = windowLabel?.startsWith("actions-") ? (Number(windowLabel.slice(8)) as Player) : null;
 
 type Info = { url: string; token: string };
 let info: Promise<Info> | undefined;
@@ -60,15 +60,20 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
 
 export type ProcState = { running: boolean; owned: boolean };
 export type ClientState = ProcState & { loaded?: boolean };
+/** `players`: quem está dentro do emulador. `max_players` falta em daemon de quando eram só dois. */
+export type SimState = ProcState & { players?: Player[]; max_players?: number };
 /** `client2` (segunda instância do FiveM) falta em daemon antigo. */
-export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] }; mode?: Mode };
+export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: SimState; mode?: Mode };
 /** Emulator: o emulador. Game: o banco, o servidor e o FiveM de verdade. */
 export type Mode = "emulator" | "game";
 export type Proc = Exclude<keyof Status, "mode">;
-export type Player = 1 | 2;
+/** No Game são dois; no emulador, até quatro. */
+export type Player = 1 | 2 | 3 | 4;
 export type Target = Proc | "all";
 export type Action = "start" | "stop" | "restart";
-export type Source = "server" | "client" | "nui" | "client2" | "nui2";
+/** O log do servidor, ou o do client e o das NUIs de um jogador; os do jogador 1 não levam número. */
+export type Source = "server" | "client" | "nui" | `${"client" | "nui"}${2 | 3 | 4}`;
+export const sourcePlayer = (source: Source) => (Number(source.match(/\d$/)?.[0]) || 1) as Player;
 /** De onde vem o log e para onde vai o comando: o servidor e o FiveM de verdade, ou o simulador. */
 export type Env = "game" | "sim";
 export type LogPage = { lines: string[]; cursor: number };
@@ -101,7 +106,7 @@ export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST")
 
 /** Comando no console do servidor (`env`: de verdade ou simulado) ou, nas abas de client, no F8 do jogador. */
 export const sendCommand = (command: string, env: Env, source: Source) =>
-  call<{ output?: string }>(source === "server" ? `/command?env=${env}` : `/client-command?env=${env}&player=${source === "client2" ? 2 : 1}`, "POST", { command });
+  call<{ output?: string }>(source === "server" ? `/command?env=${env}` : `/client-command?env=${env}&player=${sourcePlayer(source)}`, "POST", { command });
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export const dockGame = (player: Player, rect: Rect) => invoke<void>("dock_game", { player, rect });

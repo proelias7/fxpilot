@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, openActions, setSimView, undockScreen } from "./api";
 import { Icon, Tool } from "./Icon";
 
@@ -15,8 +15,16 @@ function rectOf(area: HTMLElement): Rect {
 type Props = {
   player: Player;
   up: boolean;
-  /** Os botões que escolhem de quem é a tela: ficam no primeiro lugar do palco. */
-  picker?: ReactNode;
+  /** Entrando agora, a pedido da lateral. */
+  entering: boolean;
+  /** O primeiro do palco: é dele o F8 apertado fora das telas. */
+  first: boolean;
+  /** Quem mais está no emulador, para trocar de um para o outro com a tela expandida. */
+  players: Player[];
+  /** Ocupa o preview inteiro, sozinho? */
+  expanded: boolean;
+  /** Expande a tela de um jogador; null volta a dividir o preview. */
+  onExpand: (player: Player | null) => void;
   onNotice: (text: string, error: boolean) => void;
 };
 
@@ -24,14 +32,15 @@ type Props = {
  * Lugar de um jogador do emulador no palco. A tela dele é uma janela do próprio emulador, com as NUIs de verdade sobre o
  * mundo dele (sim/src/page/root.js): aqui ela só ganha lugar, e o mouse e o teclado vão do Windows direto para ela.
  */
-export default function SimSlot({ player, up, picker, onNotice }: Props) {
+export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, onNotice }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [read, setScreen] = useState<SimScreen | null | undefined>(undefined);
   // Parado, a última leitura não vale mais.
   const screen = up ? read : null;
   const hosted = screen?.window ?? null;
-  const [joining, setJoining] = useState(false);
+  const [clicked, setJoining] = useState(false);
+  const joining = clicked || entering;
   // Quem clicou para entrar quer jogar: a tela já recebe o teclado. Quando é o agente que entra, ele fica onde está.
   const keyboard = useRef(false);
   const placeRef = useRef(() => {});
@@ -94,7 +103,6 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
   }, [hosted, player, onNotice]);
 
   // F8 fora da tela (na lateral, nos logs) abre o console do primeiro jogador do palco e leva o teclado para ele.
-  const first = picker !== undefined;
   useEffect(() => {
     if (!inTauri || !first || hosted === null) return;
     const onKey = (e: KeyboardEvent) => {
@@ -113,7 +121,7 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
 
   return (
     <section className="slot sim-slot" aria-label={`Player ${player}`} data-player={player} data-docked={screen ? "" : undefined} data-playing={screen?.playing || undefined}>
-      <header className="bar">
+      <header className="bar" onDoubleClick={(e) => players.length > 1 && !(e.target as Element).closest("button, .sim-coords") && onExpand(expanded ? null : player)}>
         <span className="slot-name" title={`Player ${player}`}>
           <Icon name="player" />
           {player}
@@ -153,7 +161,15 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
           </>
         )}
         <span className="sim-tools">
-          {picker}
+          {expanded && players.length > 1 && (
+            <span className="tools" role="group" aria-label="Player on screen">
+              {players.map((n) => (
+                <Tool key={n} label={`Player ${n}`} pressed={n === player} onClick={() => onExpand(n)}>
+                  {n}
+                </Tool>
+              ))}
+            </span>
+          )}
           <span className="tools" role="group" aria-label="View">
             <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer" pressed={follow} disabled={!screen} onClick={() => choose({ follow: true })}>
               <Icon name="camera" />
@@ -162,7 +178,7 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
               <Icon name="map" />
             </Tool>
             <Tool label="City" hint="the whole map" disabled={!screen} onClick={() => choose({ city: true })}>
-              <Icon name="fit" />
+              <Icon name="globe" />
             </Tool>
           </span>
           <span className="tools">
@@ -170,10 +186,23 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
               <Icon name="layers" />
             </Tool>
           </span>
+          {players.length > 1 && (
+            <span className="tools">
+              <Tool label={expanded ? "Show all players" : `Expand player ${player}`} onClick={() => onExpand(expanded ? null : player)}>
+                <Icon name={expanded ? "shrink" : "expand"} />
+              </Tool>
+            </span>
+          )}
         </span>
       </header>
       <div ref={areaRef} className="slot-area">
-        {screen === null && (
+        {!screen && entering && (
+          <div className="stage-empty">
+            <span className="spinner" />
+            <p>Player {player} is joining…</p>
+          </div>
+        )}
+        {screen === null && !entering && (
           <div className="stage-empty">
             <h2>{up ? `Player ${player} is not in the emulator` : "Emulator stopped"}</h2>
             <p>Your scripts run here without FiveM, on a copy of your database.</p>

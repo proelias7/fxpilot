@@ -57,12 +57,14 @@ struct Original {
     rect: [i32; 4],
 }
 
-/// Jogador 1 (FiveM normal) ou 2 (segunda instância, `-cl2`), como a interface manda.
+/// Jogador 1 (FiveM normal) ou 2 (segunda instância, `-cl2`), como a interface manda. O 3 e o 4 só existem no emulador.
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(try_from = "u8")]
 enum Player {
     One,
     Two,
+    Three,
+    Four,
 }
 
 impl TryFrom<u8> for Player {
@@ -71,18 +73,22 @@ impl TryFrom<u8> for Player {
         match n {
             1 => Ok(Self::One),
             2 => Ok(Self::Two),
+            3 => Ok(Self::Three),
+            4 => Ok(Self::Four),
             _ => Err(format!("unknown player {n}")),
         }
     }
 }
 
 impl Player {
-    const ALL: [Player; 2] = [Player::One, Player::Two];
+    const ALL: [Player; 4] = [Player::One, Player::Two, Player::Three, Player::Four];
 
     fn state_file(self) -> PathBuf {
         std::env::temp_dir().join(match self {
             Self::One => "fxpilot-dock.json",
             Self::Two => "fxpilot-dock-2.json",
+            Self::Three => "fxpilot-dock-3.json",
+            Self::Four => "fxpilot-dock-4.json",
         })
     }
 }
@@ -107,6 +113,9 @@ unsafe fn is_second_client(window: HWND) -> bool {
 
 /// Janela do game do jogador. "grcWindow" é a classe da janela do GTA V / FiveM, igual nas duas instâncias.
 fn find_game(player: Player) -> Option<HWND> {
+    if !matches!(player, Player::One | Player::Two) {
+        return None;
+    }
     let mut last = None;
     // Limite: as janelas podem mudar durante a leitura.
     for _ in 0..50 {
@@ -120,11 +129,11 @@ fn find_game(player: Player) -> Option<HWND> {
 }
 
 /// Um estado por jogador.
-struct PerPlayer<T>([Mutex<Option<T>>; 2]);
+struct PerPlayer<T>([Mutex<Option<T>>; Player::ALL.len()]);
 
 impl<T> PerPlayer<T> {
     fn new() -> Self {
-        Self([Mutex::new(None), Mutex::new(None)])
+        Self(Player::ALL.map(|_| Mutex::new(None)))
     }
 
     fn of(&self, player: Player) -> &Mutex<Option<T>> {
@@ -481,12 +490,14 @@ const ACTIONS_MARGIN: f64 = 8.0;
 
 /// Jogadores cuja janela de ícones já pintou: antes disso ela apareceria vazia.
 #[derive(Default)]
-struct ActionsReady(Mutex<[bool; 2]>);
+struct ActionsReady(Mutex<[bool; Player::ALL.len()]>);
 
 fn actions_label(player: Player) -> &'static str {
     match player {
         Player::One => "actions-1",
         Player::Two => "actions-2",
+        Player::Three => "actions-3",
+        Player::Four => "actions-4",
     }
 }
 
@@ -796,7 +807,7 @@ fn undock_game(app: AppHandle, player: Player) {
 
 /// A tela do emulador que está no palco, de cada jogador.
 #[derive(Default)]
-struct Screens(Mutex<[Option<isize>; 2]>);
+struct Screens(Mutex<[Option<isize>; Player::ALL.len()]>);
 
 /// Encaixa a tela de um jogador simulado (`rect` a partir da área interna, em pixels físicos).
 #[tauri::command]
@@ -973,7 +984,7 @@ pub fn run() {
                     restore(window.app_handle(), player);
                 }
                 undock_screens(window.app_handle());
-                for label in ["draw", actions_label(Player::One), actions_label(Player::Two)] {
+                for label in Player::ALL.map(actions_label).into_iter().chain(["draw"]) {
                     if let Some(overlay) = window.app_handle().get_webview_window(label) {
                         let _ = overlay.destroy();
                     }

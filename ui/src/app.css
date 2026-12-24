@@ -15,6 +15,8 @@
   --brand: var(--accent);
   --player1: #6cb6ff;
   --player2: #c39bff;
+  --player3: #4fd1c5;
+  --player4: #ff8fc7;
   --up: #5fd39a;
   --down: #667075;
   --error: #ff7b8a;
@@ -148,7 +150,7 @@ input {
   padding: 0 4px;
 }
 
-.side[data-collapsed] .proc {
+.side[data-collapsed] :is(.proc, .add) {
   padding: 0 8px;
 }
 
@@ -166,6 +168,7 @@ input {
   padding: 0 4px;
   background: var(--panel);
   border-bottom: 1px solid var(--line-2);
+  user-select: none;
 }
 
 .icon {
@@ -280,7 +283,40 @@ input {
   flex: 1;
   gap: 9px;
   min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--muted);
+  text-align: left;
+}
+
+button.proc-id {
+  cursor: pointer;
+}
+
+/* No preview inteiro: a linha fica marcada com a cor dele. */
+.proc:has(> .proc-id[aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--who) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--who);
+}
+
+.add {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.add:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
 }
 
 .proc[data-up] .proc-id {
@@ -301,6 +337,14 @@ input {
 
 [data-player="2"] {
   --who: var(--player2);
+}
+
+[data-player="3"] {
+  --who: var(--player3);
+}
+
+[data-player="4"] {
+  --who: var(--player4);
 }
 
 .proc-icon {
@@ -434,24 +478,56 @@ button:disabled {
   color: var(--error);
 }
 
-/* Palco: um lugar por jogador. Com dois, ficam lado a lado, ou empilhados se o palco for estreito. */
+/* Palco: de um a quatro lugares, com uma divisória em cada vão (Stage.tsx). */
 .stage {
-  container-type: size;
+  position: relative;
   flex: 1;
   min-width: 0;
+  background: var(--ground);
 }
 
-.slots {
+.cell {
+  position: absolute;
   display: flex;
-  height: 100%;
 }
 
-/* A parte de cada jogador vem da divisória (SlotSplit.tsx). */
-.slot:has(+ .slot-split) {
-  flex-grow: var(--first, 50);
+.divider {
+  position: absolute;
+  cursor: col-resize;
+  touch-action: none;
 }
 
-.slot-split + .slot {
+.divider[aria-orientation="horizontal"] {
+  cursor: row-resize;
+}
+
+.divider::before {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  background: var(--line-2);
+  transition: inset 150ms, background-color 150ms;
+}
+
+.divider[aria-orientation="horizontal"]::before {
+  inset: 3px 0;
+}
+
+.divider:is(:hover, :active, :focus-visible)::before {
+  inset: 0 2px;
+  background: var(--accent);
+}
+
+.divider[aria-orientation="horizontal"]:is(:hover, :active, :focus-visible)::before {
+  inset: 2px 0;
+}
+
+.divider:focus-visible {
+  outline: none;
+}
+
+/* O game encaixa em 16:9, centralizado na área do lugar. */
+.slot {
   flex-grow: calc(100 - var(--first, 50));
 }
 
@@ -600,24 +676,6 @@ button:disabled {
 @container (max-width: 480px) {
   .sim-coords {
     display: none;
-  }
-}
-
-@container (max-aspect-ratio: 1 / 1) {
-  .slots {
-    flex-direction: column;
-  }
-
-  .slot-split {
-    cursor: row-resize;
-  }
-
-  .slot-split::before {
-    inset: 3px 0;
-  }
-
-  .slot-split:is(:hover, :active, :focus-visible)::before {
-    inset: 2px 0;
   }
 }
 
@@ -916,6 +974,10 @@ html[data-view] #root {
   max-width: 44ch;
   padding: 16px;
   text-align: center;
+}
+
+.stage-empty > .spinner {
+  display: inline-block;
 }
 
 .stage-empty h2 {

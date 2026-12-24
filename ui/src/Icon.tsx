@@ -27,12 +27,15 @@ const ICONS = {
     </>
   ),
   sidebar: <path d="M2.5 3.5h11v9h-11zM6 3.5v9" />,
-  split: <path d="M2.5 3.5h11v9h-11zM8 3.5v9" />,
   keyboard: <path d="M2.5 4.5h11a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM4.2 7h.01M6.7 7h.01M9.3 7h.01M11.8 7h.01M5.5 9.3h5" />,
   layers: <path d="M8 2l5.8 3L8 8 2.2 5zM2.2 8L8 11l5.8-3M2.2 11L8 14l5.8-3" />,
   camera: <path d="M2.5 4.5h6a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM9.5 7.3l4.5-2.3v6L9.5 8.7" />,
   map: <path d="M2 4l4-1.5L10 4l4-1.5V12l-4 1.5L6 12l-4 1.5zM6 2.5V12M10 4v9.5" />,
-  fit: <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />,
+  globe: <path d="M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 1 0 8 2.2zM2.2 8h11.6M8 2.2c3.2 3.4 3.2 8.2 0 11.6M8 2.2c-3.2 3.4-3.2 8.2 0 11.6" />,
+  expand: <path d="M9.5 2.5h4v4M13.5 2.5l-4.2 4.2M6.5 13.5h-4v-4M2.5 13.5l4.2-4.2" />,
+  shrink: <path d="M13.3 6.7h-4v-4M9.3 6.7l4.2-4.2M2.7 9.3h4v4M6.7 9.3l-4.2 4.2" />,
+  add: <path d="M8 3.5v9M3.5 8h9" />,
+  remove: <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />,
   warning: <path d="M8 2.5l6 10.7H2zM8 6.7v3M8 11.4h.01" />,
   detach: <path d="M9.5 2.5h4v4M13.5 2.5L8 8M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />,
 } satisfies Record<string, ReactNode>;
