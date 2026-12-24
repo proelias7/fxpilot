@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Action, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, sendCommand } from "./api";
+import { Action, DaemonDown, Player, Source, Proc, Status, Target, control, getLogs, getStatus, openDbEditor, reviveDaemon, sendCommand } from "./api";
 import GameActions from "./GameActions";
 import GameSlot from "./GameSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
@@ -73,6 +73,10 @@ function ActionButton({ action, name, busy, onRun }: { action: Action; name: str
   );
 }
 
+// Leituras seguidas (uma a cada 2 s) sem resposta até avisar e até tentar subir o daemon de novo.
+const MISSES_OFFLINE = 2;
+const MISSES_REVIVE = 5;
+
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [offline, setOffline] = useState<string | null>(null);
@@ -115,13 +119,32 @@ export default function App() {
   // Marca a rolagem feita pelo código, para o onScroll não a confundir com a do usuário.
   const autoScroll = useRef(false);
 
+  // Muda quando o daemon volta depois de cair: o log dele recomeça do zero e o cursor antigo não serve.
+  const [daemonRun, setDaemonRun] = useState(0);
+
   // Estado dos processos.
   useEffect(() => {
     let live = true;
+    let misses = 0;
     const tick = () =>
       getStatus()
-        .then((s) => live && (setStatus(s), setOffline(null)))
-        .catch((e) => live && setOffline(String(e.message ?? e)));
+        .then((s) => {
+          if (!live) return;
+          if (misses >= MISSES_OFFLINE) {
+            setDaemonRun((n) => n + 1);
+            setNotice({ text: "The fxpilot daemon had stopped and is running again. Start whatever shows as stopped.", error: false });
+          }
+          misses = 0;
+          setStatus(s);
+          setOffline(null);
+        })
+        .catch((e) => {
+          if (!live) return;
+          if (e instanceof DaemonDown && ++misses < MISSES_OFFLINE) return;
+          setOffline(String(e.message ?? e));
+          // Só uma vez por queda, e com folga: um fxpilot de outra versão pode estar trocando o daemon agora.
+          if (misses === MISSES_REVIVE) reviveDaemon();
+        });
     tick();
     const id = setInterval(tick, 2000);
     return () => {
@@ -152,7 +175,7 @@ export default function App() {
       live = false;
       clearInterval(id);
     };
-  }, [source]);
+  }, [source, daemonRun]);
 
   const needle = filter.trim().toLowerCase();
   const shown = lines.filter((l) => {
@@ -197,13 +220,16 @@ export default function App() {
   const onDocked = useCallback((player: Player, on: boolean) => setDocked((old) => (old[player] === on ? old : { ...old, [player]: on })), []);
   const onNotice = useCallback((text: string, error: boolean) => setNotice({ text, error }), []);
 
+  // Sem daemon ninguém sabe o que está rodando: a lateral não repete o último estado lido. Só o palco segue
+  // com ele, para não desencaixar o game de uma queda curta do daemon.
+  const known = offline ? null : status;
   const player1Up = status?.client.running ?? false;
   const player2Up = status?.client2?.running ?? false;
   // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
   const showPlayer2 = player2Up || starting2;
   const sources = player2Up || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
-  const allUp = !!status && MAIN.every((id) => status[id].running);
-  const anyUp = !!status && PROCS.some(({ id }) => status[id]?.running);
+  const allUp = !!known && MAIN.every((id) => known[id].running);
+  const anyUp = !!known && PROCS.some(({ id }) => known[id]?.running);
   const isClientLog = source === "client" || source === "client2";
 
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
@@ -230,7 +256,11 @@ export default function App() {
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
           {offline ? `No response from the fxpilot daemon: ${offline}` : notice!.text}
-          {!offline && (
+          {offline ? (
+            <button className="link" onClick={reviveDaemon}>
+              Start it again
+            </button>
+          ) : (
             <button className="link" onClick={() => setNotice(null)}>
               Close
             </button>
@@ -248,9 +278,9 @@ export default function App() {
         <aside className="side" aria-label="Processes">
           <ul className="procs">
             {PROCS.map(({ id, label }) => {
-              const p = status?.[id];
+              const p = known?.[id];
               // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
-              const state = !p ? "…" : !p.running ? "stopped" : p.owned || id === "client" || id === "client2" ? "running" : "running, external";
+              const state = !p ? (offline ? "unknown" : "…") : !p.running ? "stopped" : p.owned || id === "client" || id === "client2" ? "running" : "running, external";
               // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
               const waitsPlayer1 = id === "client2" && !player1Up;
               return (
@@ -275,13 +305,13 @@ export default function App() {
             })}
           </ul>
           <div className="side-actions">
-            <button className="btn" disabled={busy !== null || !status} onClick={() => run("all", allUp ? "restart" : "start")}>
+            <button className="btn" disabled={busy !== null || !known} onClick={() => run("all", allUp ? "restart" : "start")}>
               {busy ? "Please wait…" : allUp ? "Restart all" : "Start all"}
             </button>
             <button className="btn" disabled={busy !== null || !anyUp} onClick={() => run("all", "stop")}>
               Stop all
             </button>
-            <button className="btn wide" disabled={!status?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
+            <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
               <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
                 <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
                 <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
@@ -294,7 +324,7 @@ export default function App() {
 
         <main className="stage">
           <div className="slots">
-            <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !status} onStart={() => run("client", "start")} onDocked={onDocked} />
+            <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onDocked={onDocked} />
             {showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onDocked={onDocked} />}
           </div>
         </main>

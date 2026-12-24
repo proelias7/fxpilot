@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
@@ -23,6 +24,19 @@ const CORE_EXE: &str = "fxpilot.exe";
 const UI_EXE: &str = "fxpilot-ui.exe";
 /// Intervalo mínimo entre duas consultas ao release, em segundos.
 const INTERVAL: u64 = 6 * 60 * 60;
+
+/// Ligado pelo `daemon --no-update`.
+static NO_UPDATE: AtomicBool = AtomicBool::new(false);
+
+/// Desliga a atualização neste processo.
+pub fn disable() {
+    NO_UPDATE.store(true, Ordering::Relaxed);
+}
+
+/// Quem chamou pediu para não atualizar (variável de ambiente ou `--no-update`)?
+pub fn opted_out() -> bool {
+    NO_UPDATE.load(Ordering::Relaxed) || std::env::var_os("FXPILOT_NO_UPDATE").is_some()
+}
 
 /// Manifesto já validado do release (só sai de `parse_manifest`).
 #[derive(Deserialize)]
@@ -70,8 +84,8 @@ pub fn disabled_reason(cfg: &Config, exe: Option<&Path>) -> Option<&'static str>
     if !cfg!(windows) {
         return Some("updates are only available on Windows");
     }
-    if std::env::var_os("FXPILOT_NO_UPDATE").is_some() {
-        return Some("disabled by the FXPILOT_NO_UPDATE environment variable");
+    if opted_out() {
+        return Some("disabled by the FXPILOT_NO_UPDATE environment variable or --no-update");
     }
     if !cfg.update.auto {
         return Some("disabled by [update] auto = false in fxpilot.toml");

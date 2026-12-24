@@ -18,12 +18,23 @@ function daemon(): Promise<Info> {
   return info;
 }
 
+let restarting = false;
+/** Esquece o endereço do daemon: a próxima chamada passa pelo backend, que sobe o daemon se ele caiu. Não vale durante a atualização, que o derruba de propósito. */
+export const reviveDaemon = () => {
+  if (!restarting) info = undefined;
+};
+
+/** O daemon não atende (diferente de atender com erro). */
+export class DaemonDown extends Error {}
+
 async function call<T>(path: string, method = "GET", payload?: unknown): Promise<T> {
   const { url, token } = await daemon();
   const res = await fetch(url + path, {
     method,
     headers: { "x-fxpilot-token": token, ...(payload ? { "content-type": "application/json" } : {}) },
     body: payload ? JSON.stringify(payload) : undefined,
+  }).catch((e) => {
+    throw new DaemonDown(String(e?.message ?? e));
   });
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(body?.error ?? `the daemon answered ${res.status}`);
@@ -77,6 +88,12 @@ export const checkUpdate = () => call<UpdateInfo>("/update/check", "POST");
 export const downloadUpdate = () => call<UpdateInfo>("/update/download", "POST");
 // Fecha o daemon atual e abre a janela de novo: os dois sobem com os executáveis novos.
 export const restartApp = async () => {
-  await call("/shutdown", "POST").catch(() => {});
-  await invoke<void>("restart_app");
+  restarting = true;
+  try {
+    await call("/shutdown", "POST").catch(() => {});
+    await invoke<void>("restart_app");
+  } catch (e) {
+    restarting = false;
+    throw e;
+  }
 };

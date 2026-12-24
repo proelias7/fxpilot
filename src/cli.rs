@@ -18,11 +18,17 @@ use std::sync::Arc;
 pub struct Cli {
     pub config: PathBuf,
     pub command: String,
-    /// Só do `call`: a tool e os argumentos dela.
+    /// Do `call`, a tool e os argumentos dela; do `daemon`, as opções.
     pub rest: Vec<String>,
 }
 
-/// O primeiro posicional é o comando; o que vem depois só existe no `call`. `--config` vale em qualquer posição.
+/// `daemon`: solta o console (é como o atalho o abre).
+pub const DETACHED: &str = "--detached";
+/// `daemon`: não se atualiza. Substitui o FXPILOT_NO_UPDATE, que não atravessa o Explorer.
+pub const NO_UPDATE: &str = "--no-update";
+
+/// O primeiro posicional é o comando; o que vem depois só existe no `call` e no `daemon`. `--config` vale em
+/// qualquer posição.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli> {
     let mut config = PathBuf::from("fxpilot.toml");
     let mut command = None;
@@ -38,10 +44,11 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli> {
         }
     }
     let command = command.unwrap_or_else(|| "mcp".into());
-    if command != "call" && !rest.is_empty() {
+    let daemon_flags = command == "daemon" && rest.iter().all(|a| a == DETACHED || a == NO_UPDATE);
+    if command != "call" && !daemon_flags && !rest.is_empty() {
         bail!("argumento a mais depois de {command}: {}", rest.join(" "));
     }
-    if rest.len() > 2 {
+    if command == "call" && rest.len() > 2 {
         bail!(
             "call aceita a tool e um único JSON, mas vieram {} argumentos depois dela. O shell pode ter quebrado o JSON \
              (o Windows PowerShell 5.1 remove as aspas): use @arquivo ou - (stdin)",
@@ -175,6 +182,16 @@ mod tests {
         }
         assert_eq!(cli(&["--version"]).unwrap().command, "--version");
         assert!(cli(&["ui", "sobra"]).is_err());
+    }
+
+    #[test]
+    fn daemon_aceita_as_opcoes_do_atalho() {
+        let c = cli(&["--config", "a.toml", "daemon", "--detached", "--no-update"]).unwrap();
+        assert_eq!((c.command.as_str(), c.rest), ("daemon", vec![DETACHED.to_string(), NO_UPDATE.to_string()]));
+        assert!(cli(&["daemon", "--detached", "--detached", "--no-update"]).is_ok());
+        assert!(cli(&["daemon", "sobra"]).is_err());
+        assert!(cli(&["daemon", "--detached", "sobra"]).is_err());
+        assert!(cli(&["ui", "--detached"]).is_err());
     }
 
     #[test]
