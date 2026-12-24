@@ -94,6 +94,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 ### Corrigido
 
 - Emulator: os logs de Server, Client e NUI e as notas não citam mais o nome do motor nem chamam o fxpilot de emulador; onde o motor escrevia o próprio nome (mensagens, rastros de erro e nomes internos), agora é `fxpilot`.
+- Emulador: o noclip funciona como no jogo: quem o script esconde some de verdade (na tela dos outros players também), a câmera atravessa as paredes e acompanha qualquer velocidade, o W e o S andam igual e o chão fica parado lá embaixo.
+- Emulador: players perto um do outro pisam sempre no mesmo chão, também quando um é teleportado na altura dos pés do outro, e desligar o noclip no ar cai no chão que se vê.
 - Emulador: um player que saía continuava rodando escondido, com os scripts e a memória dele, e cada saída e volta somava mais uns 150 MB. Agora ele para, e a memória volta.
 - Emulador: o mapa por onde o player já passou fica na memória só enquanto aparece na tela, e o chão é desenhado pela placa de vídeo.
 - Emulador: o lixo que os scripts deixam ao carregar é limpo na hora, e a memória do emulador cresce menos. O Node também guarda menos memória de sobra.

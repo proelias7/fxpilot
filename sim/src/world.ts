@@ -55,6 +55,8 @@ const PACES = [1.4, 1.4, 5, 7]
 const NEARBY = 30
 /** Sem mapa, dois players tão perto assim, em metros, pisam no mesmo chão; mais longe, ele pode ter subido ou descido. */
 const TOGETHER = 15
+/** Diferença de altura, em metros, que ainda é o mesmo chão: mais que isto é outro andar. */
+const LEVELS = 1.5
 /** Até quantos metros do chão algo solto se assenta nele, e a velocidade com que cai, em m/s. */
 const [SETTLES, SINKS] = [1.2, 4]
 /** Os veículos que não ficam no chão. */
@@ -146,8 +148,20 @@ export class Body {
   /** O que SetRunSprintMultiplierForPlayer pôs. */
   #sprint = 1
   #frame = 0
+  /** Um voo sem colisão: onde e de que chão saiu, e em quantos frames andou. */
+  #flight: { readonly x: number; readonly y: number; readonly floor: number; moved: number } | undefined
+  /** A queda de quem desligou o voo no ar: o chão em que vai pousar, e a altura do ped no último frame. */
+  #landing: { readonly floor: number; z: number } | undefined
+  /** A altura em que um script pôs o ped sem chão conhecido: pode ser a dos pés, e ele estar enterrado. */
+  #unsure: number | undefined
+  /** Se o chão dele vem de um mapa. */
+  #known = false
   /** O chão embaixo do player, se ele está no ar. */
   #under: number | undefined
+  /** O chão desenhado, onde o player ou o carro dele estava no último frame e, voando, o chão embaixo dele. */
+  #plane = 0
+  #at: Vec3 | undefined
+  #aloft: number | undefined
   #last = 0
   /** Duração do último frame. */
   #seconds = 1 / 60
@@ -217,12 +231,15 @@ export class Body {
   /** Como o player está, para os outros clients. */
   get posture(): Posture {
     const ped = this.#world.playerPed
-    return { under: this.#under, floor: loose(ped) && ped.vehicle === undefined ? this.floor : undefined, hidden: !ped.visible }
+    const floor = loose(ped) && ped.vehicle === undefined ? this.floor : undefined
+    return { at: [ped.x, ped.y], under: this.#under, floor, known: this.#known, unsure: this.#unsure === ped.z, hidden: !ped.visible }
   }
 
-  /** O chão do player: o que ele pisa ou, no ar, o que está embaixo dele. */
+  /** O chão do player: o que ele pisa ou, no ar, o que está embaixo dele. Voando, o que ficou lá embaixo. */
   get floor(): number {
-    return this.#under ?? this.#world.playerPed.z - PED_HEIGHT
+    const ped = this.#world.playerPed
+    const aloft = (ped.vehicle ?? ped).collision ? undefined : this.#aloft
+    return aloft ?? this.#under ?? ped.z - PED_HEIGHT
   }
 
   /** Se o ped do player está caindo. */
@@ -292,6 +309,7 @@ export class Body {
     }
     const mover = ped.vehicle ?? ped
     const from: Vec3 = [mover.x, mover.y, mover.z]
+    const { rotation } = ped
     tick()
     // Scripts deste frame leem o controle como foi pedido, não girado.
     if (steering) {
@@ -310,9 +328,16 @@ export class Body {
     }
     const fastest = kept.get(mover, 'fastest', 0)
     if (fastest > 0) mover.speed = Math.max(-fastest, Math.min(fastest, mover.speed))
-    // Empurrado no ar, as teclas não mandam; no chão, elas vêm antes.
-    if (mover === ped && this.#push !== undefined && loose(ped) && (this.#leap !== undefined || !walking)) this.#carry(ped, from, seconds)
-    else if (walking) {
+    if (mover === ped && !ped.collision) {
+      // Sem colisão não há chão onde andar: no jogo as teclas não o movem, só o script.
+      if (walking) ped.moveTo(...from)
+      ped.rotation = rotation
+      ped.speed = 0
+      this.#push = undefined
+    } else if (mover === ped && this.#push !== undefined && loose(ped) && (this.#leap !== undefined || !walking)) {
+      // Empurrado no ar, as teclas não mandam; no chão, elas vêm antes.
+      this.#carry(ped, from, seconds)
+    } else if (walking) {
       if (mover === ped) this.#walk(ped, from, toX, toY)
       else this.#drive(mover, from)
     }
@@ -320,11 +345,44 @@ export class Body {
     for (const [entity, task] of this.#tasks) this.#follow(entity, task, seconds)
     this.#settle(seconds)
     if (mover === ped) this.#drop(ped, seconds)
-    else [this.#fall, this.#leap, this.#under] = [0, undefined, undefined]
+    else {
+      ;[this.#fall, this.#leap, this.#under] = [0, undefined, undefined]
+      ;[this.#landing, this.#known] = [undefined, false]
+    }
     if (this.#leap === undefined) this.#push = undefined
+    this.#level()
     this.combat.face()
     this.#motion.turn(now, this.#under)
     this.scene.lift(this.#leap === undefined ? 0 : Math.max(0, ped.z - PED_HEIGHT - this.#leap.floor), seconds)
+  }
+
+  /**
+   * O chão que a janela desenha, um plano sem fim. Quem anda o leva nos pés; quem voa sem colisão o deixa parado, ou
+   * voar pareceria andar no chão. Ele nunca sobe durante o voo, para não pular a cada telhado.
+   */
+  #level(): void {
+    const ped = this.#world.playerPed
+    const mover = ped.vehicle ?? ped
+    const { x, y, z, attachedTo, collision } = mover
+    const feet = mover === ped ? z - PED_HEIGHT : z + baseOf(mover)
+    // O noclip mais rápido faz 100 m num frame: mais que isto é um teleporte.
+    const step = this.#at === undefined ? Infinity : Math.hypot(x - this.#at[0], y - this.#at[1], z - this.#at[2])
+    const jumped = step > 120
+    this.#at = [x, y, z]
+    const flying = !collision && attachedTo === undefined
+    const below = flying ? this.#map.ground(x, y, feet + 0.55) : undefined
+    if (!flying) this.#plane = this.#under ?? feet
+    else if (jumped) this.#plane = below ?? feet
+    else if (below !== undefined) this.#plane = Math.min(this.#plane, below)
+    // Sem mapa embaixo, quem mergulha abaixo dele acha o nível do mar.
+    else if (feet < this.#plane) this.#plane = feet > 0 ? 0 : feet
+    this.#aloft = flying ? (below ?? this.#plane) : undefined
+    if (ped.vehicle !== undefined) this.#flight = undefined
+    else if (flying) {
+      if (this.#flight === undefined || jumped) this.#flight = { x, y, floor: this.#plane, moved: 0 }
+      else if (step > 0) this.#flight.moved++
+    } else if (jumped) this.#flight = undefined
+    this.scene.plane = flying ? this.#plane : undefined
   }
 
   /** Leva o ped de `from` a (x, y) com colisão. */
@@ -340,6 +398,7 @@ export class Body {
     const z = this.#leap !== undefined && ped === this.#world.playerPed ? Math.max(at[2], feet[2]) : at[2]
     ped.moveTo(Math.fround(at[0]), Math.fround(at[1]), Math.fround(z + PED_HEIGHT))
     if (this.#leap !== undefined && ped === this.#world.playerPed) this.#leap.z = ped.z
+    if (this.#landing !== undefined && ped === this.#world.playerPed) this.#landing.z = ped.z
   }
 
   /** O frame de quem um script empurrou, em passos curtos: no ar, o mapa só anda um de cada vez. */
@@ -484,18 +543,26 @@ export class Body {
     this.#under = undefined
     // Um script o pôs noutro lugar no meio do pulo.
     if (this.#leap !== undefined && this.#leap.z !== ped.z) [this.#fall, this.#leap, this.#push] = [0, undefined, undefined]
+    if (this.#landing !== undefined && this.#landing.z !== ped.z) [this.#fall, this.#landing] = [0, undefined]
     if (!loose(ped)) {
       this.#fall = 0
       this.#leap = undefined
+      this.#landing = undefined
+      this.#known = false
       return
     }
+    this.#surface(ped)
+    if (this.#flight !== undefined) this.#land(ped, this.#flight)
     const feet = ped.z - PED_HEIGHT
-    const ground = this.#map.ground(ped.x, ped.y, feet + 0.55) ?? this.#shared(ped, this.#leap?.floor ?? feet)
+    const mapped = this.#map.ground(ped.x, ped.y, feet + 0.55)
+    this.#known = mapped !== undefined
+    const ground = mapped ?? this.#shared(ped, this.#leap?.floor ?? this.#landing?.floor ?? feet)
     // Sem chão conhecido embaixo (o mapa base do GTA não está aqui) nem outro player por perto, fica na altura em que o script o pôs.
     if (this.#fall >= 0 && feet - ground < 0.02) {
       if (ground !== feet) ped.moveTo(ped.x, ped.y, Math.fround(ground + PED_HEIGHT))
       this.#fall = 0
       this.#leap = undefined
+      this.#landing = undefined
       return
     }
     this.#under = ground
@@ -503,21 +570,74 @@ export class Body {
     const next = feet - this.#fall * seconds
     ped.moveTo(ped.x, ped.y, Math.fround((this.#fall < 0 ? next : Math.max(ground, next)) + PED_HEIGHT))
     if (this.#leap !== undefined) this.#leap.z = ped.z
+    if (this.#landing !== undefined) this.#landing.z = ped.z
+  }
+
+  /** Um ped posto na altura do chão de quem chegou perto estava com os pés ali: sobe para cima dele. */
+  #surface(ped: ClientEntity): void {
+    if (this.#unsure === undefined) return
+    if (this.#unsure !== ped.z) {
+      this.#unsure = undefined
+      return
+    }
+    const floor = this.#beside(ped)
+    if (floor === undefined) return
+    this.#unsure = undefined
+    if (Math.abs(floor - ped.z) < PED_HEIGHT / 2) ped.moveTo(ped.x, ped.y, Math.fround(ped.z + PED_HEIGHT))
+  }
+
+  /**
+   * Quem desliga o voo no ar cai no chão que se vê: o de quem está perto ou o de onde decolou. Longe dos dois o terreno
+   * é desconhecido, e ele fica na altura em que parou, que é como se chega a um lugar alto.
+   */
+  #land(ped: ClientEntity, flight: { x: number; y: number; floor: number; moved: number }): void {
+    this.#flight = undefined
+    const feet = ped.z - PED_HEIGHT
+    // Um script que só teleporta sem colisão não voou.
+    if (flight.moved < 10 || this.#map.ground(ped.x, ped.y, feet + 0.55) !== undefined) return
+    const beside = this.#beside(ped, true)
+    let floor: number | undefined
+    if (beside !== undefined && feet > beside - LEVELS) floor = beside
+    else if (Math.hypot(ped.x - flight.x, ped.y - flight.y) < 100 && feet > flight.floor) floor = flight.floor
+    if (floor !== undefined) this.#landing = { floor, z: ped.z }
+  }
+
+  /** O chão do outro player mais perto, até TOGETHER; com `sure`, só o de quem se sabe a altura. */
+  #beside(ped: ClientEntity, sure = false): number | undefined {
+    let found: number | undefined
+    let near = TOGETHER
+    for (const other of this.#world.entities) {
+      if (other.type !== NetObjType.player || other.owner === undefined) continue
+      const posture = this.#postureOf(other.owner)
+      if (posture?.floor === undefined || (sure && posture.unsure)) continue
+      const distance = Math.hypot(posture.at[0] - ped.x, posture.at[1] - ped.y)
+      if (distance <= near) [found, near] = [posture.floor, distance]
+    }
+    return found
   }
 
   /**
    * O chão de um player onde não há mapa, a partir da altura `floor` que se sabe dele. Os scripts põem cada um numa altura
-   * um pouco diferente, e no jogo todos cairiam no mesmo chão: aqui, quem está mais alto desce ao de quem está mais baixo.
+   * um pouco diferente, e no jogo todos cairiam no mesmo chão: aqui, quem está num mapa de verdade é a referência e,
+   * sem ele, quem está mais alto desce ao de quem está mais baixo.
    */
   #shared(ped: ClientEntity, floor: number): number {
     let lowest = floor
+    let real: number | undefined
+    let near = TOGETHER
     for (const other of this.#world.entities) {
-      if (other.type !== NetObjType.player || other.owner === undefined || Math.hypot(other.x - ped.x, other.y - ped.y) > TOGETHER) continue
-      // A altura exata de quem é o dono dele: a da rede vem arredondada para baixo, e os dois desceriam para sempre.
-      const its = this.#postureOf(other.owner)?.floor
-      if (its !== undefined && floor - its < PED_HEIGHT) lowest = Math.min(lowest, its)
+      if (other.type !== NetObjType.player || other.owner === undefined) continue
+      // O lugar e a altura exatos de quem é o dono dele: a altura da rede vem arredondada para baixo, e os dois desceriam
+      // para sempre.
+      const posture = this.#postureOf(other.owner)
+      const its = posture?.floor
+      if (its === undefined || posture!.unsure || Math.abs(floor - its) >= LEVELS) continue
+      const distance = Math.hypot(posture!.at[0] - ped.x, posture!.at[1] - ped.y)
+      if (distance > TOGETHER) continue
+      if (posture!.known && distance <= near) [real, near] = [its, distance]
+      lowest = Math.min(lowest, its)
     }
-    return lowest
+    return real ?? lowest
   }
 
   /**
@@ -540,9 +660,11 @@ export class Body {
     for (const other of this.#world.entities) {
       const mine = other === this.#world.playerPed
       if (other.type !== NetObjType.player || (!mine && other.owner === undefined)) continue
-      const distance = Math.hypot(other.x - entity.x, other.y - entity.y)
-      const floor = distance < near ? (mine ? this.posture : this.#postureOf(other.owner!))?.floor : undefined
-      if (floor !== undefined && Math.abs(base - floor) < SETTLES) [found, near] = [floor, distance]
+      const posture = mine ? this.posture : this.#postureOf(other.owner!)
+      const floor = posture?.floor
+      if (floor === undefined || Math.abs(base - floor) >= SETTLES) continue
+      const distance = Math.hypot(posture!.at[0] - entity.x, posture!.at[1] - entity.y)
+      if (distance < near) [found, near] = [floor, distance]
     }
     return found
   }
@@ -586,12 +708,17 @@ export class Body {
     return loaded ? z : undefined
   }
 
+  /** O chão conhecido em que um ped posto em `z` pisaria. */
+  #below(x: number, y: number, z: number): number | undefined {
+    return this.#map.ground(x, y, z + STEP) ?? this.#standing(x, y, z + STEP)
+  }
+
   /**
    * A altura da origem de um ped que um script põe em `z`. O jogo põe os pés ali, e a gravidade faz o resto; aqui, só
    * perto de um chão conhecido dá para saber se `z` é o chão ou a altura de quem já estava em pé nele.
    */
   #upright(x: number, y: number, z: number): number {
-    const floor = this.#map.ground(x, y, z + STEP) ?? this.#standing(x, y, z + STEP)
+    const floor = this.#below(x, y, z)
     return floor !== undefined && z - floor < PED_HEIGHT / 2 ? z + PED_HEIGHT : z
   }
 
@@ -682,7 +809,9 @@ export class Body {
 
     adapt(this.#client, 'SetEntityCoords', (handle: number, x: number, y: number, z: number, ...rest: unknown[]) => {
       const found = entity(handle)
-      return [handle, x, y, found !== undefined && entityTypeOf(found.type) === EntityType.ped ? this.#upright(x, y, z) : z, ...rest]
+      const at = found !== undefined && entityTypeOf(found.type) === EntityType.ped ? this.#upright(x, y, z) : z
+      if (found === world.playerPed) this.#unsure = this.#below(x, y, z) === undefined ? Math.fround(at) : undefined
+      return [handle, x, y, at, ...rest]
     })
     adapt(this.#client, 'CreatePed', (type: number, model: number, x: number, y: number, z: number, ...rest: unknown[]) => [type, model, x, y, this.#upright(x, y, z), ...rest])
     const ask = (x: number, y: number, z: number) => {
@@ -864,7 +993,7 @@ export function describeWorld(
       name: player ?? '',
       model: type === 'ped' ? '' : (models.of(entity.state.model) ?? ''),
       plate: entity.state.plate?.trim() ?? '',
-      hidden: false,
+      hidden: entity.type === NetObjType.player && entity.owner !== undefined && scene.hidesPlayer(entity.owner.netId),
       dead: false,
       inside: false,
     })
