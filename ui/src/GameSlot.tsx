@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ClientState, Player, dockGame, inTauri, openActions, previewGame, undockGame } from "./api";
 import { Icon, Tool } from "./Icon";
+import { latest } from "./latest";
 
 type Props = {
   player: Player;
@@ -60,15 +61,15 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
   useEffect(() => {
     if (!loading) return setPreviewing(false);
     let live = true;
-    const show = async () => {
-      const rect = areaRect();
+    const show = latest(async () => {
+      const rect = live && areaRect();
       const shown = rect ? await previewGame(player, rect).catch(() => false) : false;
       if (live) setPreviewing(shown);
-    };
-    void show();
-    const observer = new ResizeObserver(() => void show());
+    });
+    show();
+    const observer = new ResizeObserver(show);
     observer.observe(areaRef.current!);
-    const off = getCurrentWindow().onMoved(() => void show());
+    const off = getCurrentWindow().onMoved(show);
     const watch = setInterval(show, 500);
     return () => {
       live = false;
@@ -90,11 +91,9 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
 
   useEffect(() => {
     if (!docked) return;
-    // Arrastar a janela gera dezenas de eventos por segundo: junta tudo em no máximo um encaixe por quadro.
-    let frame = 0;
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), void place().catch(() => {})));
-    };
+    let live = true;
+    // Sem folga mínima: ao arrastar a janela do fxpilot, a do game vai junto.
+    const schedule = latest(() => (live ? place() : undefined), 0);
     const observer = new ResizeObserver(schedule);
     observer.observe(areaRef.current!);
     window.addEventListener("resize", schedule);
@@ -104,8 +103,8 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
     // Quando nada mudou, o encaixe só compara a posição e não toca na janela.
     const watch = setInterval(schedule, 1000);
     return () => {
+      live = false;
       clearInterval(watch);
-      cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener("resize", schedule);
       off.forEach((p) => p.then((f) => f()));

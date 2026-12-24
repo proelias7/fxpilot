@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, setSimView, undockScreen } from "./api";
 import { Icon, Tool } from "./Icon";
+import { latest } from "./latest";
 
 /** O maior 16:9 que cabe na área, em pixels da tela. */
 function rectOf(area: HTMLElement): Rect {
@@ -111,19 +112,22 @@ export default function SimSlot({ player, up, entering, first, players, expanded
   useEffect(() => {
     if (!inTauri || hosted === null) return;
     const area = areaRef.current!;
+    let live = true;
     let last = "";
-    const place = (placeRef.current = () => {
+    const place = (placeRef.current = latest(() => {
       const rect = rectOf(area);
-      if (JSON.stringify(rect) === last || rect.width < 1) return;
+      if (!live || JSON.stringify(rect) === last || rect.width < 1) return;
       last = JSON.stringify(rect);
-      dockScreen(player, hosted, rect, keyboard.current).catch(() => (last = ""));
+      const focus = keyboard.current;
       keyboard.current = false;
-    });
+      return dockScreen(player, hosted, rect, focus).catch(() => void (last = ""));
+    }));
     place();
     void setSimView(player, { ratio: window.devicePixelRatio }).catch(() => {});
     const observer = new ResizeObserver(place);
     observer.observe(area);
     return () => {
+      live = false;
       placeRef.current = () => {};
       observer.disconnect();
       void undockScreen(player, hosted);

@@ -67,6 +67,12 @@ input {
   color: inherit;
 }
 
+/* Sem herança: a cada quadro de um arraste, o navegador refaria o estilo de todas as linhas do log. */
+@property --size {
+  syntax: "*";
+  inherits: false;
+}
+
 /* A barra e os avisos em cima; embaixo deles o preview e os logs, com a divisória no meio: um sobre o outro, ou lado a
    lado com os logs numa lateral. --size, o tamanho do preview, vem da divisória (App.tsx). */
 .app {
@@ -1257,6 +1263,15 @@ html[data-view] #root {
 }
 
 @container (max-width: 640px) {
+  .tabs {
+    flex: 1 0 calc(100% - 60px);
+    gap: 2px;
+  }
+
+  .tab {
+    padding: 0 6px;
+  }
+
   .filter {
     flex: 1 1 110px;
   }
@@ -1323,6 +1338,8 @@ html[data-view] #root {
 }
 
 .line {
+  content-visibility: auto; /* fora de vista, uma linha não é medida de novo a cada largura do painel */
+  contain-intrinsic-size: auto 19px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 4;

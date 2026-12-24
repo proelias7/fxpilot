@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, endDrawing, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode, sourcePlayer, startDrawing } from "./api";
 import GameSlot from "./GameSlot";
@@ -377,10 +377,19 @@ export default function App() {
   }, [env, source, daemonRun, clearExcerpt]);
 
   const needle = filter.trim().toLowerCase();
-  const shown = lines.map((raw, i) => ({ id: first + i, raw })).filter(({ raw }) => {
-    const plain = stripAnsi(raw);
-    return (!onlyErrors || isError(plain)) && (!needle || plain.toLowerCase().includes(needle));
-  });
+  const shown = useMemo(
+    () =>
+      lines
+        .map((raw, i) => ({ id: first + i, raw }))
+        .filter(({ raw }) => {
+          const plain = stripAnsi(raw);
+          return (!onlyErrors || isError(plain)) && (!needle || plain.toLowerCase().includes(needle));
+        }),
+    [lines, first, onlyErrors, needle],
+  );
+  const errorCount = useMemo(() => lines.filter((l) => isError(stripAnsi(l))).length, [lines]);
+  // Prontas à parte: arrastar uma divisória desenha a janela a cada quadro, e as linhas são as mesmas.
+  const list = useMemo(() => shown.map(({ id, raw }) => <Line key={id} raw={raw} />), [shown]);
 
   useLayoutEffect(() => {
     // Com um trecho selecionado, rolar o tiraria de vista.
@@ -517,8 +526,6 @@ export default function App() {
   const isClientLog = kind === "client";
 
   const commandName = `${env === "sim" ? "emulated " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
-
-  const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
 
   const submitCommand = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -782,7 +789,7 @@ export default function App() {
           {shown.length === 0 ? (
             <p className="log-empty">{lines.length ? "No lines match the filter." : emptyLog(kind, logPlayer, emulated)}</p>
           ) : (
-            shown.map(({ id, raw }) => <Line key={id} raw={raw} />)
+            list
           )}
         </div>
         {logsOpen && excerpt && !selecting && (
