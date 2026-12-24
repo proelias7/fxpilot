@@ -61,49 +61,73 @@ input {
   color: inherit;
 }
 
+/* Avisos em cima; embaixo deles o preview e os logs, com a divisória no meio: um sobre o outro, ou lado a lado com os
+   logs numa lateral. --size, o tamanho do preview, vem da divisória (App.tsx). */
 .app {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   height: 100%;
+  grid-template: "update" auto "notice" auto "workspace" var(--size) "splitter" auto "logs" minmax(0, 1fr) / minmax(0, 1fr);
 }
 
-/* Preview e logs, com a divisória no meio: um sobre o outro, ou lado a lado com os logs numa lateral. */
-.panes {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
+/* Logs recolhidos: o palco ganha o lugar deles, e o game encaixado cresce junto. */
+.app[data-collapsed] {
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
 }
 
-.panes[data-dock="right"] {
-  flex-direction: row;
+.app[data-dock="right"] {
+  grid-template: "update update update" auto "notice notice notice" auto "workspace splitter logs" minmax(0, 1fr) / var(--size) auto minmax(0, 1fr);
 }
 
-.panes[data-dock="left"] {
-  flex-direction: row-reverse;
+.app[data-dock="left"] {
+  grid-template: "update update update" auto "notice notice notice" auto "logs splitter workspace" minmax(0, 1fr) / minmax(0, 1fr) auto var(--size);
+}
+
+.app[data-dock="right"][data-collapsed] {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.app[data-dock="left"][data-collapsed] {
+  grid-template-columns: auto auto minmax(0, 1fr);
+}
+
+.update {
+  grid-area: update;
+}
+
+.notice {
+  grid-area: notice;
+}
+
+.workspace {
+  grid-area: workspace;
+}
+
+.splitter {
+  grid-area: splitter;
+}
+
+.logs {
+  grid-area: logs;
 }
 
 /* Estados na lateral esquerda, preview do game à direita. */
 .workspace {
   display: flex;
-  flex: 0 0 auto; /* o tamanho vem da divisória (App.tsx) */
   min-width: 0;
   min-height: 0;
   gap: 8px;
   padding: 8px 8px 0;
 }
 
-/* Logs recolhidos: o palco ganha a altura toda e o game encaixado cresce junto. */
 .workspace[data-full] {
-  flex: 1 1 auto;
   padding-bottom: 8px;
 }
 
-.panes[data-dock="right"] .workspace {
+.app[data-dock="right"] .workspace {
   padding: 8px 0 8px 8px;
 }
 
-.panes[data-dock="left"] .workspace {
+.app[data-dock="left"] .workspace {
   padding: 8px 8px 8px 0;
 }
 
@@ -111,7 +135,7 @@ input {
 .splitter {
   display: grid;
   place-items: center;
-  flex: 0 0 10px;
+  height: 10px;
   margin: 0 8px;
   cursor: row-resize;
   touch-action: none;
@@ -138,18 +162,20 @@ input {
   outline: none;
 }
 
-.panes:not([data-dock="bottom"]) .splitter {
+.app:not([data-dock="bottom"]) .splitter {
+  width: 10px;
+  height: auto;
   margin: 8px 0;
   cursor: col-resize;
 }
 
-.panes:not([data-dock="bottom"]) .splitter::before {
+.app:not([data-dock="bottom"]) .splitter::before {
   width: 3px;
   height: 44px;
   transition-property: height, background-color;
 }
 
-.panes:not([data-dock="bottom"]) .splitter:is(:hover, :active, :focus-visible)::before {
+.app:not([data-dock="bottom"]) .splitter:is(:hover, :active, :focus-visible)::before {
   height: 88px;
 }
 
@@ -866,7 +892,6 @@ html[data-view] #root {
   position: relative;
   display: flex;
   flex-direction: column;
-  flex: 1;
   min-width: 0;
   min-height: 0;
   margin: 0 8px 8px;
@@ -874,10 +899,6 @@ html[data-view] #root {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   overflow: hidden;
-}
-
-.logs[data-collapsed] {
-  flex: 0 0 auto;
 }
 
 .logs[data-collapsed] .logs-bar {
@@ -888,28 +909,28 @@ html[data-view] #root {
   display: none;
 }
 
-.panes[data-dock="right"] .logs {
+.app[data-dock="right"] .logs {
   margin: 8px 8px 8px 0;
 }
 
-.panes[data-dock="left"] .logs {
+.app[data-dock="left"] .logs {
   margin: 8px 0 8px 8px;
 }
 
-.panes:not([data-dock="bottom"]) .logs[data-collapsed] {
+.app:not([data-dock="bottom"]) .logs[data-collapsed] {
   margin-inline: 8px;
 }
 
 /* Recolhidos na lateral: uma faixa só com a seta. */
-.panes:not([data-dock="bottom"]) .logs[data-collapsed] .logs-bar {
+.app:not([data-dock="bottom"]) .logs[data-collapsed] .logs-bar {
   padding: 5px 4px;
 }
 
-.panes:not([data-dock="bottom"]) .logs[data-collapsed] .logs-bar > :not(.collapse) {
+.app:not([data-dock="bottom"]) .logs[data-collapsed] .logs-bar > :not(.collapse) {
   display: none;
 }
 
-.panes:not([data-dock="bottom"]) .logs[data-collapsed] .collapse {
+.app:not([data-dock="bottom"]) .logs[data-collapsed] .collapse {
   margin: 0;
 }
 
@@ -995,13 +1016,13 @@ html[data-view] #root {
 }
 
 /* Na lateral, a seta aponta para onde os logs vão. */
-.panes[data-dock="right"] .collapse svg,
-.panes[data-dock="left"] .logs[data-collapsed] .collapse svg {
+.app[data-dock="right"] .collapse svg,
+.app[data-dock="left"] .logs[data-collapsed] .collapse svg {
   transform: rotate(-90deg);
 }
 
-.panes[data-dock="left"] .collapse svg,
-.panes[data-dock="right"] .logs[data-collapsed] .collapse svg {
+.app[data-dock="left"] .collapse svg,
+.app[data-dock="right"] .logs[data-collapsed] .collapse svg {
   transform: rotate(90deg);
 }
 

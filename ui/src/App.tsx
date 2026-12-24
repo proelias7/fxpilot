@@ -176,7 +176,7 @@ export default function App() {
 
   const [dock, setDock] = useState<Dock>(() => DOCKS.find((d) => d.id === localStorage.getItem("logsDock"))?.id ?? "bottom");
   const edge: Edge = dock === "bottom" ? "bottom" : "side";
-  const panesRef = useRef<HTMLDivElement>(null);
+  const appRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   // Distância entre o ponteiro e a borda do preview no início do arraste; null = parado.
   const grab = useRef<number | null>(null);
@@ -198,7 +198,7 @@ export default function App() {
   // Posição do ponteiro no sentido em que o preview cresce.
   const along = (e: React.PointerEvent) => (dock === "bottom" ? e.clientY : dock === "right" ? e.clientX : -e.clientX);
   const resizeTo = (px: number) => {
-    const total = sizeOf(panesRef.current!);
+    const total = sizeOf(appRef.current!);
     const max = Math.max(limits.preview, total - limits.logs);
     setSplit((Math.min(max, Math.max(limits.preview, px)) / total) * 100);
   };
@@ -226,7 +226,7 @@ export default function App() {
         started = true;
         setDragging(true);
       }
-      setDock(dockAt(panesRef.current!.getBoundingClientRect(), from, { x: m.clientX, y: m.clientY }) ?? dock);
+      setDock(dockAt(appRef.current!.getBoundingClientRect(), from, { x: m.clientX, y: m.clientY }) ?? dock);
     };
     const end = () => {
       over.abort();
@@ -449,7 +449,7 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div className="app" ref={appRef} data-dock={dock} data-collapsed={logsOpen ? undefined : ""} style={{ ["--size" as string]: `clamp(${limits.preview}px, ${split}%, calc(100% - ${limits.logs}px))` }}>
       <UpdateBar status={status} />
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
@@ -466,179 +466,176 @@ export default function App() {
         </p>
       )}
 
-      <div className="panes" ref={panesRef} data-dock={dock}>
-        {/* Estados e preview do game de um lado da divisória; os logs do outro, embaixo ou numa das laterais. */}
-        <div
-          className="workspace"
-          ref={workspaceRef}
-          data-full={logsOpen ? undefined : ""}
-          style={logsOpen ? { flexBasis: `clamp(${limits.preview}px, ${split}%, calc(100% - ${limits.logs}px))` } : undefined}
-        >
-          <aside className="side" aria-label="Processes">
-            <div className="modes" role="group" aria-label="Mode">
-              {MODES.map((m) => {
-                // O que ficou rodando no outro modo não pode sumir de vista.
-                const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
-                return (
-                  <button key={m.id} aria-pressed={mode === m.id} disabled={!known} onClick={() => switchMode(m.id)} title={left ? `${m.title}. Still running` : m.title}>
-                    {m.label}
-                    {left && <span className="dot" role="img" aria-label="Still running" />}
-                  </button>
-                );
-              })}
-            </div>
-            <ul className="procs">
-              {headless ? (
-                <>
-                  <ProcRow label="Server" state={!known ? undefined : simUp ? "simulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
-                  <ProcRow label="Simulator" state={!known ? undefined : inSim ? "player 1 inside" : "stopped"} up={inSim} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("player", a)} />
-                </>
-              ) : (
-                PROCS.map(({ id, label }) => {
-                  const p = known?.[id];
-                  // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
-                  const state = p && (!p.running ? "stopped" : p.owned || !["db", "server"].includes(id) ? "running" : "running, external");
-                  // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
-                  const waitsPlayer1 = id === "client2" && !player1Up;
-                  return <ProcRow key={id} label={label} state={state} up={p?.running ?? false} offline={!!offline} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)} />;
-                })
-              )}
-            </ul>
-            <div className="side-actions">
-              <button className="btn" disabled={busy !== null || !known} onClick={() => (headless ? runSim : run)("all", everyUp ? "restart" : "start")}>
-                {busy ? "Please wait…" : everyUp ? "Restart all" : "Start all"}
-              </button>
-              <button className="btn" disabled={busy !== null || !(headless ? simUp : anyUp)} onClick={() => (headless ? runSim : run)("all", "stop")}>
-                Stop all
-              </button>
-              {!headless && (
-                <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
-                  <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
-                    <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
-                    <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
-                  </svg>
-                  Database
+      {/* Estados e preview do game de um lado da divisória; os logs do outro, embaixo ou numa das laterais. */}
+      <div
+        className="workspace"
+        ref={workspaceRef}
+        data-full={logsOpen ? undefined : ""}
+      >
+        <aside className="side" aria-label="Processes">
+          <div className="modes" role="group" aria-label="Mode">
+            {MODES.map((m) => {
+              // O que ficou rodando no outro modo não pode sumir de vista.
+              const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
+              return (
+                <button key={m.id} aria-pressed={mode === m.id} disabled={!known} onClick={() => switchMode(m.id)} title={left ? `${m.title}. Still running` : m.title}>
+                  {m.label}
+                  {left && <span className="dot" role="img" aria-label="Still running" />}
                 </button>
-              )}
-            </div>
-          </aside>
-
-          <main className="stage">
-            <div className="slots">
-              {headless && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
-              {!headless && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
-              {!headless && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
-            </div>
-          </main>
-        </div>
-
-        {logsOpen && (
-          <div
-            className="splitter"
-            role="separator"
-            aria-orientation={dock === "bottom" ? "horizontal" : "vertical"}
-            aria-label="Resize preview and console"
-            aria-valuenow={Math.round(split)}
-            tabIndex={0}
-            title="Drag to resize, double-click to reset"
-            onPointerDown={(e) => {
-              if (e.button !== 0) return;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              grab.current = along(e) - sizeOf(workspaceRef.current!);
-            }}
-            onPointerMove={(e) => grab.current !== null && resizeTo(along(e) - grab.current)}
-            onLostPointerCapture={() => (grab.current = null)}
-            onDoubleClick={() => setSplit(limits.initial)}
-            onKeyDown={onSplitKey}
-          />
-        )}
-
-        <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""} data-dragging={dragging || undefined}>
-          <div className="logs-bar" onPointerDown={onBarDown}>
-            <span className="grip" title="Drag to move the logs to the left, right or bottom" aria-hidden="true" />
-            <button className="collapse" onClick={toggleLogs} aria-expanded={logsOpen} aria-controls="log-body" title={logsOpen ? "Collapse logs" : "Expand logs"}>
-              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
-                <path d="M4 6l4 4 4-4" />
-              </svg>
-              <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
-            </button>
-            <div className="tabs" role="tablist">
-              <button role="tab" aria-selected={source === "server"} className="tab" data-owner="server" onClick={() => setSource("server")}>
-                {SERVER_SOURCE.label}
-              </button>
-              {playerTabs.map(({ player, tabs }) => (
-                <div key={player} className="tab-group" role="presentation" data-owner={`player${player}`}>
-                  <span className="tab-owner" aria-hidden="true">
-                    Player {player}
-                  </span>
-                  {tabs.map((s) => (
-                    <button key={s.id} role="tab" aria-selected={source === s.id} aria-label={`${s.label}, player ${player}`} className="tab" onClick={() => setSource(s.id)}>
-                      {s.label}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
-            <input className="filter" type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            <label className="check">
-              <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
-              Errors only{errorCount > 0 && <span className="count">{errorCount}</span>}
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
-              Follow
-            </label>
-            <button className="link" onClick={clearLines} disabled={!lines.length}>
-              Clear
-            </button>
-            <div className="docks" role="group" aria-label="Logs position">
-              {DOCKS.map((d) => (
-                <button key={d.id} aria-pressed={dock === d.id} aria-label={d.label} title={d.label} onClick={() => setDock(d.id)}>
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" />
-                    <path d={d.icon} fill="currentColor" />
-                  </svg>
-                </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
-          <div
-            id="log-body"
-            hidden={!logsOpen}
-            className="log"
-            ref={logRef}
-            role="log"
-            tabIndex={0}
-            onScroll={(e) => {
-              if (autoScroll.current) return void (autoScroll.current = false);
-              const el = e.currentTarget;
-              const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-              if (atEnd !== follow) setFollow(atEnd);
-            }}
-          >
-            {shown.length === 0 ? (
-              <p className="log-empty">{lines.length ? "No lines match the filter." : env === "sim" ? EMPTY_SIM[source] : current.empty}</p>
+          <ul className="procs">
+            {headless ? (
+              <>
+                <ProcRow label="Server" state={!known ? undefined : simUp ? "simulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
+                <ProcRow label="Simulator" state={!known ? undefined : inSim ? "player 1 inside" : "stopped"} up={inSim} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("player", a)} />
+              </>
             ) : (
-              shown.map(({ id, raw }) => <Line key={id} raw={raw} />)
+              PROCS.map(({ id, label }) => {
+                const p = known?.[id];
+                // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
+                const state = p && (!p.running ? "stopped" : p.owned || !["db", "server"].includes(id) ? "running" : "running, external");
+                // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
+                const waitsPlayer1 = id === "client2" && !player1Up;
+                return <ProcRow key={id} label={label} state={state} up={p?.running ?? false} offline={!!offline} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)} />;
+              })
+            )}
+          </ul>
+          <div className="side-actions">
+            <button className="btn" disabled={busy !== null || !known} onClick={() => (headless ? runSim : run)("all", everyUp ? "restart" : "start")}>
+              {busy ? "Please wait…" : everyUp ? "Restart all" : "Start all"}
+            </button>
+            <button className="btn" disabled={busy !== null || !(headless ? simUp : anyUp)} onClick={() => (headless ? runSim : run)("all", "stop")}>
+              Stop all
+            </button>
+            {!headless && (
+              <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
+                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
+                  <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
+                  <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
+                </svg>
+                Database
+              </button>
             )}
           </div>
-          {logsOpen && excerpt && !selecting && (
-            <LogNote excerpt={excerpt} log={logRef} source={source} env={env} note={note} onNote={setNote} onClose={clearExcerpt} onNotice={onNotice} />
-          )}
-          {logsOpen && (source === "server" || isClientLog) && (
-            <form className="command" onSubmit={submitCommand}>
-              <span aria-hidden="true">&gt;</span>
-              <input
-                value={command}
-                onChange={(e) => setCommand(e.target.value)}
-                placeholder={`${commandName} ${source === "server" ? "(e.g. ensure panel)" : "like F8 (e.g. panel)"}`}
-                aria-label={commandName}
-                spellCheck={false}
-              />
-            </form>
-          )}
-        </section>
+        </aside>
+
+        <main className="stage">
+          <div className="slots">
+            {headless && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
+            {!headless && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
+            {!headless && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
+          </div>
+        </main>
       </div>
+
+      {logsOpen && (
+        <div
+          className="splitter"
+          role="separator"
+          aria-orientation={dock === "bottom" ? "horizontal" : "vertical"}
+          aria-label="Resize preview and console"
+          aria-valuenow={Math.round(split)}
+          tabIndex={0}
+          title="Drag to resize, double-click to reset"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            grab.current = along(e) - sizeOf(workspaceRef.current!);
+          }}
+          onPointerMove={(e) => grab.current !== null && resizeTo(along(e) - grab.current)}
+          onLostPointerCapture={() => (grab.current = null)}
+          onDoubleClick={() => setSplit(limits.initial)}
+          onKeyDown={onSplitKey}
+        />
+      )}
+
+      <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""} data-dragging={dragging || undefined}>
+        <div className="logs-bar" onPointerDown={onBarDown}>
+          <span className="grip" title="Drag to move the logs to the left, right or bottom" aria-hidden="true" />
+          <button className="collapse" onClick={toggleLogs} aria-expanded={logsOpen} aria-controls="log-body" title={logsOpen ? "Collapse logs" : "Expand logs"}>
+            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <path d="M4 6l4 4 4-4" />
+            </svg>
+            <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
+          </button>
+          <div className="tabs" role="tablist">
+            <button role="tab" aria-selected={source === "server"} className="tab" data-owner="server" onClick={() => setSource("server")}>
+              {SERVER_SOURCE.label}
+            </button>
+            {playerTabs.map(({ player, tabs }) => (
+              <div key={player} className="tab-group" role="presentation" data-owner={`player${player}`}>
+                <span className="tab-owner" aria-hidden="true">
+                  Player {player}
+                </span>
+                {tabs.map((s) => (
+                  <button key={s.id} role="tab" aria-selected={source === s.id} aria-label={`${s.label}, player ${player}`} className="tab" onClick={() => setSource(s.id)}>
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+          <input className="filter" type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <label className="check">
+            <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
+            Errors only{errorCount > 0 && <span className="count">{errorCount}</span>}
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
+            Follow
+          </label>
+          <button className="link" onClick={clearLines} disabled={!lines.length}>
+            Clear
+          </button>
+          <div className="docks" role="group" aria-label="Logs position">
+            {DOCKS.map((d) => (
+              <button key={d.id} aria-pressed={dock === d.id} aria-label={d.label} title={d.label} onClick={() => setDock(d.id)}>
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" />
+                  <path d={d.icon} fill="currentColor" />
+                </svg>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div
+          id="log-body"
+          hidden={!logsOpen}
+          className="log"
+          ref={logRef}
+          role="log"
+          tabIndex={0}
+          onScroll={(e) => {
+            if (autoScroll.current) return void (autoScroll.current = false);
+            const el = e.currentTarget;
+            const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+            if (atEnd !== follow) setFollow(atEnd);
+          }}
+        >
+          {shown.length === 0 ? (
+            <p className="log-empty">{lines.length ? "No lines match the filter." : env === "sim" ? EMPTY_SIM[source] : current.empty}</p>
+          ) : (
+            shown.map(({ id, raw }) => <Line key={id} raw={raw} />)
+          )}
+        </div>
+        {logsOpen && excerpt && !selecting && (
+          <LogNote excerpt={excerpt} log={logRef} source={source} env={env} note={note} onNote={setNote} onClose={clearExcerpt} onNotice={onNotice} />
+        )}
+        {logsOpen && (source === "server" || isClientLog) && (
+          <form className="command" onSubmit={submitCommand}>
+            <span aria-hidden="true">&gt;</span>
+            <input
+              value={command}
+              onChange={(e) => setCommand(e.target.value)}
+              placeholder={`${commandName} ${source === "server" ? "(e.g. ensure panel)" : "like F8 (e.g. panel)"}`}
+              aria-label={commandName}
+              spellCheck={false}
+            />
+          </form>
+        )}
+      </section>
     </div>
   );
 }
