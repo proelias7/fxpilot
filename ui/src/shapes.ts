@@ -1,4 +1,6 @@
-// Marcações do desenho, em pixels da imagem do game: a janela pode mudar de tamanho sem deslocá-las.
+import type { DrawingView } from "./api";
+
+// Marcações do desenho, em pixels da imagem do palco: a janela pode mudar de tamanho sem deslocá-las.
 export type Tool = "pen" | "arrow" | "box" | "text";
 export type Point = { x: number; y: number };
 export type Shape = { tool: Tool; color: string; points: Point[]; text?: string };
@@ -56,4 +58,27 @@ export function paint(ctx: CanvasRenderingContext2D, shape: Shape, imageWidth: n
   ctx.strokeStyle = shape.color;
   ctx.lineWidth = width;
   ctx.stroke();
+}
+
+type Area = { x: number; y: number; width: number; height: number };
+
+/**
+ * De qual jogador é o desenho e que parte da imagem mandar: a tela em que se desenhou, com folga para o traço que passou
+ * da borda. Em mais de uma, ou só com recado e várias telas à vista, a imagem inteira.
+ */
+export function target(shapes: Shape[], views: DrawingView[], image: { width: number; height: number }): { player: DrawingView["player"]; area: Area; whole: boolean } {
+  const points = shapes.flatMap((s) => s.points);
+  const hits = views.map((v) => ({ view: v, count: points.filter((p) => p.x >= v.x && p.x < v.x + v.width && p.y >= v.y && p.y < v.y + v.height).length }));
+  const best = hits.reduce((a, b) => (b.count > a.count ? b : a));
+  if (views.length > 1 && hits.filter((h) => h.count > 0).length !== 1) return { player: best.view.player, area: { x: 0, y: 0, width: image.width, height: image.height }, whole: true };
+  const v = best.view;
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const x = Math.max(0, Math.min(v.x, ...xs));
+  const y = Math.max(0, Math.min(v.y, ...ys));
+  return {
+    player: v.player,
+    area: { x, y, width: Math.min(image.width, Math.max(v.x + v.width, ...xs)) - x, height: Math.min(image.height, Math.max(v.y + v.height, ...ys)) - y },
+    whole: false,
+  };
 }

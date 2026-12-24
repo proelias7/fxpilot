@@ -29,3 +29,5 @@ CreateThread(function()
 end)
 
 RegisterCommand('apertou', function() LocalPlayer.state:set('apertou', apertou, false) end, false)
+
+RegisterKeyMapping('painel', 'Abrir o painel', 'keyboard', 'F5')

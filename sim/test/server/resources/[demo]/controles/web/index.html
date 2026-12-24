@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 22px sans-serif; color: #fff; user-select: none }
+  main { position: absolute; left: 1300px; top: 120px; width: 460px; padding: 30px; background: rgba(12, 14, 20, .82) }
+  main[hidden] { display: none }
+  input, select, #lista, .vagas { display: block; box-sizing: border-box; width: 400px; margin: 0 0 24px; font: inherit }
+  #lista { height: 120px; overflow: auto }
+  #lista p { margin: 0; line-height: 40px }
+  .vagas { display: flex; gap: 20px }
+  .vaga { width: 90px; height: 90px; border: 2px solid #888 }
+  .item { width: 90px; height: 90px; background: #f78135 }
+</style>
+<main hidden>
+  <input id="nome" placeholder="Nome">
+  <input id="altura" type="range" min="0" max="100" value="0">
+  <select id="sexo"><option>Masculino</option><option>Feminino</option></select>
+  <div id="lista"></div>
+  <div class="vagas"><div class="vaga" id="a"><div class="item" draggable="true"></div></div><div class="vaga" id="b"></div></div>
+</main>
+<script>
+  const main = document.querySelector('main')
+  lista.innerHTML = Array.from({ length: 40 }, (_, i) => `<p>Corte ${i + 1}</p>`).join('')
+  addEventListener('message', ({ data }) => { if (data.action === 'abrir') main.hidden = false })
+  addEventListener('keydown', ({ key }) => {
+    if (key !== 'Escape') return
+    main.hidden = true
+    fetch('https://controles/fechar', { method: 'POST', body: '{}' })
+  })
+  const item = document.querySelector('.item')
+  item.addEventListener('dragstart', ({ dataTransfer }) => dataTransfer.setData('text/plain', 'item'))
+  b.addEventListener('dragover', (event) => event.preventDefault())
+  b.addEventListener('drop', (event) => {
+    event.preventDefault()
+    if (event.dataTransfer.getData('text/plain') === 'item') b.append(item)
+  })
+</script>
+</html>

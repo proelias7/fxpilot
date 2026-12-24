@@ -10,7 +10,7 @@ import { apply, fromQuaternion, Rsc, type Transform, UnreadableResource, type Ve
 const BODY_RADIUS = 0.3
 const BODY = [0.65, 1.1, 1.55]
 /** O que o ped sobe sem pular, e quanto pode descer num passo sem cair. */
-const STEP = 0.55
+export const STEP = 0.55
 /** Da origem do ped até a sola do pé. */
 export const PED_HEIGHT = 1
 /** Modelos com mais bytes que isto são quase só textura e malha; a colisão embutida deles não compensa a leitura. */

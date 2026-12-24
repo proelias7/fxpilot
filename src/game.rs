@@ -31,6 +31,9 @@ pub enum LogSource {
     Server,
     Client,
     Nui,
+    /// Só no emulador: o que ele finge. Natives sem efeito aqui, que devolvem zero.
+    #[serde(alias = "emulator")]
+    Simulator,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -127,6 +130,10 @@ const LOCATE: &str = r#"
   el.scrollIntoView({ block: 'center', inline: 'center' });
   const r = el.getBoundingClientRect();
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), tag: el.tagName.toLowerCase(), text: (el.innerText || el.placeholder || '').trim().slice(0, 80) };"#;
+
+/// Quanto a página raiz encolhe as NUIs.
+const FIT: &str =
+    "(() => { const f = document.querySelector('iframe'); return f?.offsetWidth ? f.getBoundingClientRect().width / f.offsetWidth : 1 })()";
 
 const SNAPSHOT: &str = r#"
   const elements = [];
@@ -241,7 +248,7 @@ fn newest_log(dir: &Path, player: Player) -> Result<PathBuf> {
         })
         .with_context(|| match player {
             Player::One => format!("nenhum log do client em {}", dir.display()),
-            Player::Two => {
+            _ => {
                 format!("nenhum log do player 2 (FiveM -cl2) em {}; abra-o com game_connect com player 2", dir.display())
             }
         })
@@ -266,7 +273,16 @@ fn client_log(player: Player, since: Option<u64>) -> Result<(Vec<String>, u64)> 
 
 impl Game {
     pub fn new(cfg: Arc<Config>, bridge: Arc<Bridge>, player: Player) -> Result<Self> {
-        Ok(Self { cdp: Cdp::new(&cfg.devtools(player)), bridge, cfg, player, last_nui: Default::default() })
+        let devtools = cfg.devtools(player);
+        let closed = if cfg.simulated {
+            format!(
+                "o player {} não está no emulador: chame game_connect, que sobe o emulador e entra em segundos. Para agir no FiveM de verdade, passe env \"game\"",
+                player.number()
+            )
+        } else {
+            format!("o FiveM não está aberto (o DevTools da NUI em {devtools} não responde)")
+        };
+        Ok(Self { cdp: Cdp::new(&devtools, closed), bridge, cfg, player, last_nui: Default::default() })
     }
 
     /// Executa uma ação da bridge no client, pelo NUI callback (não passa pelo servidor).
@@ -293,6 +309,9 @@ impl Game {
     pub async fn server_command(&self, command: &str) -> Result<Value> {
         // O FXServer responde quando o comando termina; comandos sem saída não respondem e custam só esta espera.
         let out = self.bridge.rcon(command, Duration::from_millis(1500)).await?;
+        if out.trim().is_empty() && !port_open(self.bridge.endpoint()).await {
+            bail!("{}", self.bridge.stopped());
+        }
         Ok(json!({ "output": clean(out.trim()) }))
     }
 
@@ -421,7 +440,10 @@ impl Game {
     ) -> Result<Value> {
         let el = self.nui_locate(resource, text, selector, timeout_ms).await?;
         let before = if settle_ms > 0 { self.watch(resource).await.ok().map(|(n, _)| n) } else { None };
-        let (x, y) = (el["x"].clone(), el["y"].clone());
+        // O clique é na página raiz. A tela do simulador encaixada na janela do fxpilot mostra as NUIs menores.
+        let fit = self.cdp.call("Runtime.evaluate", json!({ "expression": FIT, "returnByValue": true })).await?;
+        let fit = fit["result"]["value"].as_f64().unwrap_or(1.0);
+        let [x, y] = ["x", "y"].map(|side| el[side].as_f64().unwrap_or_default() * fit);
         self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
         self.cdp
             .call("Input.dispatchMouseEvent", json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }))
@@ -460,6 +482,12 @@ impl Game {
     }
 
     async fn key_event(&self, key: &str) -> Result<Value> {
+        // No emulador, a tecla que nenhuma interface espera chega ao jogo: um ESC a mais abriria o menu de pausa.
+        if self.cfg.simulated && self.client("state", Value::Null).await?["nuiFocused"] == false {
+            return Ok(
+                json!({ "ok": true, "note": "nenhuma interface está com o foco: a tecla não foi enviada (para o jogo, use controls ou command no game_run)" }),
+            );
+        }
         let (code, vk, text): (&str, u32, Option<String>) = match key {
             "Escape" => ("Escape", 27, None),
             "Enter" => ("Enter", 13, Some("\r".into())),
@@ -511,10 +539,28 @@ impl Game {
         Ok(data.split_once(',').map(|(_, b64)| b64).unwrap_or(data).to_string())
     }
 
-    /// JPEG em base64 só da camada NUI (fundo preto onde seria o jogo).
+    /// JPEG em base64 só da camada NUI (fundo preto onde seria o jogo; no emulador, o cenário dele).
     pub async fn screenshot_nui(&self) -> Result<String> {
+        if self.cfg.simulated {
+            let r = self.bridge.sim("shoot", &json!({ "player": self.player.number() })).await?;
+            return Ok(r["data"].as_str().context("o emulador não devolveu imagem")?.to_string());
+        }
         let r = self.cdp.call("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 70 })).await?;
         Ok(r["data"].as_str().context("o DevTools não devolveu imagem")?.to_string())
+    }
+
+    /// Guarda os identificadores do player que está no servidor de verdade; ver `Config::identity_file`.
+    pub async fn remember_identity(&self) -> Result<()> {
+        let id = self.client("state", Value::Null).await?["serverId"].as_u64().context("o player ainda não tem id no servidor")?;
+        let read = self.lua(Side::Server, &format!("GetPlayerIdentifiers({id})")).await?;
+        let identifiers: Vec<String> =
+            serde_json::from_value(read["result"].clone()).with_context(|| format!("sem identificadores: {read}"))?;
+        if !identifiers.is_empty() {
+            let file = self.cfg.identity_file();
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, serde_json::to_string(&identifiers)?)?;
+        }
+        Ok(())
     }
 
     /// Leva o client para dentro do servidor configurado e espera a bridge responder.
@@ -522,7 +568,7 @@ impl Game {
         if self.cfg.simulated {
             let joined = self.bridge.sim("connect", &json!({ "player": self.player.number() })).await?;
             let state = self.client("state", Value::Null).await?;
-            let how = if joined["already"] == true { "já estava no servidor simulado" } else { "entrou no servidor simulado" };
+            let how = if joined["already"] == true { "já estava no servidor emulado" } else { "entrou no servidor emulado" };
             return Ok(json!({ "ok": true, "how": how, "state": state }));
         }
         let endpoint = self.bridge.endpoint();
@@ -560,6 +606,9 @@ impl Game {
                 }
                 Place::InServer if self.cdp.has_context("agent_bridge").await.unwrap_or(false) => {
                     if let Ok(state) = self.client("state", Value::Null).await {
+                        if let Err(e) = self.remember_identity().await {
+                            eprintln!("fxpilot: o emulador vai usar um player novo: {e:#}");
+                        }
                         let mut result = json!({ "ok": true, "how": how, "state": state, "interface": interface });
                         if let Some(l) = light_profile {
                             result["light_profile"] = l.into();
@@ -601,6 +650,14 @@ impl Game {
                 let (lines, cursor) = self.client_log(since).await?;
                 Ok((lines.iter().map(|l| clean(l)).collect(), cursor))
             }
+            LogSource::Simulator => {
+                if !self.cfg.simulated {
+                    bail!("a fonte simulator só existe com env \"sim\"");
+                }
+                let r = self.bridge.sim("logs", &json!({ "source": "notes", "since": since.unwrap_or(0) })).await?;
+                let lines = r["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
+                Ok((lines, r["cursor"].as_u64().unwrap_or(0)))
+            }
             LogSource::Nui => {
                 // Garante a conexão: é ela que alimenta o buffer.
                 self.cdp.resources().await?;
@@ -616,6 +673,18 @@ impl Game {
         }
         let skip = lines.len().saturating_sub(limit);
         Ok(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip }))
+    }
+
+    /// O console emulado como a janela o mostra: com a hora, as cores e o prefixo do FXServer.
+    pub async fn colored_logs(&self, source: &str, since: u64, contains: Option<&str>, limit: usize) -> Result<Value> {
+        let body = json!({ "player": self.player.number(), "source": source, "since": since, "colored": true });
+        let r = self.bridge.sim("logs", &body).await?;
+        let mut lines: Vec<&str> = r["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if let Some(needle) = contains.map(str::to_lowercase) {
+            lines.retain(|l| clean(l).to_lowercase().contains(&needle));
+        }
+        let skip = lines.len().saturating_sub(limit);
+        Ok(json!({ "lines": &lines[skip..], "cursor": r["cursor"], "omitted": skip }))
     }
 
     /// Cursores atuais dos logs; o do servidor só com `server`.

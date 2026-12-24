@@ -64,6 +64,8 @@ fn on_addr(url: &str, addr: &str) -> String {
 
 pub struct Cdp {
     addr: String,
+    /// O que dizer quando nada responde em `addr`.
+    closed: String,
     http: reqwest::Client,
     conn: Mutex<Option<Arc<Conn>>>,
     pub console: Arc<StdMutex<LogBuf>>,
@@ -75,9 +77,10 @@ fn resource_of(origin: &str) -> String {
 }
 
 impl Cdp {
-    pub fn new(addr: &str) -> Self {
+    pub fn new(addr: &str, closed: String) -> Self {
         Self {
             addr: addr.to_string(),
+            closed,
             http: reqwest::Client::new(),
             conn: Mutex::new(None),
             console: Arc::new(StdMutex::new(LogBuf::new(2000))),
@@ -85,14 +88,7 @@ impl Cdp {
     }
 
     async fn targets(&self) -> Result<Vec<Value>> {
-        Ok(self
-            .http
-            .get(format!("http://{}/json/list", self.addr))
-            .send()
-            .await
-            .with_context(|| format!("o FiveM não está aberto (o DevTools da NUI em {} não responde)", self.addr))?
-            .json()
-            .await?)
+        Ok(self.http.get(format!("http://{}/json/list", self.addr)).send().await.map_err(|_| anyhow!("{}", self.closed))?.json().await?)
     }
 
     /// Onde o client está: dentro de um servidor, no menu inicial ou fechado.

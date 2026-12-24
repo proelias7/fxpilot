@@ -1,13 +1,18 @@
 import { createSocket, type Socket } from 'node:dgram'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
+import type { Screen } from './browser.ts'
 import type { Simulator } from './simulator.ts'
+import { placeOf } from './world.ts'
 
 /** O que o fxpilot pede ao simulador além do que pediria a um servidor de verdade. */
 export interface Control {
   status(): unknown
   connect(player: number): Promise<unknown>
   disconnect(player: number): unknown
+  screen(player: number): Screen | undefined
+  /** A janela do fxpilot está olhando a tela deste player, ou esperando por ela. */
+  look(player: number): ReturnType<Screen['look']> | undefined
   shutdown(): void
 }
 
@@ -100,9 +105,18 @@ export class Wire {
         return { ok: true }
       case 'map':
         return map.report
-      case 'world': {
+      case 'screen': {
         const client = clients.get(player)
-        return client === undefined ? null : this.#simulator.world(client, Math.min(300, Number(args.radius) || 90))
+        const look = this.#control.look(player)
+        return client === undefined || look === undefined ? null : { ...placeOf(client.manager, map), ...look }
+      }
+      case 'view':
+        this.#control.screen(player)?.choose(args.view as Record<string, unknown>)
+        return { ok: true }
+      case 'shoot': {
+        const screen = this.#control.screen(player)
+        if (screen === undefined) throw new Error(`o player ${player} não está no emulador`)
+        return { data: await screen.shoot() }
       }
       case 'coords': {
         const radius = Math.min(50, Number(args.radius) || 15)
@@ -116,8 +130,9 @@ export class Wire {
         }
       }
       case 'logs': {
-        const log = args.source === 'server' ? this.#simulator.serverLog : clients.get(player)?.log
-        return log?.since(Number(args.since ?? 0)) ?? { lines: [], cursor: 0 }
+        const { serverLog, notes } = this.#simulator
+        const log = args.source === 'server' ? serverLog : args.source === 'notes' ? notes : clients.get(player)?.log
+        return log?.since(Number(args.since ?? 0), args.colored === true) ?? { lines: [], cursor: 0 }
       }
       case 'db_query':
         return database.query(String(args.sql))
@@ -127,8 +142,13 @@ export class Wire {
         return database.restore(String(args.name))
       case 'db_snapshots':
         return database.snapshots()
+      case 'db_tables': {
+        const { tables } = this.#simulator
+        if (typeof args.define === 'string') return tables.define(args.define)
+        return typeof args.table === 'string' ? tables.describe(args.table) : tables.report()
+      }
       default:
-        throw new Error(`o simulador não conhece ${name}`)
+        throw new Error(`o emulador não conhece ${name}`)
     }
   }
 

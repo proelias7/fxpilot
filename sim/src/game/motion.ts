@@ -1,0 +1,101 @@
+import type { ClientEntity, ClientWorld } from '../../engine/src/core/engine/world/client.ts'
+import { apply } from '../../engine/src/core/engine/world/rotation.ts'
+
+type Vec = readonly [number, number, number]
+
+interface Track {
+  /** Onde o client pôs a entidade por último, onde a janela a mostrava então, e quando foi. */
+  at: Vec
+  from: Vec
+  since: number
+  /** Quanto a janela leva para chegar lá: o tempo entre as duas últimas posições. */
+  lasts: number
+  /** O chão percorrido, em metros, e quanto do passo aparece, de 0 a 1. */
+  walked: number
+  sway: number
+}
+
+/** O maior intervalo entre duas posições de quem outro client move, em ms: parado há mais que isso, parou mesmo. */
+const GAP = 160
+/** Quem vai mais longe que isto entre duas posições, em metros, não andou: um script o pôs lá. */
+const JUMP = 12
+/** Quanto o passo leva para começar e acabar, em ms. */
+const EASE = 140
+
+/**
+ * O movimento das entidades de um client como se vê nele. Quem outro client move chega do servidor aos saltos e sem a
+ * velocidade: aqui ela vira a do caminho feito, para os scripts e para as pernas, e a janela o desenha entre um salto e outro.
+ */
+export class Motion {
+  readonly #world: ClientWorld
+  readonly #tracks = new Map<ClientEntity, Track>()
+  #now = 0
+
+  constructor(world: ClientWorld) {
+    this.#world = world
+  }
+
+  /** Um frame, com todos já onde ficam nele. */
+  turn(now: number): void {
+    const passed = now - this.#now
+    this.#now = now
+    const left = new Set(this.#tracks.keys())
+    for (const entity of this.#world.entities) {
+      left.delete(entity)
+      this.#track(entity, now, passed)
+    }
+    for (const entity of left) this.#tracks.delete(entity)
+  }
+
+  #track(entity: ClientEntity, now: number, passed: number): void {
+    const at: Vec = [entity.x, entity.y, entity.z]
+    const track = this.#tracks.get(entity)
+    if (track === undefined) {
+      this.#tracks.set(entity, { at, from: at, since: now, lasts: 0, walked: 0, sway: 0 })
+      return
+    }
+    const [dx, dy, dz] = [at[0] - track.at[0], at[1] - track.at[1], at[2] - track.at[2]]
+    const flat = Math.hypot(dx, dy)
+    const jumped = Math.hypot(flat, dz) > JUMP
+    const away = entity.owner !== undefined
+    if (flat > 0 || dz !== 0) {
+      const lasts = away && !jumped ? Math.max(1, Math.min(GAP, now - track.since)) : 0
+      const from = lasts === 0 ? at : this.#shown(track)
+      if (away) {
+        const speed = jumped || entity.vehicle !== undefined ? 0 : (flat / lasts) * 1000 * Math.sign(this.#ahead(entity, dx, dy) || 1)
+        // O intervalo entre duas posições varia: a média o disfarça.
+        entity.speed = entity.speed === 0 || speed === 0 ? speed : entity.speed + (speed - entity.speed) * 0.4
+      }
+      if (!jumped) track.walked += flat
+      Object.assign(track, { at, from, since: now, lasts })
+    } else if (away && now - track.since > GAP) entity.speed = 0
+    const walking = Math.abs(entity.speed) > 0.2 && entity.vehicle === undefined
+    track.sway = Math.max(0, Math.min(1, track.sway + (walking ? passed : -passed) / EASE))
+  }
+
+  /** Um veículo que anda para trás tem a velocidade negativa; um ped nunca tem. */
+  #ahead(entity: ClientEntity, dx: number, dy: number): number {
+    if (entity.occupants.size === 0) return 1
+    const [x, y] = apply(entity.rotation, 0, 1, 0)
+    return dx * x + dy * y
+  }
+
+  #shown({ at, from, since, lasts }: Track): Vec {
+    const k = lasts === 0 ? 1 : Math.min(1, (this.#now - since) / lasts)
+    return [0, 1, 2].map((n) => from[n]! + (at[n]! - from[n]!) * k) as unknown as Vec
+  }
+
+  /** Onde a janela desenha a entidade. */
+  place(entity: ClientEntity): Vec {
+    const track = this.#tracks.get(entity)
+    // Um script a moveu depois do último frame.
+    if (track === undefined || track.at[0] !== entity.x || track.at[1] !== entity.y || track.at[2] !== entity.z) return [entity.x, entity.y, entity.z]
+    return this.#shown(track)
+  }
+
+  /** O passo de um ped: o chão percorrido e quanto dele aparece. */
+  step(entity: ClientEntity): { walked: number; sway: number } {
+    const { walked = 0, sway = 0 } = this.#tracks.get(entity) ?? {}
+    return { walked: sway === 0 ? 0 : Math.round(walked * 1000) / 1000, sway: Math.round(sway * 100) / 100 }
+  }
+}

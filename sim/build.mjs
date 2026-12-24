@@ -25,6 +25,9 @@ if (!existsSync(here('engine/node_modules/vite'))) run('npm', ['ci', '--no-audit
  * mais derruba o build: é o aviso para conferir se o motor já corrigiu.
  */
 const FIXES = {
+  // Por cima da cópia do banco de verdade, os .sql das resources (instalação, migração, dados de exemplo) mudariam os
+  // dados que os scripts vão ler, e o FXServer não os roda.
+  'core/engine/oxmysql.ts': [[`const seeds = this.#host.seeds()`, `const seeds = client.seeded ? [] : this.#host.seeds()`]],
   // Uma linha do information_schema virava um SELECT do UNION ALL, e o SQLite aceita 500: bastava um banco de verdade.
   'core/db/compile.ts': [
     [
@@ -55,6 +58,30 @@ const FIXES = {
     const entries`,
     ],
   ],
+  // A memória dos scripts crescia de 64 em 64 KB, e a cada passo o V8, que a conta inteira de novo, fazia uma limpeza
+  // geral: com 4 players eram 9 por segundo e dois núcleos ocupados. Agora ela cresce um oitavo do que já tem.
+  'core/lua/runtime.ts': [
+    [
+      `emscripten_notify_memory_growth: (): void => this.#refreshViews(),`,
+      `emscripten_notify_memory_growth: (): void => {
+          try {
+            this.#memory.grow(Math.max(16, this.#memory.buffer.byteLength >>> 19))
+          } catch {
+            // No limite do WebAssembly: fica só o que o módulo pediu.
+          }
+          this.#refreshViews()
+        },`,
+    ],
+  ],
+  // As resources do player só começam com a loading screen já à vista: elas ocupam o emulador inteiro por segundos.
+  'core/engine/session.ts': [
+    [
+      `      client.enqueue(() => {
+        for (const resource of added) {`,
+      `      (client.beforeStart ?? ((run) => client.enqueue(run)))(() => {
+        for (const resource of added) {`,
+    ],
+  ],
   'core/engine/resource.ts': [
     [
       `    for (const [path, data] of Object.entries(files)) {
@@ -81,8 +108,11 @@ const fixes = {
   name: 'fxpilot-fixes',
   enforce: 'pre',
   transform(code, id) {
+    if (!id.replaceAll('\\', '/').includes('/sim/engine/src/')) return null
+    // Quem usa o fxpilot não conhece o motor: nas mensagens e no banco, é o simulador. O crédito vai na licença.
+    code = code.replaceAll('MariaDB-FiveRunner', 'MariaDB-fxpilot').replaceAll("'version_comment', 'FiveRunner'", "'version_comment', 'fxpilot'").replaceAll('FiveRunner', 'the emulator')
     const file = Object.keys(FIXES).find((name) => id.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
-    if (file === undefined) return null
+    if (file === undefined) return { code, map: null }
     for (const [from, to] of FIXES[file]) {
       if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor`)
       code = code.replace(from, () => to)

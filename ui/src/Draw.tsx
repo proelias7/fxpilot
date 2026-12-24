@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Player, drawingFrame, endDrawing, drawingDelivered, pasteInChat, sendDrawing, showDrawing } from "./api";
+import { DrawingView, drawingDelivered, drawingFrame, endDrawing, pasteInChat, sendDrawing, showDrawing } from "./api";
 import Balloon from "./Balloon";
-import { Point, Shape, Tool, fontSize, paint } from "./shapes";
+import { Point, Shape, Tool, fontSize, paint, target } from "./shapes";
 
 const TOOLS: { id: Tool; label: string; key: string; icon: string }[] = [
   { id: "pen", label: "Pen", key: "1", icon: "M2.5 11.5c2-6 4-8 5-7s-3 6-1.5 7 3.5-3.5 4.5-3 0 3 3 2" },
@@ -32,21 +32,21 @@ const toBase64 = (blob: Blob) =>
     reader.readAsDataURL(blob);
   });
 
-const chatText = (note: string, player: number) =>
-  `${note || "Look at what I marked on the game screen."}\n\n[Sent from fxpilot: the image is my drawing over the game screen (player ${player}). The marks are mine, not part of the game.]`;
+const chatText = (note: string, whose: string) =>
+  `${note || "Look at what I marked on the game screen."}\n\n[Sent from fxpilot: the image is my drawing over the game screen (${whose}). The marks are mine, not part of the game.]`;
 
 const NOT_SENT = { sent: false, copied: false, sentTo: null, problem: null };
 
-type Session = { player: Player; image: HTMLCanvasElement };
+type Session = { views: DrawingView[]; image: HTMLCanvasElement };
 
 /**
- * Conteúdo da janela "draw", que o backend põe exatamente por cima do game encaixado: mostra a imagem
- * congelada dele e deixa desenhar. Enviar entrega imagem e recado ao daemon, de onde o agente os lê.
+ * Conteúdo da janela "draw", que o backend põe exatamente por cima das telas do palco: mostra a imagem
+ * congelada delas e deixa desenhar em qualquer uma. Enviar entrega imagem e recado ao daemon, de onde o agente os lê.
  */
 export default function Draw() {
   const [session, setSession] = useState<Session | null>(null);
   useEffect(() => {
-    const off = listen<Player>("draw-started", async ({ payload: player }) => {
+    const off = listen<DrawingView[]>("draw-started", async ({ payload: views }) => {
       try {
         const buffer = await drawingFrame();
         const [width, height] = new Uint32Array(buffer, 0, 2);
@@ -54,7 +54,7 @@ export default function Draw() {
         image.width = width;
         image.height = height;
         image.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(buffer, 8), width, height), 0, 0);
-        setSession({ player, image });
+        setSession({ views, image });
       } catch {
         void endDrawing(NOT_SENT);
       }
@@ -66,7 +66,7 @@ export default function Draw() {
   return session && <Sheet {...session} />;
 }
 
-function Sheet({ player, image }: Session) {
+function Sheet({ views, image }: Session) {
   const [shapes, setShapes] = useState<Shape[]>([]);
   const [tool, setTool] = useState<Tool>("pen");
   const [color, setColor] = useState(COLORS[0].value);
@@ -134,14 +134,19 @@ function Sheet({ player, image }: Session) {
     if (sending) return;
     setSending(true);
     setError(null);
-    const k = Math.min(1, MAX_SENT_WIDTH / image.width);
+    const drawn = withTyped(shapes);
+    // Só a tela em que se desenhou; se foram várias, a imagem inteira, com o nome de cada jogador.
+    const { player, area, whole } = target(drawn, views, image);
+    const k = Math.min(1, MAX_SENT_WIDTH / area.width);
     const out = document.createElement("canvas");
-    out.width = Math.round(image.width * k);
-    out.height = Math.round(image.height * k);
+    out.width = Math.round(area.width * k);
+    out.height = Math.round(area.height * k);
     const ctx = out.getContext("2d")!;
     ctx.scale(k, k);
+    ctx.translate(-area.x, -area.y);
     ctx.drawImage(image, 0, 0);
-    for (const s of withTyped(shapes)) paint(ctx, s, image.width);
+    if (whole) for (const v of views) paint(ctx, { tool: "text", color: "#ffffff", points: [{ x: v.x + 12, y: v.y + 12 }], text: `Player ${v.player}` }, image.width);
+    for (const s of drawn) paint(ctx, s, image.width);
     commitText();
     // A cópia serve a qualquer chat; se o Windows a negar, o envio ao agente segue igual.
     const copied = await navigator.clipboard.write([new ClipboardItem({ "image/png": toBlob(out, "image/png") })]).then(
@@ -155,7 +160,7 @@ function Sheet({ player, image }: Session) {
       // Nenhuma conversa desta máquina o pegou (a da nuvem não tem como pedir): vai pela janela do app.
       if (!sentTo && copied) {
         try {
-          sentTo = await pasteInChat([chatText(note.trim(), player)], true);
+          sentTo = await pasteInChat([chatText(note.trim(), whole ? "all players on screen, each one labeled" : `player ${player}`)], true);
           const id = path.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
           await drawingDelivered(id).catch(() => undefined);
         } catch (e) {

@@ -1,47 +1,45 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
+import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, endDrawing, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode, sourcePlayer, startDrawing } from "./api";
 import GameSlot from "./GameSlot";
+import { Icon, IconName, Tool } from "./Icon";
 import LogNote, { useExcerpt } from "./LogNote";
 import SimSlot from "./SimSlot";
+import Stage from "./Stage";
 import { parseAnsi, stripAnsi } from "./ansi";
 import UpdateBar from "./Update";
 
-const PROCS: { id: Proc; label: string }[] = [
-  { id: "db", label: "Database" },
-  { id: "server", label: "Server" },
-  { id: "client", label: "FiveM" },
-  { id: "client2", label: "FiveM, player 2" },
+const PROCS: { id: Proc; label: string; icon: IconName; player?: Player }[] = [
+  { id: "db", label: "Database", icon: "database" },
+  { id: "server", label: "Server", icon: "server" },
+  { id: "client", label: "FiveM", icon: "game", player: 1 },
+  { id: "client2", label: "FiveM 2", icon: "game", player: 2 },
 ];
 
-const MODES: { id: Mode; label: string; title: string }[] = [
-  { id: "headless", label: "Headless", title: "A simulated server runs your scripts, without FiveM" },
-  { id: "game", label: "Game", title: "The real database, server and FiveM" },
+const MODES: { id: Mode; label: string; icon: IconName; title: string }[] = [
+  { id: "emulator", label: "Emulator", icon: "emulator", title: "An emulated server runs your scripts, without FiveM" },
+  { id: "game", label: "Game", icon: "game", title: "The real database, server and FiveM" },
 ];
 
-type SourceTab = { id: Source; label: string; empty: string };
+type Kind = "server" | "client" | "nui";
 
-const SERVER_SOURCE: SourceTab = { id: "server", label: "Server", empty: "No lines yet. The full log shows up when fxpilot starts the server." };
+const kindOf = (source: Source): Kind => (source === "server" ? "server" : source.startsWith("nui") ? "nui" : "client");
 
-const SOURCES_1: SourceTab[] = [
-  { id: "client", label: "Client", empty: "No lines. This log comes from the FiveM log file; open the game to start." },
-  { id: "nui", label: "NUI", empty: "No console messages. They show up once the game is inside the server." },
-];
+/** O log de um jogador, pelo nome que o daemon usa: "client" e "nui" do 1, "client2" e "nui2" do 2. */
+const sourceOf = (kind: Exclude<Kind, "server">, player: Player) => (player === 1 ? kind : `${kind}${player}`) as Source;
 
-// Abas do jogador 2: só aparecem com ele aberto.
-const SOURCES_2: SourceTab[] = [
-  { id: "client2", label: "Client", empty: "No lines. This log comes from the log file of the second FiveM." },
-  { id: "nui2", label: "NUI", empty: "No console messages. They show up once player 2 is inside the server." },
-];
+const CONSOLES = [
+  { id: "client", label: "Client" },
+  { id: "nui", label: "NUI" },
+] as const;
 
-// Com o simulador, as mesmas abas mostram os logs dele.
-const EMPTY_SIM: Record<Source, string> = {
-  server: "No lines yet from the simulated server.",
-  client: "No lines. This log starts when player 1 joins the simulator.",
-  nui: "No console messages. They show up once player 1 joins the simulator.",
-  client2: "No lines. This log starts when player 2 joins the simulator.",
-  nui2: "No console messages. They show up once player 2 joins the simulator.",
-};
+function emptyLog(kind: Kind, player: Player, emulated: boolean) {
+  if (kind === "server") return emulated ? "No lines yet from the emulated server." : "No lines yet. The full log shows up when fxpilot starts the server.";
+  if (kind === "nui") return `No console messages. They show up once player ${player} is inside the server.`;
+  return emulated ? `No lines. This log starts when player ${player} joins the emulator.` : "No lines. This log comes from the FiveM log file; open the game to start.";
+}
+
+const sorted = (players: Iterable<Player>) => [...new Set(players)].sort((a, b) => a - b);
 
 // O jogador 2 é opcional: "Start all" e "Restart all" cuidam só do ambiente principal.
 const MAIN = ["db", "server", "client"] as const;
@@ -50,19 +48,22 @@ const MAX_LINES = 3000;
 
 /** De que lado do preview fica o painel de logs. */
 type Dock = "bottom" | "left" | "right";
-const DOCKS: { id: Dock; label: string; icon: string }[] = [
-  { id: "left", label: "Logs on the left", icon: "M2.5 3.5h4v9h-4z" },
-  { id: "bottom", label: "Logs at the bottom", icon: "M2.5 9h11v3.5h-11z" },
-  { id: "right", label: "Logs on the right", icon: "M9.5 3.5h4v9h-4z" },
+const DOCKS: { id: Dock; label: string; icon: IconName }[] = [
+  { id: "left", label: "Logs on the left", icon: "dockLeft" },
+  { id: "bottom", label: "Logs at the bottom", icon: "dockBottom" },
+  { id: "right", label: "Logs on the right", icon: "dockRight" },
 ];
 
 // Divisória entre o preview e os logs: tamanho do preview em % da janela, e o mínimo, em px, de cada lado. Embaixo
-// conta a altura; na lateral, a largura.
+// conta a altura, com a barra da janela (48) e a divisória (8) do lado dos logs; na lateral, a largura.
 const SPLITS = {
-  bottom: { key: "split", initial: 58, preview: 150, logs: 150 },
+  bottom: { key: "split", initial: 58, preview: 150, logs: 206 },
   side: { key: "splitSide", initial: 62, preview: 340, logs: 290 },
 };
 type Edge = keyof typeof SPLITS;
+
+// Margem da janela, em px (--gap em app.css): dos dois lados e embaixo.
+const GAP = 8;
 
 // Arrastando o painel de logs: quanto o ponteiro anda até valer, e a que fração da janela de uma borda ele encaixa nela.
 const DRAG_PX = 6;
@@ -80,6 +81,12 @@ function dockAt(area: DOMRect, from: { x: number; y: number }, to: { x: number; 
 }
 
 const isError = (line: string) => /error|exception|traceback|failed/i.test(line);
+const isWarning = (line: string) => /\bwarn(ing)?\b/i.test(line);
+
+// "[script:vrp]" no começo da linha: a cor dele é a da resource, não a da mensagem.
+const PREFIX = /^\s*\[[^\]]*\]$/;
+// Desenho em blocos e molduras (os banners dos scripts): só fecha sem espaço entre as linhas.
+const ART = /[\u2500-\u259f]/;
 
 // "14:12:52 resto": o horário vem do daemon, só no log do servidor iniciado pelo fxpilot.
 const TIME = /^(\d\d:\d\d:\d\d) /;
@@ -87,57 +94,78 @@ const TIME = /^(\d\d:\d\d:\d\d) /;
 function Line({ raw }: { raw: string }) {
   const time = TIME.exec(raw)?.[1];
   const body = time ? raw.slice(9) : raw;
-  const colored = body.includes("\x1b[");
+  const parts = parseAnsi(body);
+  // A linha que já tem cor própria fica como o script a escreveu.
+  const plain = parts.every((s) => !s.color || PREFIX.test(s.text));
+  const tone = !plain ? undefined : isError(body) ? "error" : isWarning(body) ? "warning" : undefined;
   return (
-    <div className="line" data-error={!colored && isError(body) ? "" : undefined}>
+    <div className="line" data-tone={tone} data-art={ART.test(body) || undefined}>
       {time && <span className="time">{time} </span>}
-      {colored
-        ? parseAnsi(body).map((s, i) => (
-            <span key={i} style={{ color: s.color, fontWeight: s.bold ? 600 : undefined }}>
-              {s.text}
-            </span>
-          ))
-        : body}
+      {parts.map((s, i) => (
+        <span key={i} style={{ color: s.color, fontWeight: s.bold ? 600 : undefined }}>
+          {s.text}
+        </span>
+      ))}
     </div>
   );
 }
 
-const ICONS: Record<Action, string> = {
-  start: "M5 3.5v9l7.5-4.5z",
-  stop: "M4.5 4.5h7v7h-7z",
-  restart: "M12.5 8a4.5 4.5 0 1 1-1.4-3.25M12.5 3v2.5H10",
-};
 const ACTION_LABEL: Record<Action, string> = { start: "Start", stop: "Stop", restart: "Restart" };
 
-function ActionButton({ action, name, busy, onRun }: { action: Action; name: string; busy: boolean; onRun: () => void }) {
-  return (
-    <button className="icon-btn" disabled={busy} onClick={onRun} title={`${ACTION_LABEL[action]} ${name}`} aria-label={`${ACTION_LABEL[action]} ${name}`}>
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d={ICONS[action]} fill={action === "restart" ? "none" : "currentColor"} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </button>
-  );
-}
+type RowProps = {
+  label: string;
+  icon: IconName;
+  player?: Player;
+  /** Sem ele, o daemon ainda não disse nada. */
+  state?: string;
+  up: boolean;
+  /** Iniciado por fora do fxpilot: o ponto de estado fica vazado. */
+  external?: boolean;
+  busy: boolean;
+  startDisabled?: boolean;
+  onRun: (action: Action) => void;
+  /** Jogador criado no emulador: ao sair, sai também da lista. */
+  removable?: boolean;
+  /** Clicar no nome mostra só ele no preview, ou volta a mostrar todos. */
+  onExpand?: () => void;
+  expanded?: boolean;
+  /** Botões a mais, antes dos de iniciar e parar. */
+  children?: ReactNode;
+};
 
-/** Uma linha da lateral. Sem `state`, o daemon ainda não disse nada. */
-function ProcRow({ label, state, up, offline, busy, startDisabled, onRun }: { label: string; state?: string; up: boolean; offline: boolean; busy: boolean; startDisabled?: boolean; onRun: (action: Action) => void }) {
+/** Uma linha da lateral: o estado está no ícone, e por extenso na dica. */
+function ProcRow({ label, icon, player, state = "unknown", up, external, busy, startDisabled, removable, onExpand, expanded, onRun, children }: RowProps) {
+  const action = (a: Action, disabled = busy) => {
+    const removes = a === "stop" && removable;
+    return (
+      <Tool label={`${removes ? "Remove" : ACTION_LABEL[a]} ${label}`} disabled={disabled} onClick={() => onRun(a)}>
+        <Icon name={removes ? "remove" : a} />
+      </Tool>
+    );
+  };
+  const id = (
+    <>
+      <span className="proc-icon">
+        <Icon name={icon} />
+      </span>
+      <span className="proc-name">{label}</span>
+      <span className="sr-only">{state}</span>
+    </>
+  );
   return (
-    <li className="proc" data-state={!state ? "unknown" : up ? "up" : "down"}>
-      <span className="dot" aria-hidden="true" />
-      <span className="proc-text">
-        <span className="proc-name">{label}</span>
-        <span className="proc-state">{state ?? (offline ? "unknown" : "…")}</span>
-      </span>
-      <span className="proc-actions">
-        {up ? (
-          <>
-            <ActionButton action="restart" name={label} busy={busy} onRun={() => onRun("restart")} />
-            <ActionButton action="stop" name={label} busy={busy} onRun={() => onRun("stop")} />
-          </>
-        ) : (
-          <ActionButton action="start" name={label} busy={busy || !state || !!startDisabled} onRun={() => onRun("start")} />
-        )}
-      </span>
+    <li className="proc" data-up={up || undefined} data-external={external || undefined} data-player={player}>
+      {onExpand ? (
+        <button className="proc-id" aria-pressed={expanded} onClick={onExpand} title={`${label}: ${state}. ${expanded ? "Show all players" : "Click to expand it"}`}>
+          {id}
+        </button>
+      ) : (
+        <span className="proc-id" title={`${label}: ${state}`}>
+          {id}
+        </span>
+      )}
+      {children}
+      {up && action("restart")}
+      {up ? action("stop") : action("start", busy || state === "unknown" || !!startDisabled)}
     </li>
   );
 }
@@ -151,9 +179,16 @@ export default function App() {
   const [offline, setOffline] = useState<string | null>(null);
   const [busy, setBusy] = useState<Target | null>(null);
   const [starting2, setStarting2] = useState(false);
+  // Quem está entrando no emulador agora: já tem lugar na lateral e no palco.
+  const [entering, setEntering] = useState<Player[]>([]);
+  // O jogador do emulador que ocupa o preview inteiro. Quem fica fora do palco quase não desenha, mas os scripts dele seguem rodando.
+  const [expanded, setExpanded] = useState(() => (Number(localStorage.getItem("expandedPlayer")) || null) as Player | null);
+  useEffect(() => localStorage.setItem("expandedPlayer", String(expanded ?? "")), [expanded]);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   const [source, setSource] = useState<Source>("server");
+  // No log do servidor, o jogador escolhido antes segue marcado para a volta.
+  const [lastLogPlayer, setLastLogPlayer] = useState<Player>(1);
   // `first` é o número da primeira linha guardada: dá a cada linha uma chave fixa, e a seleção não anda quando as antigas saem.
   const [{ first, lines }, setLog] = useState({ first: 0, lines: [] as string[] });
   const append = (more: string[]) =>
@@ -172,6 +207,13 @@ export default function App() {
   const toggleLogs = () => {
     localStorage.setItem("logsOpen", logsOpen ? "0" : "1");
     setLogsOpen(!logsOpen);
+  };
+
+  // Lateral recolhida: só os ícones, e o preview fica com o resto da largura.
+  const [sideOpen, setSideOpen] = useState(() => localStorage.getItem("sideOpen") !== "0");
+  const toggleSide = () => {
+    localStorage.setItem("sideOpen", sideOpen ? "0" : "1");
+    setSideOpen(!sideOpen);
   };
 
   const [dock, setDock] = useState<Dock>(() => DOCKS.find((d) => d.id === localStorage.getItem("logsDock"))?.id ?? "bottom");
@@ -198,7 +240,7 @@ export default function App() {
   // Posição do ponteiro no sentido em que o preview cresce.
   const along = (e: React.PointerEvent) => (dock === "bottom" ? e.clientY : dock === "right" ? e.clientX : -e.clientX);
   const resizeTo = (px: number) => {
-    const total = sizeOf(appRef.current!);
+    const total = sizeOf(appRef.current!) - (dock === "bottom" ? GAP : 2 * GAP);
     const max = Math.max(limits.preview, total - limits.logs);
     setSplit((Math.min(max, Math.max(limits.preview, px)) / total) * 100);
   };
@@ -241,6 +283,15 @@ export default function App() {
   const { excerpt, selecting, clear: clearExcerpt } = useExcerpt(logRef);
   const marking = excerpt !== null;
   const [note, setNote] = useState("");
+  // O jogador da tela em uso, que traz os logs dele. Só vale quando muda: voltar para a mesma tela não tira ninguém da
+  // aba Server.
+  const selected = useRef<Player | null>(null);
+  const onSelect = useCallback((player: Player) => {
+    if (selected.current === player) return;
+    selected.current = player;
+    setLastLogPlayer(player);
+    setSource((old) => sourceOf(kindOf(old) === "nui" ? "nui" : "client", player));
+  }, []);
   // Marca a rolagem feita pelo código, para o onScroll não a confundir com a do usuário.
   const autoScroll = useRef(false);
 
@@ -282,11 +333,20 @@ export default function App() {
   }, []);
 
   // O modo é do daemon: o agente o troca ao escolher onde testar, e a janela acompanha.
-  const mode: Mode = status?.mode ?? "headless";
-  const headless = mode === "headless";
-  const env: Env = headless ? "sim" : "game";
+  const mode: Mode = status?.mode ?? "emulator";
+  // Um daemon de antes do nome novo diz "headless".
+  const emulated = mode !== "game";
+  const env: Env = emulated ? "sim" : "game";
   // O que estava digitado era para o outro: não pode sair no servidor de verdade por engano.
-  useEffect(() => setCommand(""), [env]);
+  useEffect(() => {
+    setCommand("");
+    selected.current = null;
+    // O Game não tem os jogadores 3 e 4.
+    if (env === "game") {
+      setSource((old) => (sourcePlayer(old) > 2 ? "server" : old));
+      setLastLogPlayer(1);
+    }
+  }, [env]);
 
   // Logs da aba ativa, lidos de forma incremental pelo cursor.
   useEffect(() => {
@@ -364,22 +424,30 @@ export default function App() {
     }
   };
 
-  // Headless: o servidor simulado e o jogador dentro dele.
-  const runSim = async (what: "server" | "player" | "all", action: Action) => {
+  // Emulator: o servidor emulado e os jogadores dentro dele. "Start all" põe só o jogador 1; "Restart all" traz de volta quem estava.
+  const runSim = async (what: "server" | Player | "all", action: Action) => {
+    const player = typeof what === "number" ? what : undefined;
+    const joins = action === "stop" || what === "server" ? [] : player ? [player] : sorted([1, ...(action === "restart" ? inside : [])]);
     setBusy("sim");
     setNotice(null);
+    setEntering(joins);
     try {
-      if (what !== "player" && action !== "start") await control("sim", "stop");
-      if (what === "player" && action !== "start") await leaveSim(1);
+      if (!player && action !== "start") await control("sim", "stop");
+      if (player && action !== "start") await leaveSim(player);
       if (what === "server" && action !== "stop") await control("sim", "start");
-      if (what !== "server" && action !== "stop") await joinSim(1);
+      // Quem entra aparece junto com os outros.
+      if (player && action === "start") setExpanded(null);
+      for (const n of joins) await joinSim(n);
       setStatus(await getStatus());
     } catch (e) {
       setNotice({ text: String((e as Error).message ?? e), error: true });
     } finally {
+      setEntering([]);
       setBusy(null);
     }
   };
+
+  const runAll = (action: Action) => (emulated ? runSim : run)("all", action);
 
   const openEditor = async () => {
     setNotice(null);
@@ -392,12 +460,17 @@ export default function App() {
 
   const onNotice = useCallback((text: string, error: boolean) => setNotice({ text, error }), []);
 
-  // Os ícones e o desenho ficam em janelas próprias, por cima do game: o que têm a dizer aparece aqui.
+  const [drawing, setDrawing] = useState(false);
+  const toggleDraw = () => void (drawing ? endDrawing({ sent: false, copied: false, sentTo: null, problem: null }) : startDrawing()).catch((e) => onNotice(String(e?.message ?? e), true));
+
+  // O ícone Control e o desenho ficam em janelas próprias, por cima do game: o que têm a dizer aparece aqui.
   useEffect(() => {
     if (!inTauri) return;
     const off = [
+      listen("draw-started", () => setDrawing(true)),
       listen<string>("action-failed", ({ payload }) => onNotice(payload, true)),
       listen<DrawingEnded>("draw-ended", ({ payload }) => {
+        setDrawing(false);
         if (!payload.sent) return;
         if (payload.sentTo) return onNotice(`Sent to Claude: ${payload.sentTo}`, false);
         onNotice(
@@ -416,19 +489,34 @@ export default function App() {
   const player2Up = status?.client2?.running ?? false;
   // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
   const showPlayer2 = player2Up || starting2;
-  const logs2 = env === "sim" ? !!status?.sim?.players?.includes(2) : player2Up;
-  // O servidor é um só; Client e NUI são de cada jogador, e ficam no bloco dele.
-  const playerTabs: { player: Player; tabs: SourceTab[] }[] = [{ player: 1, tabs: SOURCES_1 }];
-  if (logs2 || SOURCES_2.some((x) => x.id === source)) playerTabs.push({ player: 2, tabs: SOURCES_2 });
-  const current = [SERVER_SOURCE, ...SOURCES_1, ...SOURCES_2].find((x) => x.id === source)!;
+  const inside = status?.sim?.players ?? [];
+  // Na lateral, o jogador 1 e quem mais foi criado; no palco, só quem está dentro ou entrando.
+  const roster = sorted([1, ...inside, ...entering]);
+  const inStage = sorted([...inside, ...entering]);
+  const onStage = inStage.length ? inStage : ([1] as Player[]);
+  const full = expanded !== null && onStage.length > 1 && onStage.includes(expanded) ? expanded : null;
+  const free = ([2, 3, 4] as const).find((n) => n <= (status?.sim?.max_players ?? 2) && !roster.includes(n));
+  // De quem são os logs à vista: quem está dentro, mais o dono da aba aberta.
+  const kind = kindOf(source);
+  const logPlayer = kind === "server" ? lastLogPlayer : sourcePlayer(source);
+  const logPlayers = sorted([1, ...(emulated ? inside : player2Up ? [2 as Player] : []), logPlayer]);
+  const openLog = (next: Exclude<Kind, "server">, player: Player) => {
+    selected.current = player;
+    setLastLogPlayer(player);
+    setSource(sourceOf(next, player));
+  };
+  const expand = (player: Player | null) => {
+    setExpanded(player);
+    if (player) onSelect(player);
+  };
   const simUp = known?.sim?.running ?? false;
-  const inSim = known?.sim?.players?.includes(1) ?? false;
+  const inSim = (player: Player) => !!known && inside.includes(player);
   const allUp = !!known && MAIN.every((id) => known[id].running);
   const anyUp = !!known && PROCS.some(({ id }) => known[id]?.running);
-  const everyUp = headless ? inSim : allUp;
-  const isClientLog = source === "client" || source === "client2";
+  const everyUp = emulated ? inSim(1) : allUp;
+  const isClientLog = kind === "client";
 
-  const commandName = `${env === "sim" ? "simulated " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
+  const commandName = `${env === "sim" ? "emulated " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
 
   const errorCount = lines.filter((l) => isError(stripAnsi(l))).length;
 
@@ -449,7 +537,52 @@ export default function App() {
   };
 
   return (
-    <div className="app" ref={appRef} data-dock={dock} data-collapsed={logsOpen ? undefined : ""} style={{ ["--size" as string]: `clamp(${limits.preview}px, ${split}%, calc(100% - ${limits.logs}px))` }}>
+    <div
+      className="app"
+      ref={appRef}
+      data-dock={dock}
+      data-collapsed={logsOpen ? undefined : ""}
+      style={{ ["--size" as string]: `clamp(${limits.preview}px, ${split}%, calc(100% - ${limits.logs}px))` }}
+    >
+      {/* De quem é a janela toda: o modo à esquerda e, longe dele, o que age em tudo de uma vez. */}
+      <header className="topbar">
+        <Tool label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} expanded={sideOpen} onClick={toggleSide}>
+          <Icon name="sidebar" />
+        </Tool>
+        <div className="modes" role="group" aria-label="Mode">
+          {MODES.map((m) => {
+            // O que ficou rodando no outro modo não pode sumir de vista.
+            const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
+            return (
+              <button key={m.id} aria-pressed={mode === m.id} aria-label={left ? `${m.label}, still running` : m.label} disabled={!known} onClick={() => switchMode(m.id)} title={`${m.title}${left ? ". Still running" : ""}`}>
+                <Icon name={m.icon} />
+                {m.label}
+                {left && <span className="dot" />}
+              </button>
+            );
+          })}
+        </div>
+        <div className="tools" role="group" aria-label="Everything">
+          {busy ? (
+            <Tool label="Please wait" disabled onClick={() => {}}>
+              <span className="spinner" />
+            </Tool>
+          ) : everyUp ? (
+            <Tool label="Restart all" disabled={!known} onClick={() => runAll("restart")}>
+              <Icon name="restart" />
+            </Tool>
+          ) : (
+            <button className="btn primary small" disabled={!known} onClick={() => runAll("start")} title="Start all" aria-label="Start all">
+              <Icon name="start" />
+              Start
+            </button>
+          )}
+          <Tool label="Stop all" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => runAll("stop")}>
+            <Icon name="stop" />
+          </Tool>
+        </div>
+      </header>
+
       <UpdateBar status={status} />
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
@@ -459,75 +592,102 @@ export default function App() {
               Start it again
             </button>
           ) : (
-            <button className="link" onClick={() => setNotice(null)}>
-              Close
-            </button>
+            <Tool label="Close" onClick={() => setNotice(null)}>
+              <Icon name="remove" />
+            </Tool>
           )}
         </p>
       )}
 
       {/* Estados e preview do game de um lado da divisória; os logs do outro, embaixo ou numa das laterais. */}
-      <div
-        className="workspace"
-        ref={workspaceRef}
-        data-full={logsOpen ? undefined : ""}
-      >
-        <aside className="side" aria-label="Processes">
-          <div className="modes" role="group" aria-label="Mode">
-            {MODES.map((m) => {
-              // O que ficou rodando no outro modo não pode sumir de vista.
-              const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
-              return (
-                <button key={m.id} aria-pressed={mode === m.id} disabled={!known} onClick={() => switchMode(m.id)} title={left ? `${m.title}. Still running` : m.title}>
-                  {m.label}
-                  {left && <span className="dot" role="img" aria-label="Still running" />}
-                </button>
-              );
-            })}
-          </div>
+      <div className="workspace" ref={workspaceRef}>
+        <aside className="side" aria-label="Processes" data-collapsed={sideOpen ? undefined : ""}>
           <ul className="procs">
-            {headless ? (
+            {emulated ? (
               <>
-                <ProcRow label="Server" state={!known ? undefined : simUp ? "simulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
-                <ProcRow label="Simulator" state={!known ? undefined : inSim ? "player 1 inside" : "stopped"} up={inSim} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("player", a)} />
+                <ProcRow label="Server" icon="server" state={!known ? undefined : simUp ? "emulated" : "stopped"} up={simUp} busy={busy !== null} onRun={(a) => runSim("server", a)} />
+                {roster.map((n) => (
+                  <ProcRow
+                    key={n}
+                    label={`Player ${n}`}
+                    icon="player"
+                    player={n}
+                    state={!known ? undefined : inSim(n) ? "inside" : entering.includes(n) ? "joining" : "stopped"}
+                    up={inSim(n)}
+                    removable={n > 1}
+                    busy={busy !== null}
+                    onRun={(a) => runSim(n, a)}
+                    onExpand={onStage.length > 1 && onStage.includes(n) ? () => expand(full === n ? null : n) : undefined}
+                    expanded={full === n}
+                  />
+                ))}
+                {free && (
+                  <li>
+                    <button className="side-row" disabled={busy !== null || !known} onClick={() => runSim(free, "start")} title="Add player: a new account joins the emulator" aria-label="Add player">
+                      <Icon name="add" />
+                      {sideOpen && "Add player"}
+                    </button>
+                  </li>
+                )}
               </>
             ) : (
-              PROCS.map(({ id, label }) => {
+              PROCS.map(({ id, label, icon, player }) => {
                 const p = known?.[id];
                 // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
-                const state = p && (!p.running ? "stopped" : p.owned || !["db", "server"].includes(id) ? "running" : "running, external");
+                const external = !!p?.running && !p.owned && ["db", "server"].includes(id);
+                const state = p && (!p.running ? "stopped" : external ? "running, started outside fxpilot" : "running");
                 // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
                 const waitsPlayer1 = id === "client2" && !player1Up;
-                return <ProcRow key={id} label={label} state={state} up={p?.running ?? false} offline={!!offline} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)} />;
+                return (
+                  <ProcRow key={id} label={label} icon={icon} player={player} state={state} up={p?.running ?? false} external={external} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)}>
+                    {id === "db" && p?.running && (
+                      <Tool label="Open database" hint="HeidiSQL, already connected to the server database" onClick={openEditor}>
+                        <Icon name="table" />
+                      </Tool>
+                    )}
+                  </ProcRow>
+                );
               })
             )}
           </ul>
-          <div className="side-actions">
-            <button className="btn" disabled={busy !== null || !known} onClick={() => (headless ? runSim : run)("all", everyUp ? "restart" : "start")}>
-              {busy ? "Please wait…" : everyUp ? "Restart all" : "Start all"}
-            </button>
-            <button className="btn" disabled={busy !== null || !(headless ? simUp : anyUp)} onClick={() => (headless ? runSim : run)("all", "stop")}>
-              Stop all
-            </button>
-            {!headless && (
-              <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
-                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
-                  <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
-                  <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
-                </svg>
-                Database
-              </button>
-            )}
-          </div>
+          <button
+            className="side-row draw"
+            aria-label="Draw"
+            aria-pressed={drawing}
+            title="Draw: freeze the preview and draw on any player, to show the agent what you mean"
+            disabled={!inTauri || !(emulated ? inside.length : player1Up || player2Up)}
+            onClick={toggleDraw}
+          >
+            <Icon name="draw" />
+            {sideOpen && "Draw"}
+          </button>
         </aside>
 
-        <main className="stage">
-          <div className="slots">
-            {headless && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
-            {!headless && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
-            {!headless && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
-          </div>
-        </main>
+        <Stage
+          slots={
+            emulated
+              ? (full ? [full] : onStage).map((n, i) => ({
+                  id: n,
+                  node: (
+                    <SimSlot
+                      player={n}
+                      up={status?.sim?.running ?? false}
+                      entering={entering.includes(n)}
+                      first={i === 0}
+                      players={onStage}
+                      expanded={full === n}
+                      onExpand={expand}
+                      onSelect={onSelect}
+                      onNotice={onNotice}
+                    />
+                  ),
+                }))
+              : [
+                  { id: 1, node: <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onSelect={onSelect} onNotice={onNotice} /> },
+                  ...(showPlayer2 ? [{ id: 2, node: <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onSelect={onSelect} onNotice={onNotice} /> }] : []),
+                ]
+          }
+        />
       </div>
 
       {logsOpen && (
@@ -551,52 +711,57 @@ export default function App() {
         />
       )}
 
-      <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""} data-dragging={dragging || undefined}>
+      <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""} data-dragging={dragging || undefined} data-player={kind === "server" ? undefined : logPlayer}>
         <div className="logs-bar" onPointerDown={onBarDown}>
           <span className="grip" title="Drag to move the logs to the left, right or bottom" aria-hidden="true" />
-          <button className="collapse" onClick={toggleLogs} aria-expanded={logsOpen} aria-controls="log-body" title={logsOpen ? "Collapse logs" : "Expand logs"}>
-            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
-              <path d="M4 6l4 4 4-4" />
-            </svg>
-            <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
-          </button>
-          <div className="tabs" role="tablist">
-            <button role="tab" aria-selected={source === "server"} className="tab" data-owner="server" onClick={() => setSource("server")}>
-              {SERVER_SOURCE.label}
+          <Tool label={logsOpen ? "Collapse logs" : "Expand logs"} expanded={logsOpen} onClick={toggleLogs}>
+            <Icon name="chevron" />
+          </Tool>
+          <div className="tabs" role="tablist" aria-label="Log">
+            <button role="tab" aria-selected={kind === "server"} className="tab" data-server="" onClick={() => setSource("server")}>
+              Server
             </button>
-            {playerTabs.map(({ player, tabs }) => (
-              <div key={player} className="tab-group" role="presentation" data-owner={`player${player}`}>
-                <span className="tab-owner" aria-hidden="true">
-                  Player {player}
-                </span>
-                {tabs.map((s) => (
-                  <button key={s.id} role="tab" aria-selected={source === s.id} aria-label={`${s.label}, player ${player}`} className="tab" onClick={() => setSource(s.id)}>
-                    {s.label}
+            {logPlayers.map((n) => {
+              const open = kind !== "server" && n === logPlayer;
+              return (
+                <div key={n} className="tab-group" role="presentation" data-player={n} data-open={open || undefined}>
+                  <button role="tab" aria-selected={open} aria-label={`Player ${n}`} className="tab" onClick={() => openLog(kind === "nui" ? "nui" : "client", n)}>
+                    <Icon name="player" />
+                    <span className="tab-word">Player</span> {n}
                   </button>
-                ))}
-              </div>
-            ))}
+                  {open &&
+                    CONSOLES.map((c) => (
+                      <button key={c.id} className="tab-console" aria-pressed={kind === c.id} aria-label={`${c.label} of player ${n}`} onClick={() => openLog(c.id, n)}>
+                        {c.label}
+                      </button>
+                    ))}
+                </div>
+              );
+            })}
           </div>
-          <input className="filter" type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
-          <label className="check">
-            <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
-            Errors only{errorCount > 0 && <span className="count">{errorCount}</span>}
+          <label className="filter">
+            <Icon name="search" />
+            <input type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </label>
-          <label className="check">
-            <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
-            Follow
-          </label>
-          <button className="link" onClick={clearLines} disabled={!lines.length}>
-            Clear
-          </button>
-          <div className="docks" role="group" aria-label="Logs position">
+          <div className="tools">
+            <Tool label="Errors only" hint={errorCount ? `${errorCount} so far` : "none so far"} pressed={onlyErrors} onClick={() => setOnlyErrors(!onlyErrors)}>
+              <span className="errors" data-any={errorCount > 0 || undefined}>
+                <Icon name="error" />
+                {errorCount > 0 && errorCount}
+              </span>
+            </Tool>
+            <Tool label="Follow" hint="stay on the newest line" pressed={follow} onClick={() => setFollow(!follow)}>
+              <Icon name="follow" />
+            </Tool>
+            <Tool label="Clear" hint="empty this list" disabled={!lines.length} onClick={clearLines}>
+              <Icon name="clear" />
+            </Tool>
+          </div>
+          <div className="seg docks" role="group" aria-label="Logs position">
             {DOCKS.map((d) => (
-              <button key={d.id} aria-pressed={dock === d.id} aria-label={d.label} title={d.label} onClick={() => setDock(d.id)}>
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" />
-                  <path d={d.icon} fill="currentColor" />
-                </svg>
-              </button>
+              <Tool key={d.id} label={d.label} pressed={dock === d.id} onClick={() => setDock(d.id)}>
+                <Icon name={d.icon} />
+              </Tool>
             ))}
           </div>
         </div>
@@ -615,7 +780,7 @@ export default function App() {
           }}
         >
           {shown.length === 0 ? (
-            <p className="log-empty">{lines.length ? "No lines match the filter." : env === "sim" ? EMPTY_SIM[source] : current.empty}</p>
+            <p className="log-empty">{lines.length ? "No lines match the filter." : emptyLog(kind, logPlayer, emulated)}</p>
           ) : (
             shown.map(({ id, raw }) => <Line key={id} raw={raw} />)
           )}

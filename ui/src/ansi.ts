@@ -1,4 +1,4 @@
-// Converte as sequências de cor ANSI do console do FXServer em trechos com cor.
+// Converte as cores do console do FXServer (sequências ANSI e os códigos ^0 a ^9 do FiveM) em trechos com cor.
 
 export type Segment = { text: string; color?: string; bold?: boolean };
 
@@ -19,9 +19,12 @@ function color256(n: number): string {
   return `rgb(${level(Math.floor(c / 36))},${level(Math.floor(c / 6) % 6)},${level(c % 6)})`;
 }
 
-const SGR = /\x1b\[([0-9;]*)m/g;
+// ^0 a ^9; o 7 volta à cor do texto.
+const FIVEM = [undefined, BASE[1], BASE[2], BASE[3], BASE[4], BASE[6], BASE[5], undefined, "#e08e5a", "#8fa3bf"];
 
-export const stripAnsi = (line: string) => line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+const SGR = /\x1b\[([0-9;]*)m|\^(\d)/g;
+
+export const stripAnsi = (line: string) => line.replace(/\x1b\[[0-9;]*[A-Za-z]|\^\d/g, "");
 
 export function parseAnsi(line: string): Segment[] {
   const out: Segment[] = [];
@@ -31,6 +34,10 @@ export function parseAnsi(line: string): Segment[] {
   for (const m of line.matchAll(SGR)) {
     if (m.index > last) out.push({ text: line.slice(last, m.index), color, bold });
     last = m.index + m[0].length;
+    if (m[2]) {
+      color = FIVEM[+m[2]];
+      continue;
+    }
     const codes = m[1] === "" ? [0] : m[1].split(";").map(Number);
     for (let i = 0; i < codes.length; i++) {
       const c = codes[i];

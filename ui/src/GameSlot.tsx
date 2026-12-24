@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ClientState, Player, dockGame, inTauri, openActions, previewGame, undockGame } from "./api";
+import { Icon, Tool } from "./Icon";
 
 type Props = {
   player: Player;
@@ -10,18 +11,20 @@ type Props = {
   named: boolean;
   startDisabled: boolean;
   onStart: () => void;
+  /** Um clique na barra ou no lugar dele. A janela do game encaixada recebe os próprios cliques, sem passar por aqui. */
+  onSelect: (player: Player) => void;
   onNotice: (text: string, error: boolean) => void;
 };
 
 /** Lugar de um game no palco: encaixa a janela do FiveM do jogador nesta área e a faz acompanhar o fxpilot. */
-export default function GameSlot({ player, client, named, startDisabled, onStart, onNotice }: Props) {
+export default function GameSlot({ player, client, named, startDisabled, onStart, onSelect, onNotice }: Props) {
   const wantKey = player === 1 ? "wantDock" : "wantDock2";
   const [docked, setDocked] = useState(false);
   // O game fica encaixado por padrão; "Show game window" o solta só naquela abertura.
   const [wantDock, setWantDock] = useState(() => localStorage.getItem(wantKey) !== "0");
   const [previewing, setPreviewing] = useState(false);
 
-  // Encaixado, o game ganha os ícones Control e Draw por cima; ao soltá-lo, o backend os esconde.
+  // Encaixado, o game ganha o ícone Control por cima; ao soltá-lo, o backend o esconde.
   useEffect(() => {
     if (docked) openActions(player).catch((e) => onNotice(String(e?.message ?? e), true));
   }, [player, docked, onNotice]);
@@ -129,14 +132,27 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
   };
 
   return (
-    <section className="slot" aria-label={`Player ${player}`} data-docked={docked || previewing ? "" : undefined}>
+    <section className="slot" aria-label={`Player ${player}`} data-player={player} data-docked={docked || previewing ? "" : undefined} onPointerDown={() => onSelect(player)}>
       {(named || previewing) && (
-        <header className="slot-bar">
-          <span className="slot-name">{named ? `Player ${player}` : "Loading"}</span>
+        <header className="bar">
+          {named && (
+            <span className="slot-name" title={`Player ${player}`}>
+              <Icon name="player" />
+              {player}
+            </span>
+          )}
           {previewing && (
-            <button className="link" onClick={release} title="Moves FiveM back to its own window so you can use its menu">
-              Show game window
-            </button>
+            <>
+              <span className="sim-loading">
+                <span className="spinner" />
+                Loading…
+              </span>
+              <span className="sim-tools">
+                <Tool label="Show game window" hint="moves FiveM back to its own window so you can use its menu" onClick={release}>
+                  <Icon name="detach" />
+                </Tool>
+              </span>
+            </>
           )}
         </header>
       )}

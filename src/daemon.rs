@@ -6,6 +6,7 @@ use crate::cli;
 use crate::config::Config;
 use crate::drawing::{self, Drawings, Log};
 use crate::game::LogSource;
+use crate::idle::{self, Use, Windows};
 use crate::logbuf::clean;
 use crate::players::{Player, Players};
 use crate::proc::NoWindow;
@@ -14,6 +15,7 @@ use crate::sim::Env;
 use crate::supervisor::Supervisor;
 use crate::updater::Updater;
 use anyhow::{Context, Result};
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -24,7 +26,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tower_http::cors::CorsLayer;
 
 /// Máximo de um trecho de log enviado ao agente, em caracteres.
@@ -42,10 +44,15 @@ struct App {
     sup: Supervisor,
     updater: Updater,
     agents: Agents,
-    /// Modo da janela: Headless (simulador) ou Jogo.
+    /// Modo da janela: Emulator ou Jogo.
     mode: Mutex<Env>,
-    /// Arquivo de descoberta gravado na partida, apagado no `/shutdown`.
+    /// Se o daemon já leu quem é o player que está no servidor de verdade: uma vez por entrada.
+    identity: Mutex<bool>,
+    /// Arquivo de descoberta gravado na partida, apagado ao sair.
     discovery: OnceLock<PathBuf>,
+    windows: Arc<Windows>,
+    /// O último pedido que não é só uma conversa perguntando se há desenho para ela.
+    asked: Mutex<Instant>,
 }
 
 impl App {
@@ -58,7 +65,10 @@ impl App {
             updater,
             agents: Agents::default(),
             mode: Mutex::new(saved_mode(&cfg)),
+            identity: Mutex::new(false),
             discovery: OnceLock::new(),
+            windows: Arc::default(),
+            asked: Mutex::new(Instant::now()),
             cfg,
         })
     }
@@ -70,10 +80,22 @@ impl App {
         }
     }
 
+    /// Sai do ar. Um emulador que ainda esteja de pé cai junto.
+    fn exit(&self) -> ! {
+        if let Some(path) = self.discovery.get() {
+            let _ = std::fs::remove_file(path);
+        }
+        std::process::exit(0)
+    }
+
+    fn usage(&self) -> Use {
+        Use { window: self.windows.since(), agent: idle::since_used(&self.cfg.dir), daemon: self.asked.lock().unwrap().elapsed() }
+    }
+
     /// Troca o modo da janela, que o lê no `/status`. Não inicia nem para nada.
     fn set_mode(&self, mode: Env) {
         *self.mode.lock().unwrap() = mode;
-        let name = if mode == Env::Game { "game" } else { "headless" };
+        let name = mode_name(mode);
         let file = self.cfg.dir.join(MODE_FILE);
         if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|()| std::fs::write(&file, name)) {
             eprintln!("fxpilot: não guardei o modo da janela: {e}");
@@ -81,9 +103,15 @@ impl App {
     }
 }
 
+/// Quanto esperar para tentar de novo o que não parou.
+const QUIET_RETRY: Duration = Duration::from_secs(60);
 const MODE_FILE: &str = ".sim/mode";
 
-/// O modo da última vez; sem nenhum, Headless.
+fn mode_name(mode: Env) -> &'static str {
+    if mode == Env::Game { "game" } else { "emulator" }
+}
+
+/// O modo da última vez; sem nenhum, Emulator.
 fn saved_mode(cfg: &Config) -> Env {
     match std::fs::read_to_string(cfg.dir.join(MODE_FILE)) {
         Ok(name) if name.trim() == "game" => Env::Game,
@@ -173,6 +201,9 @@ fn reply(result: Result<Value>) -> Response {
 async fn auth(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     // O preflight de CORS não carrega o header.
     if req.method() == Method::OPTIONS || req.headers().get("x-fxpilot-token").is_some_and(|t| t.as_bytes() == app.token.as_bytes()) {
+        if req.uri().path() != "/agent/poll" {
+            *app.asked.lock().unwrap() = Instant::now();
+        }
         return next.run(req).await;
     }
     StatusCode::FORBIDDEN.into_response()
@@ -185,37 +216,85 @@ async fn version() -> Response {
 
 /// Encerra o daemon (usado pelo MCP quando a versão dele mudou). Responde antes de sair.
 async fn shutdown(State(app): State<Arc<App>>) -> Response {
-    if let Some(path) = app.discovery.get() {
-        let _ = std::fs::remove_file(path);
-    }
-    tokio::spawn(async {
+    tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        std::process::exit(0);
+        app.exit()
     });
     Json(json!({ "ok": true })).into_response()
+}
+
+/// A janela do fxpilot segura esta resposta enquanto existir. Ela nunca termina: um byte de vez em quando mostra a
+/// queda de uma janela que não se despediu.
+async fn window(State(app): State<Arc<App>>) -> Response {
+    struct Open(Arc<Windows>);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.0.closed();
+        }
+    }
+    app.windows.opened();
+    let beats = futures_util::stream::unfold(Open(app.windows.clone()), |open| async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        Some((Ok::<_, std::convert::Infallible>("\n"), open))
+    });
+    Body::from_stream(beats).into_response()
+}
+
+/// Para o que ninguém usa mais (ver idle.rs).
+async fn tidy(app: Arc<App>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if app.usage().emulator_done()
+            && let Err(e) = app.sup.sim.stop().await
+        {
+            eprintln!("fxpilot: não parei o emulador sem uso: {e:#}");
+            tokio::time::sleep(QUIET_RETRY).await;
+        }
+        if app.usage().daemon_done() && !app.sup.busy().await {
+            eprintln!("fxpilot: sem uso, o daemon saiu");
+            app.exit();
+        }
+    }
 }
 
 async fn status(State(app): State<Arc<App>>) -> Response {
     let mut status = app.sup.status().await;
     if let Ok(s) = &mut status {
         s["version"] = env!("CARGO_PKG_VERSION").into();
-        s["mode"] = if *app.mode.lock().unwrap() == Env::Game { "game" } else { "headless" }.into();
+        s["mode"] = mode_name(*app.mode.lock().unwrap()).into();
         // Durante o carregamento só existem a página raiz e a tela de loading. A interface espera
         // este sinal para encaixar o game: mexer na janela dele antes disso trava o carregamento.
-        for player in Player::ALL {
+        for player in Player::REAL {
             let name = player.client_name();
+            let Ok(game) = app.game.get(player) else { continue };
             let loaded = s[name]["running"] == true
-                && app
-                    .game
-                    .get(player)
+                && game
                     .cdp
                     .resources()
                     .await
                     .is_ok_and(|r| r.iter().any(|n| n == "agent_bridge") || r.iter().filter(|n| *n != "game").count() >= 2);
             s[name]["loaded"] = loaded.into();
         }
+        learn_identity(&app, s["client"]["loaded"] == true);
     }
     reply(status)
+}
+
+/// Com o player dentro do servidor de verdade, guarda quem ele é para o simulador.
+fn learn_identity(app: &Arc<App>, inside: bool) {
+    if std::mem::replace(&mut *app.identity.lock().unwrap(), inside) || !inside {
+        return;
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        // O servidor só responde pelo player depois de ele terminar de entrar.
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if app.game.one().remember_identity().await.is_ok() {
+                return;
+            }
+        }
+    });
 }
 
 async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(String, String)>) -> Response {
@@ -225,15 +304,15 @@ async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(Stri
     reply(app.sup.control(&target, &action).await)
 }
 
-/// Troca o modo da janela: `headless` ou `game`.
+/// Troca o modo da janela: `emulator` (ou `headless`, o nome antigo) ou `game`.
 async fn set_mode(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response {
     let mode = match name.as_str() {
-        "headless" => Env::Sim,
+        "emulator" | "headless" => Env::Sim,
         "game" => Env::Game,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     app.set_mode(mode);
-    Json(json!({ "mode": name })).into_response()
+    Json(json!({ "mode": mode_name(mode) })).into_response()
 }
 
 /// Passa a vigiar o perfil leve aplicado por um processo que já vai sair (comando `call`).
@@ -247,12 +326,17 @@ async fn db_editor(State(app): State<Arc<App>>) -> Response {
     reply(crate::mariadb::open_editor(&app.cfg).await.map(|msg| json!({ "done": [msg] })))
 }
 
-/// A planta 2D ao vivo do simulador, que a interface desenha.
-async fn sim_world(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
-    reply(app.sup.sim.world(q.player).await)
+/// A tela do player simulado, que a interface põe no palco.
+async fn sim_screen(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
+    reply(app.sup.sim.screen(q.player).await)
 }
 
-/// Um quadro do mapa desenhado de Los Santos, fundo da planta.
+/// Os botões da vista do player simulado: interfaces, seguir e cidade.
+async fn sim_view(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(view): Json<Value>) -> Response {
+    reply(app.sup.sim.view(q.player, &view).await)
+}
+
+/// Um quadro do mapa desenhado de Los Santos, que a tela do simulador pede.
 async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
     match crate::city_map::tile(zoom, x, y).await {
         Ok(bytes) => ([("content-type", "image/webp")], bytes).into_response(),
@@ -275,12 +359,16 @@ async fn sim_disconnect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery
 
 /// Comando no console do servidor; `?env=sim` vai para o simulado.
 async fn command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.on(q.env).one.server_command(&body.command).await)
+    reply(app.on(q.env).one().server_command(&body.command).await)
 }
 
-/// Comando no console do client (o mesmo que digitar no F8). `?player=2` vai para o segundo FiveM.
+/// Comando no console do client (o mesmo que digitar no F8) do `?player=`: até 4 com `env=sim`, 1 ou 2 sem ele.
 async fn client_command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<CommandBody>) -> Response {
-    reply(app.on(q.env).get(q.player).client("command", serde_json::json!({ "command": body.command })).await)
+    let game = match app.on(q.env).get(q.player) {
+        Ok(game) => game,
+        Err(e) => return reply(Err(e)),
+    };
+    reply(game.client("command", json!({ "command": body.command })).await)
 }
 
 /// Desenho feito na interface por cima do jogo; o MCP o entrega pela tool `user_drawing`.
@@ -302,7 +390,7 @@ async fn save_drawing(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>,
 async fn save_log_excerpt(State(app): State<Arc<App>>, Json(body): Json<LogExcerptBody>) -> Response {
     let text = clean(&body.text);
     let length = text.chars().count();
-    let error = if !matches!(body.source.as_str(), "server" | "client" | "nui" | "client2" | "nui2") {
+    let error = if log_source(&body.source).is_none() {
         Some(format!("unknown log source: {}", body.source))
     } else if text.trim().is_empty() {
         Some("the selection is empty".to_string())
@@ -359,16 +447,21 @@ async fn agent_result(State(app): State<Arc<App>>, Json(body): Json<ResultBody>)
     reply(drawings.set_seen(&body.id, body.delivered).map(|ok| json!({ "ok": ok })))
 }
 
+/// O log de uma rota: `server`, `client` e `nui` do player 1, e `client2` a `nui4` dos outros.
+fn log_source(name: &str) -> Option<(LogSource, Player)> {
+    if name == "server" {
+        return Some((LogSource::Server, Player::One));
+    }
+    Player::ALL.into_iter().find_map(|p| match name {
+        _ if name == p.client_name() => Some((LogSource::Client, p)),
+        _ if name == p.nui_name() => Some((LogSource::Nui, p)),
+        _ => None,
+    })
+}
+
 async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q): Query<LogQuery>) -> Response {
     let limit = q.limit.unwrap_or(200);
-    let (source, player) = match source.as_str() {
-        "server" => (LogSource::Server, Player::One),
-        "client" => (LogSource::Client, Player::One),
-        "nui" => (LogSource::Nui, Player::One),
-        "client2" => (LogSource::Client, Player::Two),
-        "nui2" => (LogSource::Nui, Player::Two),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
+    let Some((source, player)) = log_source(&source) else { return StatusCode::NOT_FOUND.into_response() };
     // Servidor iniciado pelo fxpilot: log completo da saída do processo. Senão, o buffer da bridge.
     if q.env == Env::Game
         && matches!(source, LogSource::Server)
@@ -385,10 +478,17 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
         return Json(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip, "from": "process" })).into_response();
     }
     // Fechado, a bridge insistiria por até 90 s: a interface consulta a cada segundo e ficaria sem conexão livre.
-    let game = app.on(q.env).get(player);
+    let game = match app.on(q.env).get(player) {
+        Ok(game) => game,
+        Err(e) => return reply(Err(e)),
+    };
     let endpoint = game.bridge.endpoint();
     if matches!(source, LogSource::Server) && !crate::supervisor::port_open(endpoint).await {
         return reply(Err(anyhow::anyhow!("o servidor em {endpoint} não está rodando")));
+    }
+    if q.env == Env::Sim && q.raw == Some(1) && !matches!(source, LogSource::Nui) {
+        let name = if matches!(source, LogSource::Server) { "server" } else { "client" };
+        return reply(game.colored_logs(name, q.since.unwrap_or(0), q.contains.as_deref(), limit).await);
     }
     reply(game.logs(source, q.since, q.contains.as_deref(), limit).await)
 }
@@ -411,9 +511,11 @@ fn router(app: Arc<App>) -> Router {
         .route("/status", get(status))
         .route("/version", get(version))
         .route("/shutdown", post(shutdown))
+        .route("/window", get(window))
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
-        .route("/sim/world", get(sim_world))
+        .route("/sim/screen", get(sim_screen))
+        .route("/sim/view", post(sim_view))
         .route("/sim/connect", post(sim_connect))
         .route("/sim/disconnect", post(sim_disconnect))
         .route("/mode/{name}", post(set_mode))
@@ -479,6 +581,7 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&cfg.daemon.listen).await.with_context(|| format!("não abri {}", cfg.daemon.listen))?;
     eprintln!("fxpilot daemon em http://{}", cfg.daemon.listen);
     publish(&app, &listener);
+    tokio::spawn(tidy(app));
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -540,6 +643,11 @@ impl DaemonClient {
 
     pub async fn drawings(&self) -> Drawings {
         Drawings::new(&self.access().await.config_dir)
+    }
+
+    /// Um agente está usando o fxpilot agora.
+    pub async fn mark_used(&self) {
+        idle::mark_used(&self.access().await.config_dir);
     }
 
     /// Registra este processo como conversa à espera e busca a mensagem dele. None = sem daemon que responda;
@@ -740,7 +848,7 @@ impl DaemonClient {
         self.send(self.http.post(format!("http://{}/control/{target}/{action}", self.cfg.daemon.listen))).await
     }
 
-    /// Modo da janela: `headless` ou `game`.
+    /// Modo da janela: `emulator` ou `game`.
     pub async fn set_mode(&self, mode: &str) -> Result<()> {
         self.ensure().await?;
         self.send(self.http.post(format!("http://{}/mode/{mode}", self.cfg.daemon.listen))).await.map(drop)
@@ -1106,7 +1214,10 @@ mod tests {
             updater: Updater::new(&cfg),
             agents: Agents::default(),
             mode: Mutex::new(Env::Sim),
+            identity: Mutex::new(false),
             discovery: OnceLock::new(),
+            windows: Arc::default(),
+            asked: Mutex::new(Instant::now()),
         });
         let router =
             Router::new().route("/status", get(|| async { "{}" })).layer(middleware::from_fn_with_state(app.clone(), auth)).with_state(app);
