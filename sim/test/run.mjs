@@ -466,6 +466,13 @@ await test('numa janela pequena, clique, digitação, controle, lista, rolagem e
   // O clique do agente também cai no lugar certo.
   await call('nui_click', { resource: 'controles', selector: '#nome' })
   equal(await ask('document.activeElement.id'), 'nome')
+  // Também com uma tela no mundo (CreateDui), que vem antes das interfaces na página e não encolhe com elas.
+  await ask('document.activeElement.blur()')
+  await lua("_G.Antes = CreateDui('nui://controles/web/tela.html', 256, 128) Wait(300)")
+  equal(await page.evaluate("document.querySelector('iframe').className"), 'dui')
+  await call('nui_click', { resource: 'controles', selector: '#nome' })
+  equal(await ask('document.activeElement.id'), 'nome')
+  await lua('DestroyDui(_G.Antes)')
   // Um personagem que o script escondeu continua em cena, translúcido.
   const { scene } = await page.world()
   equal([scene.game, scene.actors[0].self, scene.actors[0].hidden], [false, true, true])
