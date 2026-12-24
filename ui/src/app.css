@@ -115,7 +115,7 @@ input {
 .side {
   display: flex;
   flex-direction: column;
-  flex: 0 0 210px;
+  flex: 0 0 236px;
   min-height: 0;
   background: var(--panel);
   border-right: 1px solid var(--line-2);
@@ -203,7 +203,8 @@ input {
   background: var(--line-2);
 }
 
-.tool[aria-pressed="true"] {
+.tool[aria-pressed="true"],
+.tool[aria-pressed="true"]:hover:not(:disabled) {
   background: rgba(247, 129, 53, 0.14);
   color: var(--accent-hi);
 }
@@ -686,7 +687,7 @@ html[data-view] #root {
   background: transparent;
 }
 
-/* Janelas "actions-1" e "actions-2": ícones no canto do game. Sem fundo; a sombra os destaca em cena clara. */
+/* Janelas "actions-1" e "actions-2": o ícone Control no canto do game. Sem fundo; a sombra o destaca em cena clara. */
 .overlay-actions {
   display: flex;
   gap: 2px;
@@ -705,13 +706,6 @@ html[data-view] #root {
   opacity: 0.7;
   cursor: pointer;
   transition: opacity 150ms, background-color 150ms;
-}
-
-/* Sobre a tela do emulador (SCREEN_ACTIONS_WIDTH em lib.rs): lá não há Control. */
-@media (max-width: 60px) {
-  .overlay-actions button:first-child {
-    display: none;
-  }
 }
 
 .overlay-actions button:hover,

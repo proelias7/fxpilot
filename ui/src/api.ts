@@ -6,7 +6,7 @@ export const inTauri = "__TAURI_INTERNALS__" in window;
 // A janela "draw" é a folha que fica por cima do game encaixado enquanto o usuário desenha.
 const windowLabel: string | undefined = inTauri ? (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label : undefined;
 export const isDrawWindow = windowLabel === "draw";
-/** As janelas "actions-1" a "actions-4" são os ícones por cima do game de cada jogador. */
+/** As janelas "actions-1" a "actions-4" são o ícone por cima do game de cada jogador. */
 export const actionsPlayer = windowLabel?.startsWith("actions-") ? (Number(windowLabel.slice(8)) as Player) : null;
 
 type Info = { url: string; token: string };
@@ -116,15 +116,18 @@ export const undockGame = (player: Player) => invoke<void>("undock_game", { play
 /** Encaixa a janela da tela simulada na área do palco; `focus` dá o teclado a ela. */
 export const dockScreen = (player: Player, screen: number, rect: Rect, focus: boolean) => invoke<void>("dock_screen", { player, screen, rect, focus });
 export const undockScreen = (player: Player, screen: number) => invoke<void>("undock_screen", { player, screen });
-/** Põe os ícones Control e Draw por cima do game encaixado; na tela do emulador, só o Draw. */
+/** Põe o ícone Control por cima do game encaixado. */
 export const openActions = (player: Player) => invoke<void>("open_actions", { player });
 export const actionsReady = (player: Player) => invoke<void>("actions_ready", { player });
 export const controlGame = (player: Player) => invoke<void>("control_game", { player });
 
 /** `sentTo`: conversa do Claude que recebeu o desenho na hora; null = nenhuma aberta. */
 export type DrawingEnded = { sent: boolean; copied: boolean; sentTo: string | null };
-export const startDrawing = (player: Player) => invoke<void>("start_drawing", { player });
-/** Imagem congelada do game: largura e altura (u32 LE) e os pixels em RGBA. */
+/** O lugar da tela de um jogador na imagem do desenho, em pixels dela. */
+export type DrawingView = { player: Player; x: number; y: number; width: number; height: number };
+/** Congela todas as telas do palco numa imagem só, para desenhar por cima. */
+export const startDrawing = () => invoke<void>("start_drawing");
+/** Imagem congelada do palco: largura e altura (u32 LE) e os pixels em RGBA. */
 export const drawingFrame = () => invoke<ArrayBuffer>("drawing_frame");
 export const showDrawing = () => invoke<void>("show_drawing");
 export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", ended);

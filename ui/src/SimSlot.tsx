@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, openActions, setSimView, undockScreen } from "./api";
+import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, setSimView, undockScreen } from "./api";
 import { Icon, Tool } from "./Icon";
 
 /** O maior 16:9 que cabe na área, em pixels da tela. */
@@ -90,8 +90,6 @@ export default function SimSlot({ player, up, entering, first, players, expanded
       keyboard.current = false;
     });
     place();
-    // O ícone Draw por cima da tela; ao soltá-la, o backend o esconde.
-    openActions(player).catch((e) => onNotice(String(e?.message ?? e), true));
     void setSimView(player, { ratio: window.devicePixelRatio }).catch(() => {});
     const observer = new ResizeObserver(place);
     observer.observe(area);
@@ -100,7 +98,7 @@ export default function SimSlot({ player, up, entering, first, players, expanded
       observer.disconnect();
       void undockScreen(player, hosted);
     };
-  }, [hosted, player, onNotice]);
+  }, [hosted, player]);
 
   // F8 fora da tela (na lateral, nos logs) abre o console do primeiro jogador do palco e leva o teclado para ele.
   useEffect(() => {

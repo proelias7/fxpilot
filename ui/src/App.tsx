@@ -1,6 +1,6 @@
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode, sourcePlayer } from "./api";
+import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, endDrawing, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode, sourcePlayer, startDrawing } from "./api";
 import GameSlot from "./GameSlot";
 import { Icon, IconName, Tool } from "./Icon";
 import SimSlot from "./SimSlot";
@@ -355,12 +355,17 @@ export default function App() {
 
   const onNotice = useCallback((text: string, error: boolean) => setNotice({ text, error }), []);
 
-  // Os ícones e o desenho ficam em janelas próprias, por cima do game: o que têm a dizer aparece aqui.
+  const [drawing, setDrawing] = useState(false);
+  const toggleDraw = () => void (drawing ? endDrawing({ sent: false, copied: false, sentTo: null }) : startDrawing()).catch((e) => onNotice(String(e?.message ?? e), true));
+
+  // O ícone Control e o desenho ficam em janelas próprias, por cima do game: o que têm a dizer aparece aqui.
   useEffect(() => {
     if (!inTauri) return;
     const off = [
+      listen("draw-started", () => setDrawing(true)),
       listen<string>("action-failed", ({ payload }) => onNotice(payload, true)),
       listen<DrawingEnded>("draw-ended", ({ payload }) => {
+        setDrawing(false);
         if (!payload.sent) return;
         if (payload.sentTo) return onNotice(`Sent to Claude: ${payload.sentTo}`, false);
         onNotice(
@@ -461,6 +466,9 @@ export default function App() {
                 );
               })}
             </div>
+            <Tool label="Draw" hint="freeze the preview and draw on any player, to show the agent what you mean" pressed={drawing} disabled={!inTauri || !(emulated ? inside.length : player1Up || player2Up)} onClick={toggleDraw}>
+              <Icon name="draw" />
+            </Tool>
             <Tool label={busy ? "Please wait" : everyUp ? "Restart all" : "Start all"} disabled={busy !== null || !known} onClick={() => (emulated ? runSim : run)("all", everyUp ? "restart" : "start")}>
               {busy ? <span className="spinner" /> : <Icon name={everyUp ? "restart" : "start"} />}
             </Tool>

@@ -22,7 +22,7 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
   const [wantDock, setWantDock] = useState(() => localStorage.getItem(wantKey) !== "0");
   const [previewing, setPreviewing] = useState(false);
 
-  // Encaixado, o game ganha os ícones Control e Draw por cima; ao soltá-lo, o backend os esconde.
+  // Encaixado, o game ganha o ícone Control por cima; ao soltá-lo, o backend o esconde.
   useEffect(() => {
     if (docked) openActions(player).catch((e) => onNotice(String(e?.message ?? e), true));
   }, [player, docked, onNotice]);
