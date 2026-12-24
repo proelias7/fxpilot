@@ -43,10 +43,13 @@ uniform sampler2D image;
 uniform float textured;
 uniform float cut;
 uniform float alpha;
+uniform vec4 bare;
+uniform vec3 tint;
+uniform float gloss;
 out vec4 color;
 void main() {
-  // Sem textura, a cor de um objeto qualquer; no lugar de uma página, preto.
-  vec4 base = textured > 0.0 ? texture(image, at) : textured < 0.0 ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(0.66, 0.6, 0.52, 1.0);
+  // No lugar de uma página, preto.
+  vec4 base = textured > 0.0 ? texture(image, at) : textured < 0.0 ? vec4(0.0, 0.0, 0.0, 1.0) : bare;
   // As imagens dos scripts chegam já multiplicadas pela transparência.
   if (textured > 1.0) base.rgb /= max(base.a, 0.004);
   if (cut >= 0.0 && base.a < cut) discard;
@@ -56,10 +59,21 @@ void main() {
   vec3 n = dot(normal, normal) > 0.01 ? normalize(normal) : normalize(cross(dFdx(ray), dFdy(ray)));
   if (dot(n, ray) > 0.0) n = -n;
   float light = 0.62 + 0.3 * max(0.0, dot(n, normalize(vec3(0.45, -0.35, 0.8)))) + 0.12 * n.z;
-  float a = (cut >= 0.0 ? 1.0 : base.a) * alpha;
+  float a = cut >= 0.0 ? 1.0 : base.a;
+  vec3 lit = min(base.rgb * tint * light, 1.0);
+  if (gloss > 0.0) {
+    // A lataria e os vidros espelham o céu, mais ainda de lado, e o sol.
+    vec3 to = normalize(ray);
+    vec3 back = reflect(to, n);
+    float edge = (0.05 + 0.5 * pow(1.0 - abs(dot(n, to)), 4.0)) * smoothstep(-0.15, 0.5, back.z);
+    float sun = 0.5 * pow(max(0.0, dot(back, normalize(vec3(0.45, -0.35, 0.8)))), 60.0);
+    lit = min(mix(lit, vec3(0.8, 0.86, 0.9), edge) + sun, 1.0);
+    a = max(a, min(1.0, edge + sun));
+  }
+  a *= alpha;
   // A neblina do chão (hazeAt, em ground.js), que fecha onde as peças de mapa acabam.
   float haze = smoothstep(${HAZE}, length(ray));
-  color = vec4(mix(min(base.rgb * light, 1.0), vec3(200.0, 214.0, 224.0) / 255.0, haze) * a, a);
+  color = vec4(mix(lit, vec3(200.0, 214.0, 224.0) / 255.0, haze) * a, a);
 }`
 
 /** Só a profundidade: `DEEP` a passa para a tela, e com `limit` pinta o que está mais perto que ele. */
@@ -85,6 +99,9 @@ const LANES = 4
 const SLICE = 3
 /** E quantos bytes, que a placa também leva tempo para receber. */
 const PORTION = 4 * 1024 * 1024
+
+/** A cor de um objeto sem textura, e a de uma textura como ela é. */
+const [CLAY, WHITE] = [[0.66, 0.6, 0.52, 1], [1, 1, 1]]
 
 /** Quantas imagens dos scripts ficam na placa. */
 const KEPT = 32
@@ -145,7 +162,7 @@ function start() {
     return { program, uniforms: Object.fromEntries(names.map((name) => [name, context.getUniformLocation(program, name)])) }
   }
   try {
-    ;({ program, uniforms } = linked(VERTEX, FRAGMENT, ['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha']))
+    ;({ program, uniforms } = linked(VERTEX, FRAGMENT, ['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha', 'bare', 'tint', 'gloss']))
     cover = linked(COVER, DEEP, ['limit'])
   } catch (error) {
     console.error(error)
@@ -414,8 +431,9 @@ function upload(shape, data) {
     used.set(key, paint)
   }
   shape.paints = [...used.values()]
+  shape.faces = parts.reduce((sum, { indices, places }) => sum + (indices[1] / 6) * (places?.length ?? 1), 0)
   shape.bytes = parts.reduce((sum, { points, indices }) => sum + points[1] + indices[1], 0)
-  shape.parts = parts.map(({ name, points, indices, paint, blend }) => {
+  shape.parts = parts.map(({ name, points, indices, paint, ...look }) => {
     const array = gl.createVertexArray()
     gl.bindVertexArray(array)
     const buffers = [gl.createBuffer(), gl.createBuffer()]
@@ -428,7 +446,7 @@ function upload(shape, data) {
     gl.vertexAttribPointer(2, 3, gl.BYTE, true, 24, 20)
     for (const at of [0, 1, 2]) gl.enableVertexAttribArray(at)
     gl.bindVertexArray(null)
-    return { name, array, buffers, count: indices[1] / 2, paint: used.get(paint), blend }
+    return { name, array, buffers, count: indices[1] / 2, paint: used.get(paint), ...look }
   })
 }
 
@@ -496,19 +514,32 @@ function forgetDepth() {
   deep = undefined
 }
 
+/** Onde fica no mundo uma peça que está em `place` (a rotação, por linhas, e o lugar) dentro de um objeto. */
+function within({ x, y, z, m }, place) {
+  const [px, py, pz] = place.slice(9)
+  const at = (row) => m[row] * px + m[row + 1] * py + m[row + 2] * pz
+  const turn = [0, 3, 6].flatMap((row) => [0, 1, 2].map((column) => m[row] * place[column] + m[row + 1] * place[column + 3] + m[row + 2] * place[column + 6]))
+  return { x: x + at(0), y: y + at(3), z: z + at(6), m: turn }
+}
+
 /** Desenha as partes sólidas ou as de vidro. Peças seguidas do mesmo modelo aproveitam o que já está na placa. */
 function drawParts(list, camera, swaps, arrived, glass) {
   let bound
   for (let i = 0; i < list.length; ) {
-    const { shape, alpha, plain } = list[i]
+    const { shape, alpha, plain, coats } = list[i]
     let end = i + 1
-    while (end < list.length && list[end].shape === shape && list[end].alpha === alpha) end++
+    while (end < list.length && list[end].shape === shape && list[end].alpha === alpha && list[end].coats === coats) end++
     for (const part of shape.parts) {
-      const { array, count, blend } = part
+      const { array, count, blend, bare = CLAY, tint = WHITE, coat, gloss = false, places } = part
       if ((blend === 'glass' || alpha < 1) !== glass) continue
       const swap = swaps.length === 0 ? undefined : swapOf(swaps, shape, part)
       const placed = swap === undefined || isDui(swap) ? undefined : uploadedOf(swap, arrived)
       const texture = isDui(swap) || plain ? undefined : (placed ?? part.paint?.texture)
+      if (texture === undefined && bare[3] === 0 && !isDui(swap)) continue
+      const color = coats?.[coat - 1]
+      gl.uniform4fv(uniforms.bare, bare)
+      gl.uniform3fv(uniforms.tint, color?.map((value) => value / 255) ?? tint)
+      gl.uniform1f(uniforms.gloss, gloss ? 1 : 0)
       gl.uniform1f(uniforms.alpha, alpha)
       gl.uniform1f(uniforms.textured, isDui(swap) ? -1 : placed ? 2 : texture ? 1 : 0)
       gl.uniform1f(uniforms.cut, blend === 'glass' ? -1 : blend === 'cutout' ? 0.5 : 0)
@@ -517,10 +548,11 @@ function drawParts(list, camera, swaps, arrived, glass) {
       bound = placed === undefined ? texture : undefined
       gl.bindVertexArray(array)
       for (let k = i; k < end; k++) {
-        const { x, y, z, m } = list[k]
-        gl.uniformMatrix3fv(uniforms.turn, true, m)
-        gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)
-        gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0)
+        for (const { x, y, z, m } of places?.map((place) => within(list[k], place)) ?? [list[k]]) {
+          gl.uniformMatrix3fv(uniforms.turn, true, m)
+          gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)
+          gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0)
+        }
       }
     }
     i = end
@@ -555,7 +587,7 @@ function spread(limit) {
 
 /**
  * Desenha objetos que já têm forma, os mais perto por cima, e devolve a tela à parte, transparente no resto.
- * @param {{ x: number, y: number, z: number, m: readonly number[], alpha: number, shape: Shape }[]} list
+ * @param {{ x: number, y: number, z: number, m: readonly number[], alpha: number, shape: Shape, coats?: number[][] }[]} list `coats` são as cores de um veículo
  * @param {{ x: number, y: number, z: number, m: readonly number[] }} camera
  * @param {number} zoom pixels da tela por metro a um metro da câmera
  * @param {Swap[]} swaps
@@ -623,6 +655,7 @@ export function drawHoles(list, camera, swaps) {
   gl.uniform1f(uniforms.alpha, 1)
   gl.uniform1f(uniforms.textured, -1)
   gl.uniform1f(uniforms.cut, -1)
+  gl.uniform1f(uniforms.gloss, 0)
   for (const { x, y, z, m, part } of covered) {
     gl.uniformMatrix3fv(uniforms.turn, true, m)
     gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)

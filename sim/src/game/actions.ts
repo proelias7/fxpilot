@@ -4,7 +4,7 @@ import { EntityType, entityTypeOf, NetObjType } from '../../engine/src/core/engi
 import { apply } from '../../engine/src/core/engine/world/rotation.ts'
 import { type GameMap, PED_HEIGHT } from '../geometry/map.ts'
 import type { Vec3 } from '../geometry/rsc.ts'
-import { vehicleBox, vehicleModel } from '../models.ts'
+import { vehicleBase, vehicleBox, vehicleModel } from '../models.ts'
 import { before, callerOf, contextSetterOf, kept, setterOf } from '../natives.ts'
 import { ragdolled } from './peds.ts'
 import { DEFAULT_BOX, partOf, placeOfPart, TWO_WHEELS } from './vehicles.ts'
@@ -263,7 +263,7 @@ export class Actions {
     const chest = vehicle.z + 0.3
     const [x, y] = spots.find(([x, y]) => map.empty || map.ray([vehicle.x, vehicle.y, chest], [x, y, chest]) === undefined) ?? spots[0]!
     const feet = map.empty ? undefined : map.ground(x, y, vehicle.z + 0.5)
-    const height = kept.get(vehicle, 'floor', boxOf(vehicle)[2] + PED_HEIGHT)
+    const height = kept.get(vehicle, 'floor', (vehicleBase(vehicle.model) ?? DEFAULT_BOX[2]) + PED_HEIGHT)
     ped.rotation = vehicle.rotation
     ped.moveTo(Math.fround(x), Math.fround(y), Math.fround(feet === undefined ? vehicle.z + height : feet + PED_HEIGHT))
   }

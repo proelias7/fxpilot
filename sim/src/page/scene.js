@@ -2,7 +2,7 @@
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
 import { piecesIn } from './built.js'
 import { isDui, showDui } from './duis.js'
-import { drawFigure, hsl } from './figure.js'
+import { drawFigure } from './figure.js'
 import { drawItem, layered } from './hud.js'
 import { markerLayers } from './markers.js'
 import { drawTriangle, pictureOf, tinted } from './pictures.js'
@@ -14,7 +14,7 @@ const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
  * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
  * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number,
  *   weapon?: { group: string, model: string }, aim?: number, reloading?: boolean, shot?: number, struck?: number }} Actor
- * @typedef {Place & { type: 'vehicle', box: readonly number[], bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, doors: number[] }} Car
+ * @typedef {Place & { type: 'vehicle', box: readonly number[], base: number, shape: string, bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, coats: number[][], doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene
  */
 
@@ -30,6 +30,9 @@ const WALLS = 1500
 
 /** Por quanto tempo se vê um tiro, o rastro dele e uma explosão, em ms: os de SEEN em sim/src/game/field.ts. */
 const [SHOT, TRACER, BLAST] = [160, 90, 700]
+
+/** Quantas faces de veículos com o modelo de verdade cabem num quadro: os mais longe que passam disto vão de caixas. */
+const FACES = 4_000_000
 
 /** Metros do meio ao canto até onde uma caixa se junta às que encostam nela: um mapa inteiro não é peça de nada. */
 const PIECE = 4
@@ -250,16 +253,28 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
     const [a, b, h] = dead ? [point[0], point[2], point[1] - 0.86] : point
     return [x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h]
   }
+  const opacityOf = (actor) => (actor.hidden ? 0.45 : actor.alpha)
+  /** A sombra no chão, mais clara embaixo de quem está no ar. */
+  const drawShadow = (actor) => {
+    const at = world(actor)
+    const [w, l, low] = actor.type === 'ped' ? [0.34, 0.26, -0.995 - actor.air] : [(actor.box[3] - actor.box[0]) / 1.9, (actor.box[4] - actor.box[1]) / 2.05, actor.base]
+    if (actor.dead || !ring((a, b) => at([a, b, low]), w, l)) return
+    g.fillStyle = `rgba(0,0,0,${(0.35 * opacityOf(actor)) / (1 + (actor.air ?? 0))})`
+    g.fill()
+  }
+  /** Quem vai numa moto, do assento para cima, um atrás do outro. */
+  const drawRiders = (on, { box: [x0, y0, z0, x1, y1, z1], riders }, spot) => {
+    const [middle, l] = [(x0 + x1) / 2, y1 - y0]
+    riders.forEach((rider, i) => {
+      const [back, up] = [y0 + l * 0.34 - i * 0.32, z0 + Math.min(z1 - z0, l * 0.53) * 0.66 + 0.13]
+      drawFigure(on, { ...rider, riding: true }, ([a, b, h]) => spot([middle + a, back + b, up + h]), put, NEAREST)
+    })
+  }
   const drawActor = (actor) => {
     const at = world(actor)
     const spot = (point) => see(...at(point))
-    const opacity = actor.hidden ? 0.45 : actor.alpha
-    // Sombra no chão, mais clara embaixo de quem está no ar.
-    const [w, l, low] = actor.type === 'ped' ? [0.34, 0.26, -0.995 - actor.air] : [(actor.box[3] - actor.box[0]) / 1.9, (actor.box[4] - actor.box[1]) / 2.05, actor.box[2]]
-    if (!actor.dead && ring((a, b) => at([a, b, low]), w, l)) {
-      g.fillStyle = `rgba(0,0,0,${(0.35 * opacity) / (1 + (actor.air ?? 0))})`
-      g.fill()
-    }
+    const opacity = opacityOf(actor)
+    drawShadow(actor)
     let on = g
     if (opacity < 1) {
       // Mudar o tamanho também limpa.
@@ -272,13 +287,7 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
       const [m, dx, dy, dz] = [actor.m, camera.x - actor.x, camera.y - actor.y, camera.z - actor.z]
       const eye = [m[0] * dx + m[3] * dy + m[6] * dz, m[1] * dx + m[4] * dy + m[7] * dz]
       drawCar(on, actor, spot, put, NEAREST, eye)
-      const [x0, y0, z0, x1, y1, z1] = actor.box
-      const [middle, l] = [(x0 + x1) / 2, y1 - y0]
-      // Do assento para cima, um atrás do outro.
-      actor.riders.forEach((rider, i) => {
-        const [back, up] = [y0 + l * 0.34 - i * 0.32, z0 + Math.min(z1 - z0, l * 0.53) * 0.66 + 0.13]
-        drawFigure(on, { ...rider, riding: true }, ([a, b, h]) => spot([middle + a, back + b, up + h]), put, NEAREST)
-      })
+      drawRiders(on, actor, spot)
     }
     if (on === g) return
     g.globalAlpha = opacity
@@ -313,8 +322,43 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
     } }]
   }
 
+  /** O objeto com forma `prop`, na ordem do que está em volta: quem está em cima ou na frente de um grande está mais perto que ele, onde quer que fique o meio dele. */
+  const thingOf = (prop, box, middle, reach, far) => {
+    const { x, y, z, m } = prop
+    const thing = { far, prop }
+    const eye = turnedBack(m, camera.x - x, camera.y - y, camera.z - z)
+    for (const actor of actors) {
+      if ((actor.x === x && actor.y === y && actor.z === z) || Math.hypot(actor.x - middle[0], actor.y - middle[1], actor.z - middle[2]) > reach + 3) continue
+      const body = see(actor.x, actor.y, actor.z)[2]
+      if (between(eye, turnedBack(m, actor.x - x, actor.y - y, actor.z - z), box)) thing.far = Math.min(thing.far, body - 0.01)
+      else thing.far = Math.max(thing.far, body + 0.01)
+    }
+    return thing
+  }
+  let faces = FACES
+  /** Um veículo com o modelo que uma resource traz, a sombra dele e quem vai nele; undefined se vai de caixas. */
+  const carLayers = (car) => {
+    const shape = car.shape ? shapeOf(car.shape, arrived) : undefined
+    if (shape === undefined || (faces -= shape.faces) < 0) return undefined
+    const { x, y, z, m, box, coats } = car
+    const at = world(car)
+    const middle = at([0, 1, 2].map((axis) => (box[axis] + box[axis + 3]) / 2))
+    const reach = Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]) / 2
+    const centre = see(...middle)[2]
+    if (centre + reach < NEAREST) return []
+    const thing = thingOf({ x, y, z, m, alpha: opacityOf(car), shape, coats }, box, middle, reach, centre)
+    const area = areaOf(...middle, reach + 0.3)
+    return [
+      { far: thing.far + 0.004, near: centre - reach, area, draw: () => drawShadow(car) },
+      thing,
+      ...(car.riders.length === 0 ? [] : [{ far: thing.far - 0.004, near: centre - 0.35, area, draw: () => drawRiders(g, car, (point) => see(...at(point))) }]),
+    ]
+  }
+
   // Do mais longe para o mais perto: paredes, objetos, carros e peds.
-  const layers = actors.map((actor) => {
+  const layers = actors.flatMap((actor) => {
+    const real = actor.type === 'vehicle' ? carLayers(actor) : undefined
+    if (real !== undefined) return real
     const far = see(actor.x, actor.y, actor.z)[2]
     const radius = actor.type === 'ped' ? 1.4 : Math.hypot(actor.box[3] - actor.box[0], actor.box[4] - actor.box[1], actor.box[5] - actor.box[2]) / 2 + 0.3
     return { far, near: far - (actor.type === 'ped' ? 0.35 : radius), area: areaOf(actor.x, actor.y, actor.z, radius), draw: () => drawActor(actor) }
@@ -358,16 +402,7 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
       boxed.push({ m, corners, low, high, reach, model })
       continue
     }
-    const thing = { far: centre[2], prop: { x, y, z, m, alpha, shape } }
-    // Quem está em cima ou na frente de um objeto grande está mais perto que ele, onde quer que fique o meio dele.
-    const eye = turnedBack(m, camera.x - x, camera.y - y, camera.z - z)
-    for (const actor of actors) {
-      if (Math.hypot(actor.x - middle[0], actor.y - middle[1], actor.z - middle[2]) > reach + 3) continue
-      const body = see(actor.x, actor.y, actor.z)[2]
-      if (between(eye, turnedBack(m, actor.x - x, actor.y - y, actor.z - z), box)) thing.far = Math.min(thing.far, body - 0.01)
-      else thing.far = Math.max(thing.far, body + 0.01)
-    }
-    layers.push(thing)
+    layers.push(thingOf({ x, y, z, m, alpha, shape }, box, middle, reach, centre[2]))
   }
   for (const { m, corners, models } of grouped(boxed)) {
     // Uma caixa só, vazada, em volta de todas as peças, nos eixos da maior delas.
@@ -493,8 +528,8 @@ function drawCar(g, car, spot, put, nearest, eye) {
   const [x0, y0, z0, x1, y1, z1] = car.box
   const [w, l, h] = [x1 - x0, y1 - y0, z1 - z0]
   const [cx, belt] = [(x0 + x1) / 2, z0 + h * 0.58]
-  const hue = (car.colour * 47) % 360
-  const base = car.paint ?? (car.colour === 0 ? [44, 48, 56] : hsl(hue, 0.45, 0.42))
+  // O preto de um carro sem cor engoliria as formas dele.
+  const base = car.paint ?? (car.colour === 0 ? [44, 48, 56] : car.coats[0])
   const paint = (k) => `rgb(${base.map((n) => Math.round(Math.min(255, n * k + 12 * k))).join(',')})`
   const faces = []
   /** Uma caixa que afina em cima, por seis faces; `inset` é quanto o teto recua: lados, trás e frente. */
@@ -574,7 +609,7 @@ function drawCar(g, car, spot, put, nearest, eye) {
 /** Diz que é um boneco: numa captura, o agente não pode achar que está vendo o modelo ou a roupa. */
 export function captionOf({ actors }) {
   const peds = actors.filter(({ type }) => type === 'ped')
-  if (peds.length === 0) return actors.length === 0 ? '' : 'Stand-in vehicle: real size, not the real model'
+  if (peds.length === 0) return actors.every(({ shape }) => shape) ? '' : 'Stand-in vehicle: real size, not the real model'
   if (peds.every(({ hidden }) => hidden)) return 'Stand-in figure, see-through because a script has it hidden'
   return 'Stand-in figure: not the real model or clothes'
 }
