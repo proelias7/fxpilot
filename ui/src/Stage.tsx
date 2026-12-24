@@ -107,6 +107,7 @@ export default function Stage({ slots }: { slots: { id: number; node: ReactNode 
         return (
           <Divider
             key={`${row}/${col}`}
+            label="Resize the players"
             stacked={col === null}
             style={col === null ? { top: edge, left: 0, width: "100%", height: GAP } : { left: edge, top, height, width: GAP }}
             size={parts[index] * (total - GAP * (parts.length - 1))}
@@ -121,9 +122,10 @@ export default function Stage({ slots }: { slots: { id: number; node: ReactNode 
 }
 
 type DividerProps = {
-  /** Entre duas linhas; senão, entre duas telas lado a lado. */
+  label: string;
+  /** Entre uma parte em cima e outra embaixo; senão, entre duas lado a lado. */
   stacked: boolean;
-  style: React.CSSProperties;
+  style?: React.CSSProperties;
   /** Tamanho, em px, da parte antes dela. */
   size: number;
   share: number;
@@ -131,7 +133,8 @@ type DividerProps = {
   onReset: () => void;
 };
 
-function Divider({ stacked, style, size, share, onResize, onReset }: DividerProps) {
+/** A divisória de duas partes: arrastar ou as setas mudam o tamanho, e o duplo clique as iguala. */
+export function Divider({ label, stacked, style, size, share, onResize, onReset }: DividerProps) {
   // Distância entre o ponteiro e o tamanho da parte no início do arraste; null = parada.
   const grab = useRef<number | null>(null);
   const along = (e: React.PointerEvent) => (stacked ? e.clientY : e.clientX);
@@ -139,7 +142,7 @@ function Divider({ stacked, style, size, share, onResize, onReset }: DividerProp
     <div
       className="divider"
       role="separator"
-      aria-label="Resize the players"
+      aria-label={label}
       aria-orientation={stacked ? "horizontal" : "vertical"}
       aria-valuenow={Math.round(share * 100)}
       tabIndex={0}

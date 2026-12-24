@@ -1,12 +1,11 @@
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, endDrawing, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode, sourcePlayer, startDrawing } from "./api";
+import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, endDrawing, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, setMode, startDrawing } from "./api";
 import GameSlot from "./GameSlot";
 import { Icon, IconName, Tool } from "./Icon";
-import LogNote, { useExcerpt } from "./LogNote";
+import LogPane from "./LogPane";
 import SimSlot from "./SimSlot";
-import Stage from "./Stage";
-import { parseAnsi, stripAnsi } from "./ansi";
+import Stage, { Divider } from "./Stage";
 import UpdateBar from "./Update";
 
 const PROCS: { id: Proc; label: string; icon: IconName; player?: Player }[] = [
@@ -21,30 +20,20 @@ const MODES: { id: Mode; label: string; icon: IconName; title: string }[] = [
   { id: "game", label: "Game", icon: "game", title: "The real database, server and FiveM" },
 ];
 
-type Kind = "server" | "client" | "nui";
-
-const kindOf = (source: Source): Kind => (source === "server" ? "server" : source.startsWith("nui") ? "nui" : "client");
+type PlayerLog = "client" | "nui";
 
 /** O log de um jogador, pelo nome que o daemon usa: "client" e "nui" do 1, "client2" e "nui2" do 2. */
-const sourceOf = (kind: Exclude<Kind, "server">, player: Player) => (player === 1 ? kind : `${kind}${player}`) as Source;
+const sourceOf = (kind: PlayerLog, player: Player) => (player === 1 ? kind : `${kind}${player}`) as Source;
 
 const CONSOLES = [
   { id: "client", label: "Client" },
   { id: "nui", label: "NUI" },
 ] as const;
 
-function emptyLog(kind: Kind, player: Player, emulated: boolean) {
-  if (kind === "server") return emulated ? "No lines yet from the emulated server." : "No lines yet. The full log shows up when fxpilot starts the server.";
-  if (kind === "nui") return `No console messages. They show up once player ${player} is inside the server.`;
-  return emulated ? `No lines. This log starts when player ${player} joins the emulator.` : "No lines. This log comes from the FiveM log file; open the game to start.";
-}
-
 const sorted = (players: Iterable<Player>) => [...new Set(players)].sort((a, b) => a - b);
 
 // O jogador 2 é opcional: "Start all" e "Restart all" cuidam só do ambiente principal.
 const MAIN = ["db", "server", "client"] as const;
-
-const MAX_LINES = 3000;
 
 /** De que lado do preview fica o painel de logs. */
 type Dock = "bottom" | "left" | "right";
@@ -65,6 +54,10 @@ type Edge = keyof typeof SPLITS;
 // Margem da janela, em px (--gap em app.css): dos dois lados e embaixo.
 const GAP = 8;
 
+// Logs divididos: abaixo desta largura, em px, um lado fica sobre o outro; e o mínimo de cada um, na largura e na altura.
+const STACK_BELOW = 720;
+const HALF_MIN = { width: 260, height: 110 };
+
 // Arrastando o painel de logs: quanto o ponteiro anda até valer, e a que fração da janela de uma borda ele encaixa nela.
 const DRAG_PX = 6;
 const DRAG_TOWARDS_PX = 40;
@@ -78,36 +71,6 @@ function dockAt(area: DOMRect, from: { x: number; y: number }, to: { x: number; 
     { dock: "bottom", far: (area.bottom - to.y) / area.height, moved: to.y - from.y },
   ];
   return edges.filter((e) => e.far < DRAG_ZONE && e.moved > DRAG_TOWARDS_PX).sort((a, b) => a.far - b.far)[0]?.dock;
-}
-
-const isError = (line: string) => /error|exception|traceback|failed/i.test(line);
-const isWarning = (line: string) => /\bwarn(ing)?\b/i.test(line);
-
-// "[script:vrp]" no começo da linha: a cor dele é a da resource, não a da mensagem.
-const PREFIX = /^\s*\[[^\]]*\]$/;
-// Desenho em blocos e molduras (os banners dos scripts): só fecha sem espaço entre as linhas.
-const ART = /[\u2500-\u259f]/;
-
-// "14:12:52 resto": o horário vem do daemon, só no log do servidor iniciado pelo fxpilot.
-const TIME = /^(\d\d:\d\d:\d\d) /;
-
-function Line({ raw }: { raw: string }) {
-  const time = TIME.exec(raw)?.[1];
-  const body = time ? raw.slice(9) : raw;
-  const parts = parseAnsi(body);
-  // A linha que já tem cor própria fica como o script a escreveu.
-  const plain = parts.every((s) => !s.color || PREFIX.test(s.text));
-  const tone = !plain ? undefined : isError(body) ? "error" : isWarning(body) ? "warning" : undefined;
-  return (
-    <div className="line" data-tone={tone} data-art={ART.test(body) || undefined}>
-      {time && <span className="time">{time} </span>}
-      {parts.map((s, i) => (
-        <span key={i} style={{ color: s.color, fontWeight: s.bold ? 600 : undefined }}>
-          {s.text}
-        </span>
-      ))}
-    </div>
-  );
 }
 
 const ACTION_LABEL: Record<Action, string> = { start: "Start", stop: "Stop", restart: "Restart" };
@@ -186,28 +149,25 @@ export default function App() {
   useEffect(() => localStorage.setItem("expandedPlayer", String(expanded ?? "")), [expanded]);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
-  const [source, setSource] = useState<Source>("server");
-  // No log do servidor, o jogador escolhido antes segue marcado para a volta.
-  const [lastLogPlayer, setLastLogPlayer] = useState<Player>(1);
-  // `first` é o número da primeira linha guardada: dá a cada linha uma chave fixa, e a seleção não anda quando as antigas saem.
-  const [{ first, lines }, setLog] = useState({ first: 0, lines: [] as string[] });
-  const append = (more: string[]) =>
-    setLog((old) => {
-      const all = [...old.lines, ...more];
-      const cut = Math.max(0, all.length - MAX_LINES);
-      return { first: old.first + cut, lines: all.slice(cut) };
-    });
-  const clearLines = () => setLog((old) => ({ first: old.first + old.lines.length, lines: [] }));
-  const [filter, setFilter] = useState("");
-  const [onlyErrors, setOnlyErrors] = useState(false);
-  const [follow, setFollow] = useState(true);
-  const [command, setCommand] = useState("");
+  // Os logs à vista: os do servidor ou, de um jogador, os do client ou os da NUI.
+  const [onServer, setOnServer] = useState(true);
+  const [logPlayer, setLogPlayer] = useState<Player>(1);
+  const [playerLog, setPlayerLog] = useState<PlayerLog>("client");
   // Logs recolhidos: o palco do game ocupa a altura toda.
   const [logsOpen, setLogsOpen] = useState(() => localStorage.getItem("logsOpen") !== "0");
   const toggleLogs = () => {
     localStorage.setItem("logsOpen", logsOpen ? "0" : "1");
     setLogsOpen(!logsOpen);
   };
+
+  // Logs divididos: o servidor de um lado e, do outro, o jogador da tela em uso.
+  const [divided, setDivided] = useState(() => localStorage.getItem("logsDivided") === "1");
+  const toggleDivided = () => {
+    localStorage.setItem("logsDivided", divided ? "0" : "1");
+    setDivided(!divided);
+  };
+  const [share, setShare] = useState(() => Number(localStorage.getItem("logsShare")) || 0.5);
+  useEffect(() => localStorage.setItem("logsShare", String(share)), [share]);
 
   // Lateral recolhida: só os ícones, e o preview fica com o resto da largura.
   const [sideOpen, setSideOpen] = useState(() => localStorage.getItem("sideOpen") !== "0");
@@ -279,22 +239,36 @@ export default function App() {
     for (const type of ["pointerup", "pointercancel", "blur"]) window.addEventListener(type, end, { signal: over.signal });
   };
 
-  const logRef = useRef<HTMLDivElement>(null);
-  const { excerpt, selecting, clear: clearExcerpt } = useExcerpt(logRef);
-  const marking = excerpt !== null;
-  const [note, setNote] = useState("");
   // O jogador da tela em uso, que traz os logs dele. Só vale quando muda: voltar para a mesma tela não tira ninguém da
   // aba Server.
   const selected = useRef<Player | null>(null);
   const onSelect = useCallback((player: Player) => {
     if (selected.current === player) return;
     selected.current = player;
-    setLastLogPlayer(player);
-    setSource((old) => sourceOf(kindOf(old) === "nui" ? "nui" : "client", player));
+    setLogPlayer(player);
+    setOnServer(false);
   }, []);
-  // Marca a rolagem feita pelo código, para o onScroll não a confundir com a do usuário.
-  const autoScroll = useRef(false);
+  const openServer = () => {
+    setOnServer(true);
+    setPlayerLog("client");
+  };
+  const openLog = (next: PlayerLog, player: Player) => {
+    selected.current = player;
+    setLogPlayer(player);
+    setPlayerLog(next);
+    setOnServer(false);
+  };
 
+  // Lado a lado; num painel estreito, na lateral, um sobre o outro.
+  const logsRef = useRef<HTMLElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    const el = logsRef.current!;
+    const observer = new ResizeObserver(() => setNarrow(el.offsetWidth < STACK_BELOW));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const stacked = narrow && dock !== "bottom";
   // Muda quando o daemon volta depois de cair: o log dele recomeça do zero e o cursor antigo não serve.
   const [daemonRun, setDaemonRun] = useState(0);
 
@@ -337,74 +311,14 @@ export default function App() {
   // Um daemon de antes do nome novo diz "headless".
   const emulated = mode !== "game";
   const env: Env = emulated ? "sim" : "game";
-  // O que estava digitado era para o outro: não pode sair no servidor de verdade por engano.
   useEffect(() => {
-    setCommand("");
     selected.current = null;
     // O Game não tem os jogadores 3 e 4.
     if (env === "game") {
-      setSource((old) => (sourcePlayer(old) > 2 ? "server" : old));
-      setLastLogPlayer(1);
+      setOnServer((old) => old || logPlayer > 2);
+      setLogPlayer((old) => (old > 2 ? 1 : old));
     }
   }, [env]);
-
-  // Logs da aba ativa, lidos de forma incremental pelo cursor.
-  useEffect(() => {
-    let live = true;
-    let timer = 0;
-    let cursor: number | undefined;
-    clearLines();
-    clearExcerpt();
-    setFollow(true);
-    const tick = async () => {
-      try {
-        const page = await getLogs(env, source, cursor);
-        if (!live) return;
-        // O simulador reiniciou e conta do zero: relê desde o começo.
-        const restarted = cursor !== undefined && page.cursor < cursor;
-        cursor = restarted ? undefined : page.cursor;
-        if (page.lines.length) append(page.lines);
-      } catch {
-        // O aviso de daemon fora do ar já vem do status.
-      }
-      if (live) timer = window.setTimeout(tick, 1000);
-    };
-    void tick();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [env, source, daemonRun, clearExcerpt]);
-
-  const needle = filter.trim().toLowerCase();
-  const shown = useMemo(
-    () =>
-      lines
-        .map((raw, i) => ({ id: first + i, raw }))
-        .filter(({ raw }) => {
-          const plain = stripAnsi(raw);
-          return (!onlyErrors || isError(plain)) && (!needle || plain.toLowerCase().includes(needle));
-        }),
-    [lines, first, onlyErrors, needle],
-  );
-  const errorCount = useMemo(() => lines.filter((l) => isError(stripAnsi(l))).length, [lines]);
-  // Prontas à parte: arrastar uma divisória desenha a janela a cada quadro, e as linhas são as mesmas.
-  const list = useMemo(() => shown.map(({ id, raw }) => <Line key={id} raw={raw} />), [shown]);
-
-  useLayoutEffect(() => {
-    // Com um trecho selecionado, rolar o tiraria de vista.
-    if (!follow || marking) return;
-    const el = logRef.current!;
-    const toEnd = () => {
-      autoScroll.current = true;
-      el.scrollTop = el.scrollHeight;
-    };
-    toEnd();
-    // Noutra largura as linhas quebram em outro lugar, e o fim do log muda.
-    const observer = new ResizeObserver(toEnd);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [shown[shown.length - 1]?.id, shown.length, follow, source, marking]);
 
   const run = async (target: Target, action: Action) => {
     setBusy(target);
@@ -506,14 +420,7 @@ export default function App() {
   const full = expanded !== null && onStage.length > 1 && onStage.includes(expanded) ? expanded : null;
   const free = ([2, 3, 4] as const).find((n) => n <= (status?.sim?.max_players ?? 2) && !roster.includes(n));
   // De quem são os logs à vista: quem está dentro, mais o dono da aba aberta.
-  const kind = kindOf(source);
-  const logPlayer = kind === "server" ? lastLogPlayer : sourcePlayer(source);
   const logPlayers = sorted([1, ...(emulated ? inside : player2Up ? [2 as Player] : []), logPlayer]);
-  const openLog = (next: Exclude<Kind, "server">, player: Player) => {
-    selected.current = player;
-    setLastLogPlayer(player);
-    setSource(sourceOf(next, player));
-  };
   const expand = (player: Player | null) => {
     setExpanded(player);
     if (player) onSelect(player);
@@ -523,25 +430,22 @@ export default function App() {
   const allUp = !!known && MAIN.every((id) => known[id].running);
   const anyUp = !!known && PROCS.some(({ id }) => known[id]?.running);
   const everyUp = emulated ? inSim(1) : allUp;
-  const isClientLog = kind === "client";
-
-  const commandName = `${env === "sim" ? "emulated " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
-
-  const submitCommand = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = command.trim();
-    if (!text) return;
-    setCommand("");
-    try {
-      const { output } = await sendCommand(text, env, source);
-      // O client não devolve saída: o eco marca onde o comando entrou no log.
-      // Com o servidor iniciado por fora não há log ao vivo: mostra a resposta aqui.
-      if (isClientLog) append([`> ${text}`]);
-      else if (output && (env === "sim" || !status?.server.owned)) append([`> ${text}`, ...output.split("\n")]);
-    } catch (err) {
-      setNotice({ text: String((err as Error).message ?? err), error: true });
-    }
+  // Recolhidos, sobra uma barra só.
+  const sideBySide = divided && logsOpen;
+  // O espaço dos dois lados juntos, sem o vão.
+  const halves = () => {
+    const el = logsRef.current;
+    return Math.max(1, (el ? (stacked ? el.offsetHeight : el.offsetWidth) : 1) - GAP);
   };
+  const pane = { env, daemonRun, serverOwned: status?.server.owned ?? false, open: logsOpen, onBarDown, onNotice };
+  const handle = (
+    <>
+      <span className="grip" title="Drag to move the logs to the left, right or bottom" aria-hidden="true" />
+      <Tool label={logsOpen ? "Collapse logs" : "Expand logs"} expanded={logsOpen} onClick={toggleLogs}>
+        <Icon name="chevron" />
+      </Tool>
+    </>
+  );
 
   return (
     <div
@@ -718,95 +622,86 @@ export default function App() {
         />
       )}
 
-      <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""} data-dragging={dragging || undefined} data-player={kind === "server" ? undefined : logPlayer}>
-        <div className="logs-bar" onPointerDown={onBarDown}>
-          <span className="grip" title="Drag to move the logs to the left, right or bottom" aria-hidden="true" />
-          <Tool label={logsOpen ? "Collapse logs" : "Expand logs"} expanded={logsOpen} onClick={toggleLogs}>
-            <Icon name="chevron" />
-          </Tool>
-          <div className="tabs" role="tablist" aria-label="Log">
-            <button role="tab" aria-selected={kind === "server"} className="tab" data-server="" onClick={() => setSource("server")}>
-              Server
-            </button>
-            {logPlayers.map((n) => {
-              const open = kind !== "server" && n === logPlayer;
-              return (
-                <div key={n} className="tab-group" role="presentation" data-player={n} data-open={open || undefined}>
-                  <button role="tab" aria-selected={open} aria-label={`Player ${n}`} className="tab" onClick={() => openLog(kind === "nui" ? "nui" : "client", n)}>
-                    <Icon name="player" />
-                    <span className="tab-word">Player</span> {n}
+      <section className="logs" aria-label="Logs" ref={logsRef} data-collapsed={logsOpen ? undefined : ""} data-dragging={dragging || undefined} data-stacked={stacked || undefined}>
+        {sideBySide && (
+          <LogPane
+            key="server"
+            {...pane}
+            source="server"
+            size={share}
+            lead={
+              <>
+                {handle}
+                <span className="tab" data-server="" data-title="">
+                  Server
+                </span>
+              </>
+            }
+          />
+        )}
+        {sideBySide && (
+          <Divider
+            key="divider"
+            label="Resize the two logs"
+            stacked={stacked}
+            size={share * halves()}
+            share={share}
+            onResize={(px) => {
+              const least = Math.min(0.5, HALF_MIN[stacked ? "height" : "width"] / halves());
+              setShare(Math.min(1 - least, Math.max(least, px / halves())));
+            }}
+            onReset={() => setShare(0.5)}
+          />
+        )}
+        <LogPane
+          key="log"
+          {...pane}
+          source={onServer && !sideBySide ? "server" : sourceOf(playerLog, logPlayer)}
+          size={sideBySide ? 1 - share : 1}
+          lead={
+            <>
+              {!sideBySide && handle}
+              <div className="tabs" role="tablist" aria-label="Log">
+                {!sideBySide && (
+                  <button role="tab" aria-selected={onServer} className="tab" data-server="" onClick={openServer}>
+                    Server
                   </button>
-                  {open &&
-                    CONSOLES.map((c) => (
-                      <button key={c.id} className="tab-console" aria-pressed={kind === c.id} aria-label={`${c.label} of player ${n}`} onClick={() => openLog(c.id, n)}>
-                        {c.label}
+                )}
+                {logPlayers.map((n) => {
+                  const open = (sideBySide || !onServer) && n === logPlayer;
+                  return (
+                    <div key={n} className="tab-group" role="presentation" data-player={n} data-open={open || undefined}>
+                      <button role="tab" aria-selected={open} aria-label={`Player ${n}`} className="tab" onClick={() => openLog(playerLog, n)}>
+                        <Icon name="player" />
+                        <span className="tab-word">Player</span> {n}
                       </button>
-                    ))}
-                </div>
-              );
-            })}
-          </div>
-          <label className="filter">
-            <Icon name="search" />
-            <input type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
-          </label>
-          <div className="tools">
-            <Tool label="Errors only" hint={errorCount ? `${errorCount} so far` : "none so far"} pressed={onlyErrors} onClick={() => setOnlyErrors(!onlyErrors)}>
-              <span className="errors" data-any={errorCount > 0 || undefined}>
-                <Icon name="error" />
-                {errorCount > 0 && errorCount}
-              </span>
-            </Tool>
-            <Tool label="Follow" hint="stay on the newest line" pressed={follow} onClick={() => setFollow(!follow)}>
-              <Icon name="follow" />
-            </Tool>
-            <Tool label="Clear" hint="empty this list" disabled={!lines.length} onClick={clearLines}>
-              <Icon name="clear" />
-            </Tool>
-          </div>
-          <div className="seg docks" role="group" aria-label="Logs position">
-            {DOCKS.map((d) => (
-              <Tool key={d.id} label={d.label} pressed={dock === d.id} onClick={() => setDock(d.id)}>
-                <Icon name={d.icon} />
+                      {open &&
+                        CONSOLES.map((c) => (
+                          <button key={c.id} className="tab-console" aria-pressed={playerLog === c.id} aria-label={`${c.label} of player ${n}`} onClick={() => openLog(c.id, n)}>
+                            {c.label}
+                          </button>
+                        ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          }
+          trail={
+            <>
+              <Tool label="Split logs" hint="the server on one side, the selected player on the other" pressed={divided} onClick={toggleDivided}>
+                <Icon name="columns" />
               </Tool>
-            ))}
-          </div>
-        </div>
-        <div
-          id="log-body"
-          hidden={!logsOpen}
-          className="log"
-          ref={logRef}
-          role="log"
-          tabIndex={0}
-          onScroll={(e) => {
-            if (autoScroll.current) return void (autoScroll.current = false);
-            const el = e.currentTarget;
-            const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-            if (atEnd !== follow) setFollow(atEnd);
-          }}
-        >
-          {shown.length === 0 ? (
-            <p className="log-empty">{lines.length ? "No lines match the filter." : emptyLog(kind, logPlayer, emulated)}</p>
-          ) : (
-            list
-          )}
-        </div>
-        {logsOpen && excerpt && !selecting && (
-          <LogNote excerpt={excerpt} log={logRef} source={source} env={env} note={note} onNote={setNote} onClose={clearExcerpt} onNotice={onNotice} />
-        )}
-        {logsOpen && (source === "server" || isClientLog) && (
-          <form className="command" onSubmit={submitCommand}>
-            <span aria-hidden="true">&gt;</span>
-            <input
-              value={command}
-              onChange={(e) => setCommand(e.target.value)}
-              placeholder={`${commandName} ${source === "server" ? "(e.g. ensure panel)" : "like F8 (e.g. panel)"}`}
-              aria-label={commandName}
-              spellCheck={false}
-            />
-          </form>
-        )}
+              <div className="seg docks" role="group" aria-label="Logs position">
+                {DOCKS.map((d) => (
+                  <Tool key={d.id} label={d.label} pressed={dock === d.id} onClick={() => setDock(d.id)}>
+                    <Icon name={d.icon} />
+                  </Tool>
+                ))}
+              </div>
+            </>
+          }
+        />
       </section>
     </div>
   );

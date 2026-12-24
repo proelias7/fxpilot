@@ -205,7 +205,7 @@ input {
 /* Os painéis: lateral, cada tela do palco e o console. */
 .side,
 .slot,
-.logs {
+.log-pane {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel);
@@ -1072,10 +1072,37 @@ html[data-view] #root {
   text-wrap: pretty;
 }
 
-/* Logs. Nos de um jogador, a moldura tem a cor dele, como a da tela em uso. */
+/* Logs: um painel ou, divididos, o do servidor e o do jogador em uso. */
 .logs {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.logs[data-stacked] {
+  flex-direction: column;
+}
+
+.logs > .divider {
+  position: relative;
+  flex: none;
+  width: var(--gap);
+}
+
+.logs[data-stacked] > .divider {
+  width: auto;
+  height: var(--gap);
+}
+
+.logs[data-collapsed] {
+  margin-top: var(--gap);
+}
+
+/* Num log de jogador, a moldura tem a cor dele, como a da tela em uso. */
+.log-pane {
   position: relative;
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -1083,13 +1110,13 @@ html[data-view] #root {
   transition: border-color 150ms;
 }
 
-.logs[data-player] {
-  border-color: color-mix(in srgb, var(--who) 60%, transparent);
+.logs[data-collapsed] .log-pane {
+  flex-basis: auto;
+  container-type: normal;
 }
 
-.logs[data-collapsed] {
-  margin-top: var(--gap);
-  container-type: normal;
+.log-pane[data-player] {
+  border-color: color-mix(in srgb, var(--who) 60%, transparent);
 }
 
 .logs[data-collapsed] .logs-bar {
@@ -1128,7 +1155,7 @@ html[data-view] #root {
   display: none;
 }
 
-.logs[data-dragging] {
+.logs[data-dragging] .log-pane {
   border-color: var(--accent);
 }
 
@@ -1178,6 +1205,12 @@ html[data-view] #root {
 
 .tab[data-server] {
   --who: var(--accent);
+}
+
+/* Com os logs divididos, o nome do lado do servidor. */
+.tab[data-title] {
+  color: var(--who);
+  cursor: inherit;
 }
 
 .tab-group {
@@ -1231,7 +1264,7 @@ html[data-view] #root {
 }
 
 .tab-group:not([data-open]) .tab:hover,
-.tab[data-server]:not([aria-selected="true"]):hover {
+button.tab[data-server]:not([aria-selected="true"]):hover {
   background: var(--line);
 }
 
@@ -1251,8 +1284,8 @@ html[data-view] #root {
   font-weight: 700;
 }
 
-/* Painel estreito: só o ícone e o número de cada jogador, e o filtro numa linha com os botões. */
-@container (max-width: 760px) {
+/* Painel estreito: só o ícone e o número de cada jogador. */
+@container (max-width: 860px) {
   .tab-word {
     display: none;
   }
@@ -1262,29 +1295,25 @@ html[data-view] #root {
   }
 }
 
-@container (max-width: 640px) {
-  .tabs {
-    flex: 1 0 calc(100% - 60px);
-    gap: 2px;
-  }
-
-  .tab {
-    padding: 0 6px;
-  }
-
-  .filter {
-    flex: 1 1 110px;
-  }
+/* O fim da barra: sem lugar ao lado das abas, desce inteiro para a linha de baixo. */
+.bar-end {
+  display: flex;
+  flex: 1 1 320px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  min-width: 0;
 }
 
 .filter {
   display: flex;
   align-items: center;
-  flex: 0 1 240px;
+  flex: 1 1 90px;
   gap: 6px;
   min-width: 70px;
+  max-width: 240px;
   height: 26px;
-  margin-left: auto;
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -1337,9 +1366,12 @@ html[data-view] #root {
   font-variant-numeric: tabular-nums;
 }
 
+/* Fora de vista, um bloco não é medido de novo a cada largura do painel. */
+.lines {
+  content-visibility: auto;
+}
+
 .line {
-  content-visibility: auto; /* fora de vista, uma linha não é medida de novo a cada largura do painel */
-  contain-intrinsic-size: auto 19px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 4;
