@@ -234,6 +234,8 @@ async function watch(on) {
   for (let frame = 0; watched; frame++) {
     // Quando o teclado sai do iframe de uma NUI, a página não recebe evento nenhum.
     if (frame % 30 === 0) setPace()
+    // A vez do próximo já conta enquanto o mundo vem do emulador: um depois do outro, eles não passariam de 60.
+    const next = nextFrame()
     if (covered()) await wait(100)
     else if (!shooting) {
       try {
@@ -246,7 +248,7 @@ async function watch(on) {
       }
     }
     if (repaints > STILL) await wait(20)
-    await nextFrame()
+    await next
     turns++
   }
 }
