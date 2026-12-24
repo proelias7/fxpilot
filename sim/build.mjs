@@ -27,6 +27,26 @@ if (!existsSync(here('engine/node_modules/vite'))) run('npm', ['ci', '--no-audit
  * mais derruba o build: é o aviso para conferir se o motor já corrigiu.
  */
 const FIXES = {
+  // O dump é importado noutra thread (aside.ts), e o banco pronto passa para cá inteiro.
+  'core/db/client.ts': [
+    [
+      `  /** Takes a connection back into the pool. */`,
+      `  image() {
+    const { sqlite, db } = this.#database
+    return { bytes: sqlite.capi.sqlite3_js_db_export(db), tables: this.#database.tables(), views: this.#database.views() }
+  }
+
+  adopt({ bytes, tables, views }) {
+    const { sqlite: { capi, wasm }, db } = this.#database
+    const flags = capi.SQLITE_DESERIALIZE_FREEONCLOSE | capi.SQLITE_DESERIALIZE_RESIZEABLE
+    db.checkRc(capi.sqlite3_deserialize(db.pointer, 'main', wasm.allocFromTypedArray(bytes), bytes.byteLength, bytes.byteLength, flags))
+    for (const table of tables) this.#database.setTable(table)
+    for (const view of views) this.#database.setView(view)
+  }
+
+  /** Takes a connection back into the pool. */`,
+    ],
+  ],
   // Por cima da cópia do banco de verdade, os .sql das resources (instalação, migração, dados de exemplo) mudariam os
   // dados que os scripts vão ler, e o FXServer não os roda.
   'core/engine/oxmysql.ts': [[`const seeds = this.#host.seeds()`, `const seeds = client.seeded ? [] : this.#host.seeds()`]],
@@ -74,6 +94,11 @@ const FIXES = {
           this.#refreshViews()
         },`,
     ],
+  ],
+  // As teclas dos controles vêm de sim/src/controls.ts: o motor só conhece parte delas.
+  'core/engine/world/input.ts': [
+    [`return CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`, `return this.keys?.get(control) ?? this.axes?.get(control) ?? CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`],
+    [`const axis = AXES.get(control)`, `const axis = (this.axes ?? AXES).get(control)`],
   ],
   // O hook de contagem parava a VM antes de cada instrução, e um campo que o motor não zera ligava junto o de linhas: uma
   // ida ao JavaScript por linha de Lua. Quem o liga agora é o próprio módulo (watchdog.mjs).

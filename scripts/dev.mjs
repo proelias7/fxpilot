@@ -51,9 +51,14 @@ let closing = false
 /** A janela fecha para reabrir com o que foi compilado. */
 let reopening = false
 
+/** Os executáveis: a pasta em que o cargo os põe e o nome. */
+const BUILT = [[at('target', 'debug'), 'fxpilot'], [at('ui', 'src-tauri', 'target', 'debug'), 'fxpilot-ui']]
+/** O que está aberto é mais antigo que o compilado? Um salvamento que chega em partes compila duas vezes, a segunda à toa. */
+const stale = () => BUILT.some(([from, name]) => !readFileSync(join(from, name + exe)).equals(readFileSync(join(open, name + exe))))
+
 async function openWindow() {
   mkdirSync(open, { recursive: true })
-  for (const [from, name] of [[at('target', 'debug'), 'fxpilot'], [at('ui', 'src-tauri', 'target', 'debug'), 'fxpilot-ui']]) {
+  for (const [from, name] of BUILT) {
     // Quem acabou de fechar ainda segura o arquivo por um instante.
     for (let i = 0; ; i++) {
       try {
@@ -61,6 +66,8 @@ async function openWindow() {
         break
       } catch (error) {
         if (i === 50) throw error
+        // Uma janela fechada mal abriu deixa um daemon que ainda não atendia quando se pediu para ele sair.
+        await stopDaemon()
         await sleep(100)
       }
     }
@@ -135,7 +142,7 @@ onChange([at('sim', 'src')], /\.(ts|js|html|json|lua)$/, async () => {
 })
 onChange([at('src'), at('bridge'), at('ui', 'src-tauri', 'src')], /\.(rs|lua|js|html)$/, async () => {
   say('compilando o Rust que mudou; a janela segue aberta')
-  if (!(await compile()) || closing) return
+  if (!(await compile()) || closing || !stale()) return
   reopening = true
   await closeWindow()
   await openWindow()

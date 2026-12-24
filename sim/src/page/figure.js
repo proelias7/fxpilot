@@ -30,6 +30,59 @@ function seated([a, b, h]) {
   return [a * 1.7, b + thigh * 0.9 - shin * 0.35, -0.05 - thigh * 0.42 - shin * 0.92]
 }
 
+/** Quem anda agachado: o quadril desce, os joelhos dobram e o tronco vai para a frente. */
+function crouching([a, b, h]) {
+  if (Math.abs(a) >= 0.19 || h > -0.05) {
+    const [sin, cos, up] = [Math.sin(0.38), Math.cos(0.38), h + 0.05]
+    return [a, b * cos + up * sin, -0.33 + up * cos - b * sin]
+  }
+  const [thigh, shin, foot] = [Math.min(0.43, -0.05 - h), Math.min(0.45, Math.max(0, -0.48 - h)), Math.max(0, -0.93 - h)]
+  return [a * 1.15, b + thigh * 0.748 - shin * 0.715, -0.33 - thigh * 0.664 - shin * 0.699 - foot]
+}
+
+/** Gira (frente, cima) em volta de uma junta. */
+function turn(b, h, [joint, height], angle) {
+  const [sin, cos] = [Math.sin(angle), Math.cos(angle)]
+  return [joint + (b - joint) * cos - (h - height) * sin, height + (b - joint) * sin + (h - height) * cos]
+}
+
+/**
+ * Quem está no ar: os joelhos sobem e os braços abrem, conforme `lift`, de 0 a 1. `split` é quanto ele vinha andando: um
+ * pulo na corrida leva uma perna à frente e deixa a outra atrás.
+ */
+function leaping(lift, split) {
+  return ([a, b, h]) => {
+    const [leg, side] = [Math.abs(a) < 0.19, Math.sign(a)]
+    if (leg ? h > -0.05 : h > 0.41) return [a, b, h]
+    if (leg) {
+      if (h < -0.48) [b, h] = turn(b, h, [0.015, -0.48], -lift * (1.15 - 0.25 * split * side))
+      return [a, ...turn(b, h, [0, -0.05], lift * (0.65 + 0.55 * split * side))]
+    }
+    const out = side * (0.41 - h) * 0.5 * lift
+    if (h < 0.15) [b, h] = turn(b, h, [-0.01, 0.15], 0.7 * lift)
+    return [a + out, ...turn(b, h, [0, 0.41], lift * (0.75 - 0.75 * split * side))]
+  }
+}
+
+/** Como o corpo de um ped está: dá, de cada ponto dele em pé, onde o ponto fica. */
+function poseOf(actor) {
+  if (actor.riding) return seated
+  if (actor.dead) return stride(actor)
+  const { sway, air = 0, landing = 0 } = actor
+  const near = Math.min(1, air / 0.45)
+  const lift = near * near * (3 - 2 * near)
+  const step = stride({ ...actor, sway: sway * (1 - lift) })
+  const leap = lift > 0 ? leaping(lift, sway) : (point) => point
+  // Quem pousa dobra os joelhos como quem agacha, menos se já segue correndo.
+  const squat = Math.max(actor.low ? 1 : 0, landing * 0.8 * (1 - sway * 0.5)) * (1 - lift)
+  if (squat === 0) return (point) => leap(step(point))
+  return (point) => {
+    const from = leap(step(point))
+    const to = crouching(from)
+    return from.map((n, axis) => n + (to[axis] - n) * squat)
+  }
+}
+
 /**
  * O passo de quem anda: as pernas e os braços balançam conforme o chão percorrido, então quem para, para no lugar. `sway`
  * é quanto do passo aparece, para ele começar e acabar aos poucos.
@@ -37,11 +90,6 @@ function seated([a, b, h]) {
 function stride({ walked, sway }) {
   if (!sway) return (point) => point
   const phase = walked * 2.6
-  /** Gira (frente, cima) em volta de uma junta. */
-  const turn = (b, h, [joint, height], angle) => {
-    const [sin, cos] = [Math.sin(angle), Math.cos(angle)]
-    return [joint + (b - joint) * cos - (h - height) * sin, height + (b - joint) * sin + (h - height) * cos]
-  }
   return ([a, b, h]) => {
     const leg = Math.abs(a) < 0.19
     if (leg ? h > -0.05 : h > 0.41) return [a, b, h]
@@ -213,7 +261,7 @@ function corners({ sides, rings }, swing) {
  * @param {CanvasRenderingContext2D} g
  */
 export function drawFigure(g, actor, spot, put, nearest) {
-  const swing = actor.riding ? seated : stride(actor)
+  const swing = poseOf(actor)
   const at = (point) => spot(swing(point))
   const faces = []
   /** Uma face lisa, se está virada para a câmera. `inside` é um ponto dentro do corpo, que diz qual lado é o de fora. */

@@ -1,12 +1,16 @@
 // O que a câmera vê, a do jogo ou a de um script: o chão (ground.js), as paredes dos mapas das resources, bonecos
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
+import { isDui, showDui } from './duis.js'
 import { drawFigure, hsl } from './figure.js'
+import { drawItem, layered } from './hud.js'
+import { markerLayers } from './markers.js'
+import { drawTriangle, pictureOf, tinted } from './pictures.js'
 
 const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /**
  * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
- * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
+ * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
  *   player?: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene
@@ -27,8 +31,9 @@ const rgba = ([r, g, b, a], most = 1) => `rgba(${r},${g},${b},${Math.min(most, a
  * @param {import('./plan.js').World} world
  * @param {CanvasImageSource} backdrop o céu e o chão
  * @param {number} ratio pixels do canvas por pixel da tela, para os textos
+ * @param {() => void} arrived uma textura chegou, e há o que desenhar de novo
  */
-export function drawScene(g, { scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, labels } }, backdrop, ratio) {
+export function drawScene(g, { scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, hud } }, backdrop, ratio, arrived) {
   const { width, height } = g.canvas
   const zoom = height / 2 / Math.tan((camera.fov * Math.PI) / 360)
   const c = camera.m
@@ -38,6 +43,8 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     return [c[0] * dx + c[3] * dy + c[6] * dz, c[2] * dx + c[5] * dy + c[8] * dz, c[1] * dx + c[4] * dy + c[7] * dz]
   }
   const put = ([right, up, ahead]) => [width / 2 + (right / ahead) * zoom, height / 2 - (up / ahead) * zoom]
+  /** Como `put`, ainda por dividir pela distância: é o que torce uma página até o lugar dela. */
+  const lens = ([right, up, ahead]) => [(width / 2) * ahead + right * zoom, (height / 2) * ahead - up * zoom, ahead]
   const NEAREST = 0.08
   /** Traça um polígono do mundo, sem a parte dele que está atrás da câmera; false se não sobra nada. */
   const trace = (points) => {
@@ -101,9 +108,23 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     g.closePath()
     return true
   }
-  for (const { points, rise = 0, color } of areas) {
+  for (const { points, rise = 0, color, image, uv } of areas) {
     const base = []
     for (let i = 0; i < points.length; i += 3) base.push(points.slice(i, i + 3))
+    if (isDui(image)) {
+      const seen = base.map((point) => see(...point))
+      if (seen.every((p) => p[2] >= NEAREST)) showDui(g, image, seen.map(lens), [0, 2, 4].map((i) => uv.slice(i, i + 2)), color[3] / 255)
+      continue
+    }
+    const picture = pictureOf(image, arrived)
+    if (picture !== undefined) {
+      const seen = base.map((point) => see(...point))
+      if (seen.some((p) => p[2] < NEAREST)) continue
+      g.globalAlpha = color[3] / 255
+      drawTriangle(g, tinted(picture, color), seen.map(put), [0, 2, 4].map((i) => uv.slice(i, i + 2)))
+      g.globalAlpha = 1
+      continue
+    }
     const top = base.map(([x, y, z]) => [x, y, z + rise])
     const sides = rise > 0 ? base.map((corner, i) => [corner, base[(i + 1) % base.length], top[(i + 1) % base.length], top[i]]) : []
     g.fillStyle = rgba(color, 0.5)
@@ -113,35 +134,6 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
   for (const [x1, y1, z1, x2, y2, z2, color] of lines) {
     g.strokeStyle = rgba(color)
     if (trace([[x1, y1, z1], [x2, y2, z2]])) g.stroke()
-  }
-  for (const marker of markers) {
-    // O tamanho do marker é o diâmetro, menos no da esfera, em que é o raio.
-    const k = marker.type === 28 ? 1 : 0.5
-    const [cos, sin] = [Math.cos((marker.heading * Math.PI) / 180), Math.sin((marker.heading * Math.PI) / 180)]
-    const at = (rise) => (a, b) => [marker.x + a * cos - b * sin, marker.y + a * sin + b * cos, marker.z + rise]
-    if (!ring(at(0), marker.w * k, marker.l * k)) continue
-    const [r, green, b] = marker.color
-    g.fillStyle = `rgba(${r},${green},${b},.3)`
-    g.fill()
-    g.strokeStyle = `rgba(${r},${green},${b},.95)`
-    g.lineWidth = 2 * ratio
-    g.stroke()
-    // O cilindro tem parede; a esfera, contorno.
-    if (marker.type === 28) {
-      const [centre, size] = [see(marker.x, marker.y, marker.z), marker.w]
-      if (centre[2] <= size) continue
-      g.beginPath()
-      g.arc(...put(centre), (size / centre[2]) * zoom, 0, 7)
-      g.fill()
-      g.stroke()
-    } else if (marker.type === 1) {
-      const side = Array.from({ length: 24 }, (_, i) => [Math.cos((i / 12) * Math.PI) * marker.w * k, Math.sin((i / 12) * Math.PI) * marker.l * k])
-      g.fillStyle = `rgba(${r},${green},${b},.1)`
-      side.forEach((from, i) => {
-        const to = side[(i + 1) % side.length]
-        if (trace([at(0)(...from), at(0)(...to), at(marker.h)(...to), at(marker.h)(...from)])) g.fill()
-      })
-    }
   }
 
   const world = ({ x, y, z, m, dead }) => (point) => {
@@ -153,10 +145,10 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     const at = world(actor)
     const spot = (point) => see(...at(point))
     const opacity = actor.hidden ? 0.45 : actor.alpha
-    // Sombra no chão.
-    const [w, l, low] = actor.type === 'ped' ? [0.34, 0.26, -0.995] : [(actor.box[3] - actor.box[0]) / 1.9, (actor.box[4] - actor.box[1]) / 2.05, actor.box[2]]
+    // Sombra no chão, mais clara embaixo de quem está no ar.
+    const [w, l, low] = actor.type === 'ped' ? [0.34, 0.26, -0.995 - actor.air] : [(actor.box[3] - actor.box[0]) / 1.9, (actor.box[4] - actor.box[1]) / 2.05, actor.box[2]]
     if (!actor.dead && ring((a, b) => at([a, b, low]), w, l)) {
-      g.fillStyle = `rgba(0,0,0,${0.35 * opacity})`
+      g.fillStyle = `rgba(0,0,0,${(0.35 * opacity) / (1 + (actor.air ?? 0))})`
       g.fill()
     }
     let on = g
@@ -196,6 +188,7 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
 
   // Do mais longe para o mais perto: paredes, objetos, carros e peds.
   const layers = actors.map((actor) => ({ far: see(actor.x, actor.y, actor.z)[2], draw: () => drawActor(actor) }))
+  layers.push(...markerLayers(g, markers, { camera, floor, zoom, see, put, lens, nearest: NEAREST, arrived }))
   const feet = (plan?.at[2] ?? floor)
   for (let i = 0; i < walls.length; i += 4) {
     const [x1, y1, x2, y2] = [walls[i], walls[i + 1], walls[i + 2], walls[i + 3]]
@@ -235,7 +228,7 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
 
   g.textAlign = 'center'
   g.lineJoin = 'round'
-  for (const { x, y, z, text, color, small } of [...labels, ...names]) {
+  for (const { x, y, z, text, color, small } of names) {
     const at = see(x, y, z)
     if (at[2] < NEAREST || at[2] > SIGHT) continue
     const [left, top] = put(at)
@@ -249,6 +242,13 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
       g.strokeText(row, left, line)
       g.fillText(row, left, line)
     })
+  }
+  // O que um script prendeu a um lugar do mundo (SetDrawOrigin), do tamanho que ele pediu: por cima de tudo, como no jogo.
+  for (const item of layered(hud.filter(({ at }) => at !== undefined))) {
+    const at = see(...item.at)
+    if (at[2] < NEAREST) continue
+    const [x, y] = put(at)
+    drawItem(g, item, { x, y, width, height }, arrived)
   }
   g.restore()
 }

@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isMainThread } from 'node:worker_threads'
 
+import { work } from './aside.ts'
 import { Screen, UNWATCHED } from './browser.ts'
 import { type Assets, type Client, Simulator, type SimulatorOptions } from './simulator.ts'
 import { Browser, closeLeftover } from './window.ts'
@@ -22,6 +24,8 @@ interface Settings extends Omit<SimulatorOptions, 'port'> {
   readonly daemon: string
   /** Pasta para o perfil do navegador. */
   readonly work: string
+  /** O player que vai entrar assim que o servidor subir. */
+  readonly joining?: number
 }
 
 const module = (name: string) => WebAssembly.compile(readFileSync(new URL(name, import.meta.url)))
@@ -42,6 +46,12 @@ function firstLine(): Promise<string> {
   })
 }
 
+// As threads de ajuda abrem este mesmo arquivo: fazem a parte delas e saem.
+if (!isMainThread) {
+  await work()
+  process.exit()
+}
+
 // O que não foi configurado vem como null; aqui dentro é undefined.
 const settings = JSON.parse(await firstLine(), (_key, value: unknown) => value ?? undefined) as Settings
 const [host, port] = settings.listen.split(':') as [string, string]
@@ -49,14 +59,24 @@ const [cfxlua, quickjs, sqlite] = await Promise.all([module('cfxlua.wasm'), modu
 const assets: Assets = { cfxlua, quickjs, sqlite }
 // Porta de outro programa: o erro fica para quem conectar nela.
 await closeLeftover(settings.devtools).catch(() => {})
-const simulator = await Simulator.start({ ...settings, port: Number(port) }, assets)
+/** Avisos de antes de haver um simulador para os guardar. */
+const early: string[] = []
+let warn = (text: string) => void early.push(text)
 const browser = new Browser({
   app: settings.app,
   browser: settings.browser,
   port: settings.devtools,
   profile: join(settings.work, 'browser'),
-  warn: (text) => simulator.notes.push({ channel: 'screen', text }),
+  warn: (text) => warn(text),
 })
+if (settings.joining !== undefined) await browser.prepare(settings.joining)
+const simulator = await Simulator.start({ ...settings, port: Number(port) }, assets).catch(async (error: unknown) => {
+  // Sem servidor ninguém entra: a janela que já estava abrindo não pode sobrar.
+  await Promise.race([browser.close(), sleep(3000)])
+  throw error
+})
+warn = (text) => void simulator.notes.push({ channel: 'screen', text })
+early.forEach(warn)
 const screens = new Map<number, Screen>()
 /** Quando a janela do fxpilot perguntou por cada player, mesmo antes de ele ter uma tela. */
 const asked = new Map<number, number>()
@@ -113,7 +133,7 @@ let stopping = false
 function shutdown(): void {
   if (stopping) return
   stopping = true
-  const closed = Promise.all([...screens.values()].map((screen) => screen.close()))
+  const closed = Promise.all([browser.close(), ...[...screens.values()].map((screen) => screen.close())])
   simulator.stop()
   wire.close()
   void Promise.race([closed, sleep(3000)]).then(() => process.exit(0))

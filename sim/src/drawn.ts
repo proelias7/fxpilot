@@ -2,6 +2,7 @@ import type { ResourceManager } from '../engine/src/core/engine/index.ts'
 import type { ClientWorld } from '../engine/src/core/engine/world/client.ts'
 import { LuaVector } from '../engine/src/core/lua/index.ts'
 import type { NativePointer, ResultType } from '../engine/src/core/natives/types.ts'
+import { Pictures } from './game/pictures.ts'
 import { vehicleBox } from './models.ts'
 import { setterOf } from './natives.ts'
 import type { Scene } from './scene.ts'
@@ -9,25 +10,62 @@ import { SCREEN } from './window.ts'
 
 type Color = readonly [number, number, number, number]
 
-/** Uma parte da tela que um script desenhou, em frações dela (0 a 1). */
-export type Hud =
-  | { readonly kind: 'rect'; readonly x: number; readonly y: number; readonly w: number; readonly h: number; readonly color: Color }
-  | { readonly kind: 'text'; readonly x: number; readonly y: number; readonly text: string; readonly scale: number; readonly align: Align; readonly color: Color }
+type Point = readonly [x: number, y: number, z: number]
+
+/** O que um script pôs na tela, em frações dela (0 a 1). Com `at`, a partir de onde aquele ponto do mundo cai nela. */
+export type Hud = { readonly at?: Point; readonly x: number; readonly y: number; readonly color: Color } & (
+  | { readonly kind: 'rect'; readonly w: number; readonly h: number }
+  /** Uma textura: `image` é como a página a pede (Pictures), e falta para as do jogo. */
+  | { readonly kind: 'sprite'; readonly w: number; readonly h: number; readonly turn: number; readonly name: string; readonly image?: string; readonly uv?: readonly number[] }
+  | ({ readonly kind: 'text'; readonly text: string; readonly parts?: readonly Part[] } & Omit<Style, 'color' | 'wrap'> & { readonly wrap?: readonly [from: number, to: number]; readonly letter: number })
+)
 type Align = 'left' | 'center' | 'right'
+/** Um pedaço de texto de uma cor só, a dele ou a do texto. */
+type Part = readonly [text: string, color?: readonly [number, number, number]]
+
+interface Style {
+  color: Color
+  scale: number
+  align: Align
+  font: number
+  outline?: true
+  shadow?: true
+  wrap?: readonly [from: number, to: number]
+}
+const PLAIN: Style = { color: [255, 255, 255, 255], scale: 0.5, align: 'left', font: 0 }
+
+/** Como em sim/src/page/markers.js: o que não muda nada fica de fora. */
+interface Marker {
+  readonly type: number
+  readonly x: number
+  readonly y: number
+  readonly z: number
+  readonly w: number
+  readonly l: number
+  readonly h: number
+  readonly heading: number
+  /** Os giros em torno de x e de y, em graus. */
+  readonly tilt?: readonly [number, number]
+  /** Para onde ele aponta, no lugar dos giros. */
+  readonly aim?: Point
+  readonly color: Color
+  readonly bob?: true
+  readonly face?: true
+  readonly spin?: true
+  readonly image?: string
+}
 
 /** O que os scripts de um client desenharam num frame. */
 interface Frame {
-  markers: { type: number; x: number; y: number; z: number; w: number; l: number; h: number; heading: number; color: Color }[]
+  markers: Marker[]
   /** x1, y1, z1, x2, y2, z2 e a cor. */
   lines: [number, number, number, number, number, number, Color][]
-  /** Os cantos em x, y, z, a altura até o topo, se é uma caixa, e a cor. */
-  areas: { points: number[]; rise?: number; color: Color }[]
-  /** Texto num lugar do mundo. */
-  labels: { x: number; y: number; z: number; text: string; color: Color }[]
+  /** Os cantos em x, y, z, a altura até o topo, se é uma caixa, e a cor; ou um triângulo com uma textura, e onde cada canto cai nela. */
+  areas: { points: number[]; rise?: number; color: Color; image?: string; uv?: number[] }[]
   hud: Hud[]
 }
 
-const blank = (): Frame => ({ markers: [], lines: [], areas: [], labels: [], hud: [] })
+const blank = (): Frame => ({ markers: [], lines: [], areas: [], hud: [] })
 /** Um script que desenha sem parar não pode encher a planta. */
 const LIMIT = 500
 
@@ -43,14 +81,38 @@ const INPUTS: Record<string, string> = {
   REPLAY_START_STOP_RECORDING: 'F1', ATTACK: 'LMB', AIM: 'RMB', MOVE_UP_ONLY: 'W', MOVE_DOWN_ONLY: 'S', MOVE_LEFT_ONLY: 'A', MOVE_RIGHT_ONLY: 'D',
 }
 
+/** As cores dos códigos de texto do jogo; as que faltam voltam para a do texto. */
+const COLORS: Record<string, readonly [number, number, number]> = {
+  r: [224, 50, 50], g: [114, 204, 114], b: [93, 182, 229], y: [240, 200, 80], p: [132, 102, 226], o: [255, 133, 85], q: [203, 54, 148],
+  c: [155, 155, 155], m: [100, 100, 100], u: [0, 0, 0], l: [0, 0, 0], w: [240, 240, 240],
+}
+
+/** Os pedaços de um texto do jogo, cada um com a cor que o código antes dele deu; undefined se nenhum a muda. */
+function colored(text: string): Part[] | undefined {
+  const parts: Part[] = []
+  let color: Part[1]
+  for (const piece of text.split(/(~[a-z]~)/i)) {
+    const code = /^~([a-z])~$/i.exec(piece)?.[1]?.toLowerCase()
+    // `~h~` é negrito, e `~n~`, outra linha.
+    if (code === undefined || code === 'h' || code === 'n') {
+      const written = plain(piece, false)
+      if (written !== '') parts.push(color === undefined ? [written] : [written, color])
+    } else color = COLORS[code]
+  }
+  return parts.some(([, color]) => color !== undefined) ? parts : undefined
+}
+
 /** Texto do jogo sem os códigos dele: cores somem, `~n~` quebra a linha e `~INPUT_CONTEXT~` vira a tecla. */
-export function plain(text: string): string {
-  return text
+export function plain(text: string, trimmed = true): string {
+  const written = text
     .replace(/~n~|<br\s*\/?>/gi, '\n')
     .replace(/~INPUT(?:GROUP)?_(\w+)~/gi, (_, name: string) => `[${INPUTS[name.toUpperCase()] ?? name}]`)
     .replace(/~[^~\s]{1,40}~|\^\d|<\/?[a-z][^>]*>/gi, '')
-    .trim()
+  return trimmed ? written.trim() : written
 }
+
+/** A altura de uma linha com escala 1 e a largura média de uma letra de cada fonte do jogo, em frações da tela. A página as desenha assim. */
+export const LETTER = { height: 0.055, width: (font: number) => (font === 4 ? 0.0077 : font === 1 ? 0.0095 : 0.0125) }
 
 /**
  * Guarda o que os scripts desenham com as natives do jogo (markers, textos, áreas, avisos), que o motor
@@ -61,13 +123,15 @@ export class Drawn {
   frame = blank()
   /** Pixels por metro do mapa de quem olha: os textos e NUIs presos ao mundo caem no lugar certo nele. */
   scale = 1
+  readonly pictures: Pictures
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #scene: Scene
   #next = blank()
-  #origin: readonly [number, number, number] | undefined
-  #style: { color: Color; scale: number; align: Align } = { color: [255, 255, 255, 255], scale: 0.5, align: 'left' }
-  #wrap = 1
+  #origin: Point | undefined
+  #style = { ...PLAIN }
+  /** Os scripts desenham numa tela do cenário (um telão, uma TV), e não na do player. */
+  #elsewhere = false
   #help = { text: '', until: 0, last: -1000 }
   readonly #notices: { text: string; until: number }[] = []
 
@@ -75,6 +139,7 @@ export class Drawn {
     this.#client = client
     this.#scene = scene
     this.#world = client.world!
+    this.pictures = new Pictures(client)
     this.#natives()
   }
 
@@ -83,6 +148,7 @@ export class Drawn {
     this.frame = this.#next
     this.#next = blank()
     this.#origin = undefined
+    this.#elsewhere = false
   }
 
   describe() {
@@ -114,8 +180,18 @@ export class Drawn {
     const RGBA = 'int r, int g, int b, int a'
     const POINT = (n: number) => `float x${n}, float y${n}, float z${n}`
 
-    const marker = (type: number, x: number, y: number, z: number, _dx: number, _dy: number, _dz: number, _rx: number, _ry: number, heading: number, w: number, l: number, h: number, ...color: number[]) =>
-      push(this.#next.markers, { type, x, y, z, w: Math.abs(w), l: Math.abs(l), h: Math.abs(h), heading, color: color.slice(0, 4) as unknown as Color })
+    const { pictures } = this
+    type Look = readonly [r: number, g: number, b: number, a: number, bob?: boolean, face?: boolean, order?: number, spin?: boolean, dict?: string | null, name?: string | null]
+    const marker = (type: number, x: number, y: number, z: number, dx: number, dy: number, dz: number, rx: number, ry: number, heading: number, w: number, l: number, h: number, ...look: Look) => {
+      const [r, g, b, a, bob, face, , spin, dict, name] = look
+      const image = name ? pictures.find(dict ?? '', name) : undefined
+      push(this.#next.markers, {
+        type, x, y, z, w: Math.abs(w), l: Math.abs(l), h: Math.abs(h), heading, color: [r, g, b, a],
+        ...(rx || ry ? { tilt: [rx, ry] as const } : {}),
+        ...(dx || dy || dz ? { aim: [dx, dy, dz] as const } : {}),
+        ...(bob ? { bob } : {}), ...(face ? { face } : {}), ...(spin ? { spin } : {}), ...(image ? { image } : {}),
+      })
+    }
     const MARKER = `int type, float x, float y, float z, float dx, float dy, float dz, float rx, float ry, float rz, float w, float l, float h, ${RGBA}, BOOL bob, BOOL face, int order, BOOL rotate, char* dict, char* name, BOOL onEnts`
     set('DrawMarker', MARKER, marker)
     set('DrawMarker_2', `${MARKER}, BOOL p24`, marker)
@@ -133,9 +209,56 @@ export class Drawn {
       push(this.#next.areas, { points: [x1, y1, z, x2, y1, z, x2, y2, z, x1, y2, z], rise: Math.abs(z2 - z1), color: color as unknown as Color })
     },
     )
-    set('DrawRect', `float x, float y, float w, float h, ${RGBA}`, (x: number, y: number, w: number, h: number, ...color: number[]) =>
-      push(this.#next.hud, { kind: 'rect', x: x - w / 2, y: y - h / 2, w, h, color: color as unknown as Color }),
+    const UVW = [1, 2, 3].map((n) => `float u${n}, float v${n}, float w${n}`).join(', ')
+    const textured = (points: number[], color: Color, dict: string | null, name: string | null, uvw: readonly number[]) => {
+      const image = pictures.find(dict, name)
+      push(this.#next.areas, { points, color, ...(image ? { image, uv: uvw.filter((_, i) => i % 3 < 2) } : {}) })
+    }
+    set('DrawTexturedPoly', `${POINT(1)}, ${POINT(2)}, ${POINT(3)}, ${RGBA}, char* dict, char* name, ${UVW}`, (...given: unknown[]) =>
+      textured(given.slice(0, 9) as number[], given.slice(9, 13) as unknown as Color, given[13] as string, given[14] as string, given.slice(15) as number[]),
     )
+    // Uma cor por canto: vale a média delas.
+    set('DrawSpritePoly_2', `${POINT(1)}, ${POINT(2)}, ${POINT(3)}, ${[1, 2, 3].map((n) => `int r${n}, int g${n}, int b${n}, int a${n}`).join(', ')}, char* dict, char* name, ${UVW}`, (...given: unknown[]) => {
+      const colors = given.slice(9, 21) as number[]
+      const color = [0, 1, 2, 3].map((i) => Math.round((colors[i]! + colors[i + 4]! + colors[i + 8]!) / 3)) as unknown as Color
+      textured(given.slice(0, 9) as number[], color, given[21] as string, given[22] as string, given.slice(23) as number[])
+    })
+
+    const show = (item: Hud) => {
+      if (this.#elsewhere || item.color[3] <= 0) return
+      push(this.#next.hud, this.#origin === undefined ? item : { ...item, at: this.#origin })
+    }
+    set('DrawRect', `float x, float y, float w, float h, ${RGBA}`, (x: number, y: number, w: number, h: number, ...color: number[]) =>
+      show({ kind: 'rect', x: x - w / 2, y: y - h / 2, w, h, color: color.slice(0, 4) as unknown as Color }),
+    )
+    const sprite = (dict: string | null, name: string | null, x: number, y: number, w: number, h: number, turn: number, color: Color, uv?: readonly number[]) => {
+      const image = pictures.find(dict, name)
+      show({ kind: 'sprite', x: x - w / 2, y: y - h / 2, w, h, turn, color, name: `${dict ?? ''}/${name ?? ''}`, ...(image ? { image } : {}), ...(uv ? { uv } : {}) })
+    }
+    const SPRITE = `char* dict, char* name, float x, float y, float w, float h`
+    for (const name of ['DrawSprite', 'DrawInteractiveSprite']) {
+      set(name, `${SPRITE}, float heading, ${RGBA}`, (dict: string | null, name: string | null, x: number, y: number, w: number, h: number, turn: number, ...color: number[]) =>
+        sprite(dict, name, x, y, w, h, turn, color.slice(0, 4) as unknown as Color),
+      )
+    }
+    set('DrawSpriteUv', `${SPRITE}, float u1, float v1, float u2, float v2, float heading, ${RGBA}`, (dict: string | null, name: string | null, x: number, y: number, w: number, h: number, u1: number, v1: number, u2: number, v2: number, turn: number, ...color: number[]) =>
+      sprite(dict, name, x, y, w, h, turn, color.slice(0, 4) as unknown as Color, [u1, v1, u2, v2]),
+    )
+    // O que vai para uma tela do cenário não é da tela do player: sem isto, a TV de uma casa cobriria tudo.
+    const targets = new Map<string, number>()
+    const PLAYER = 1
+    const target = (name: string | null) => (name ?? '').toLowerCase()
+    set('GetDefaultScriptRendertargetRenderId', '', () => PLAYER, 'int')
+    set('RegisterNamedRendertarget', 'char* name, BOOL p1', (name: string | null) => {
+      if (!targets.has(target(name))) targets.set(target(name), PLAYER + 1 + targets.size)
+      return true
+    }, 'BOOL')
+    set('IsNamedRendertargetRegistered', 'char* name', (name: string | null) => targets.has(target(name)), 'BOOL')
+    set('ReleaseNamedRendertarget', 'char* name', (name: string | null) => targets.delete(target(name)), 'BOOL')
+    set('GetNamedRendertargetRenderId', 'char* name', (name: string | null) => targets.get(target(name)) ?? 0, 'int')
+    set('LinkNamedRendertarget', 'Hash model', () => {})
+    set('IsNamedRendertargetLinked', 'Hash model', () => true, 'BOOL')
+    set('SetTextRenderId', 'int target', (id: number) => void (this.#elsewhere = id !== PLAYER))
 
     set('SetDrawOrigin', 'float x, float y, float z, int p3', (x: number, y: number, z: number) => void (this.#origin = [x, y, z]))
     set('ClearDrawOrigin', '', () => void (this.#origin = undefined))
@@ -155,12 +278,20 @@ export class Drawn {
       max.set(new LuaVector('vector3', ...(box?.slice(3) as [number, number, number] | undefined ?? [0, 0, 0])))
     })
 
-    set('SetTextScale', 'float scale, float size', (scale: number, size: number) => void (this.#style.scale = size || scale))
-    set('SetTextColour', RGBA, (...color: number[]) => void (this.#style.color = color as unknown as Color))
-    set('SetTextCentre', 'BOOL align', (on: boolean) => void (this.#style.align = on ? 'center' : 'left'))
-    set('SetTextRightJustify', 'BOOL on', (on: boolean) => void (this.#style.align = on ? 'right' : 'left'))
-    set('SetTextJustification', 'int type', (type: number) => void (this.#style.align = type === 0 ? 'center' : type === 2 ? 'right' : 'left'))
-    set('SetTextWrap', 'float start, float end', (_start: number, end: number) => void (this.#wrap = end))
+    const style = (change: Partial<Style>) => void Object.assign(this.#style, change)
+    set('SetTextFont', 'int font', (font: number) => style({ font }))
+    set('SetTextScale', 'float scale, float size', (scale: number, size: number) => style({ scale: size || scale }))
+    set('SetTextColour', RGBA, (...color: number[]) => style({ color: color.slice(0, 4) as unknown as Color }))
+    set('SetTextCentre', 'BOOL align', (on: boolean) => style({ align: on ? 'center' : 'left' }))
+    set('SetTextRightJustify', 'BOOL on', (on: boolean) => style({ align: on ? 'right' : 'left' }))
+    set('SetTextJustification', 'int type', (type: number) => style({ align: type === 0 ? 'center' : type === 2 ? 'right' : 'left' }))
+    set('SetTextWrap', 'float start, float end', (start: number, end: number) => style({ wrap: [start, end] }))
+    set('SetTextOutline', '', () => style({ outline: true }))
+    set('SetTextDropShadow', '', () => style({ shadow: true }))
+    set('SetTextDropshadow', 'int distance, int r, int g, int b, int a', (distance: number, _r: number, _g: number, _b: number, a: number) => distance > 0 && a > 0 && style({ shadow: true }))
+    set('SetTextEdge', 'int width, int r, int g, int b, int a', () => {})
+    set('SetTextProportional', 'BOOL on', () => {})
+    set('SetTextLeading', 'int lines', () => {})
 
     for (const name of ['BeginTextCommandDisplayText', 'BeginTextCommandDisplayHelp', 'BeginTextCommandThefeedPost']) {
       set(name, 'char* label', (label: string | null) => text.begin(label ?? ''))
@@ -168,16 +299,14 @@ export class Drawn {
     set('AddTextComponentSubstringKeyboardDisplay', 'char* text', (value: string | null) => text.add(value ?? ''))
     set('AddTextComponentSubstringWebsite', 'char* text', (value: string | null) => text.add(value ?? ''))
     set('EndTextCommandDisplayText', 'float x, float y', (x: number, y: number) => {
-      const written = plain(text.end())
-      const { color, scale, align } = this.#style
-      const right = this.#wrap
-      this.#style = { color: [255, 255, 255, 255], scale: 0.5, align: 'left' }
-      this.#wrap = 1
-      if (written === '' || color[3] === 0) return
-      if (this.#origin !== undefined) {
-        const [wx, wy, wz] = this.#origin
-        push(this.#next.labels, { x: wx, y: wy, z: wz, text: written, color })
-      } else push(this.#next.hud, { kind: 'text', x: align === 'right' ? right : x, y, text: written, scale, align, color })
+      const given = text.end()
+      const written = plain(given)
+      const { wrap, ...look } = this.#style
+      this.#style = { ...PLAIN }
+      if (written === '') return
+      const parts = colored(given)
+      const right = look.align === 'right' ? (wrap?.[1] ?? 1) : x
+      show({ kind: 'text', x: right, y, text: written, letter: LETTER.width(look.font), ...look, ...(parts ? { parts } : {}), ...(wrap ? { wrap } : {}) })
     })
 
     const help = (written: string, duration: number) => {
