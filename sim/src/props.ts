@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { cornersOf, drawableIn, embeddedIn, partsOf, type Texture, texturesOf } from './geometry/drawable.ts'
@@ -25,6 +25,7 @@ export class Props {
   #folders: () => readonly string[] = () => []
   #index: Index | undefined
   readonly #boxes = new Map<number, Box | undefined>()
+  readonly #stamps = new Map<number, string>()
   readonly #sizes = new Map<string, readonly [width: number, height: number] | undefined>()
 
   /** De onde vêm as pastas das resources, das que mandam mais para as que mandam menos. */
@@ -39,6 +40,7 @@ export class Props {
   forget(): void {
     this.#index = undefined
     this.#boxes.clear()
+    this.#stamps.clear()
     this.#sizes.clear()
   }
 
@@ -47,6 +49,20 @@ export class Props {
     const name = model >>> 0
     if (!this.#boxes.has(name)) this.#boxes.set(name, this.#measure(name))
     return this.#boxes.get(name)
+  }
+
+  /** Como a tela pede a forma do modelo: muda quando o arquivo dele ou o das texturas é trocado no disco. */
+  nameOf(model: number): string {
+    const name = model >>> 0
+    let stamp = this.#stamps.get(name)
+    if (stamp === undefined) {
+      const { files, archetypes } = this.#files()
+      const { textures = 0, dictionary = 0 } = archetypes.get(name) ?? {}
+      const from = [files.ydr.get(name), files.yft.get(name), files.ydd.get(dictionary), files.ytd.get(textures)]
+      const times = from.map((file) => (file === undefined ? 0 : (attempt(() => Math.round(statSync(file).mtimeMs)) ?? 0)))
+      this.#stamps.set(name, (stamp = Math.max(...times).toString(36)))
+    }
+    return `${name}-${stamp}`
   }
 
   /**
