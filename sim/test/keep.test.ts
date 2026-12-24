@@ -65,7 +65,7 @@ function create({ run }: Awaited<ReturnType<typeof city>>, n: number, name: stri
 test('o personagem criado volta depois do reinício, com o que é dele, e o que é dos outros não', async () => {
   const first = await city('volta.json')
   const id = create(first, 2, 'Bia')
-  assert.equal(id, 1001)
+  assert.equal(id, 3)
   first.run("UPDATE characters SET bank = 1 WHERE id = 1")
   first.run("INSERT INTO vehicles (Passport, vehicle, plate) VALUES (1, 'kuruma', 'CCC3333')")
   first.run('INSERT INTO fotos (passport, foto) VALUES (?, ?)', [id, Uint8Array.of(0, 255, 128)])
@@ -75,16 +75,16 @@ test('o personagem criado volta depois do reinício, com o que é dele, e o que 
   assert.deepEqual(second.rows('SELECT id, name, bank FROM characters ORDER BY id'), [
     { id: 1, name: 'Elias', bank: 900 },
     { id: 2, name: 'Individuo', bank: 10 },
-    { id: 1001, name: 'Bia', bank: 5000 },
+    { id: 3, name: 'Bia', bank: 5000 },
   ])
-  assert.deepEqual(second.rows('SELECT dkey, dvalue FROM playerdata WHERE Passport = 1001'), [{ dkey: 'Clothings', dvalue: '{"pants":9}' }])
-  assert.deepEqual(second.rows('SELECT dkey FROM entitydata'), [{ dkey: 'Trunkchest:1001:panto' }])
-  assert.deepEqual(second.rows('SELECT Passport, plate FROM vehicles ORDER BY id'), [{ Passport: 1, plate: 'AAA1111' }, { Passport: 1001, plate: 'BBB2222' }])
-  assert.deepEqual(second.rows('SELECT b.user_id, c.value FROM bank_accounts b JOIN bank_charts c ON c.account_id = b.id ORDER BY b.id'), [{ user_id: '1', value: 50 }, { user_id: '1001', value: 70 }])
+  assert.deepEqual(second.rows('SELECT dkey, dvalue FROM playerdata WHERE Passport = 3'), [{ dkey: 'Clothings', dvalue: '{"pants":9}' }])
+  assert.deepEqual(second.rows('SELECT dkey FROM entitydata'), [{ dkey: 'Trunkchest:3:panto' }])
+  assert.deepEqual(second.rows('SELECT Passport, plate FROM vehicles ORDER BY id'), [{ Passport: 1, plate: 'AAA1111' }, { Passport: 3, plate: 'BBB2222' }])
+  assert.deepEqual(second.rows('SELECT b.user_id, c.value FROM bank_accounts b JOIN bank_charts c ON c.account_id = b.id ORDER BY b.id'), [{ user_id: '1', value: 50 }, { user_id: '3', value: 70 }])
   assert.deepEqual(second.rows('SELECT HEX(foto) foto FROM fotos'), [{ foto: '00FF80' }])
   assert.deepEqual(second.said, [])
   // Quem vem depois não pega o número de ninguém, e a segunda guarda tem o mesmo que a primeira.
-  assert.equal(create(second, 3, 'Caio'), 1002)
+  assert.equal(create(second, 3, 'Caio'), 4)
   second.keeper.save()
   assert.equal((await city('volta.json')).rows('SELECT COUNT(*) n FROM characters')[0]!.n, 4)
 })
@@ -96,12 +96,12 @@ test('sem personagem, o player entra com uma cópia do mais completo da pessoa d
   assert.equal(one.keeper.equip(2), false)
   const license = '2'.repeat(40)
   const [person] = one.rows('SELECT * FROM characters WHERE license = ?', [license])
-  assert.deepEqual({ ...person, phone: undefined }, { id: 1001, license, phone: undefined, name: 'Player', name2: '2', bank: 900, deleted: 0 })
+  assert.deepEqual({ ...person, phone: undefined }, { id: 3, license, phone: undefined, name: 'Player', name2: '2', bank: 900, deleted: 0 })
   assert.match(String(person!.phone), /^\d{3}-\d{3}$/)
   assert.notEqual(person!.phone, '575-837')
   // A conta tem de ter lugar para ele criar outro, e o Discord do dono não pode ficar em duas.
   assert.deepEqual(one.rows('SELECT id, chars, discord, license FROM accounts ORDER BY id').slice(1), [{ id: 1101, chars: 2, discord: '100000000000000002', license }])
-  assert.deepEqual(one.rows('SELECT Passport, dkey, dvalue FROM playerdata WHERE Passport > 2 ORDER BY dkey'), one.rows('SELECT 1001 Passport, dkey, dvalue FROM playerdata WHERE Passport = 1 ORDER BY dkey'))
+  assert.deepEqual(one.rows('SELECT Passport, dkey, dvalue FROM playerdata WHERE Passport > 2 ORDER BY dkey'), one.rows('SELECT 3 Passport, dkey, dvalue FROM playerdata WHERE Passport = 1 ORDER BY dkey'))
   // O carro e a conta no banco são só do dono.
   assert.equal(one.rows('SELECT COUNT(*) n FROM vehicles')[0]!.n, 1)
   one.keeper.save()
@@ -112,8 +112,8 @@ test('sem personagem, o player entra com uma cópia do mais completo da pessoa d
   // Conta nova: some tudo dele, e nada dos outros.
   assert.equal(two.keeper.equip(3), true)
   two.keeper.forget(2)
-  assert.deepEqual(two.rows('SELECT id, name2 FROM characters ORDER BY id'), [{ id: 1, name2: 'Devdois' }, { id: 2, name2: 'Indigente' }, { id: 1002, name2: '3' }])
-  assert.deepEqual(two.rows('SELECT DISTINCT Passport FROM playerdata ORDER BY 1'), [{ Passport: 1 }, { Passport: 2 }, { Passport: 1002 }])
+  assert.deepEqual(two.rows('SELECT id, name2 FROM characters ORDER BY id'), [{ id: 1, name2: 'Devdois' }, { id: 2, name2: 'Indigente' }, { id: 4, name2: '3' }])
+  assert.deepEqual(two.rows('SELECT DISTINCT Passport FROM playerdata ORDER BY 1'), [{ Passport: 1 }, { Passport: 2 }, { Passport: 4 }])
   two.keeper.save()
   assert.equal((await city('pronto.json')).rows('SELECT COUNT(*) n FROM accounts')[0]!.n, 2)
 })
@@ -157,18 +157,58 @@ INSERT INTO vehicles VALUES (2, 1, 'kuruma', 'DDD4444');
 INSERT INTO bank_accounts VALUES (2, '2');
 INSERT INTO bank_charts VALUES (2, 1, 11);`)
   assert.deepEqual(two.said, [])
-  assert.deepEqual(two.rows('SELECT id, Passport, plate FROM vehicles ORDER BY id').slice(1), [{ id: 2, Passport: 1, plate: 'DDD4444' }, { id: 3, Passport: 1001, plate: 'BBB2222' }])
-  assert.deepEqual(two.rows("SELECT c.value FROM bank_accounts b JOIN bank_charts c ON c.account_id = b.id WHERE b.user_id = '1001'"), [{ value: 70 }])
+  assert.deepEqual(two.rows('SELECT id, Passport, plate FROM vehicles ORDER BY id').slice(1), [{ id: 2, Passport: 1, plate: 'DDD4444' }, { id: 3, Passport: 3, plate: 'BBB2222' }])
+  assert.deepEqual(two.rows("SELECT c.value FROM bank_accounts b JOIN bank_charts c ON c.account_id = b.id WHERE b.user_id = '3'"), [{ value: 70 }])
+})
+
+test('o personagem guardado muda de número se a cidade já usa o dele, ou se era da numeração longe de antes', async () => {
+  const one = await city('numero.json')
+  create(one, 2, 'Bia')
+  create(one, 3, 'Caio')
+  one.run('INSERT INTO playerdata VALUES (3, ?, ?)', ['Carteira', '{"passport":3,"valor":3}'])
+  one.keeper.save()
+  const all = async (sql: string) => {
+    const { rows, said, keeper } = await city('numero.json', sql)
+    assert.deepEqual(said, [])
+    keeper.save()
+    return {
+      people: rows('SELECT id, name FROM characters WHERE id > 2 ORDER BY id').map(({ id, name }) => [id, name]),
+      data: rows('SELECT Passport, dvalue FROM playerdata WHERE Passport > 2 ORDER BY Passport, dkey').map(({ Passport, dvalue }) => [Passport, dvalue]),
+      chests: rows('SELECT dkey FROM entitydata ORDER BY dkey').map(({ dkey }) => dkey),
+      cars: rows('SELECT Passport FROM vehicles WHERE Passport > 2 ORDER BY Passport').map(({ Passport }) => Passport),
+      banks: rows('SELECT user_id FROM bank_accounts WHERE id > 1 ORDER BY id').map(({ user_id }) => user_id),
+    }
+  }
+  const at = (bia: number, caio: number, first: unknown[][] = []) => ({
+    people: [...first, [bia, 'Bia'], [caio, 'Caio']],
+    data: [[bia, `{"passport":${bia},"valor":3}`], [bia, '{"pants":9}'], [caio, '{"pants":9}']],
+    chests: [`Trunkchest:${bia}:panto`, `Trunkchest:${caio}:panto`],
+    cars: [bia, caio],
+    banks: [String(bia), String(caio)],
+  })
+  assert.deepEqual(await all(ECCO), at(3, 4))
+  // O 4 ficou para trás com um personagem apagado: nenhum dos dois o herda.
+  assert.deepEqual(await all(`${ECCO}\nINSERT INTO characters (id, license, name) VALUES (3, 'de-verdade', 'Real');\nINSERT INTO taxas VALUES (4);\n`.replace('CREATE TABLE fotos', 'CREATE TABLE taxas (Passport int(11) NOT NULL, PRIMARY KEY (Passport));\nCREATE TABLE fotos')), at(5, 6, [[3, 'Real']]))
+
+  // Como as versões de antes guardavam: 1001 e 1002.
+  const file = join(folder, 'numero.json')
+  const old = JSON.parse(readFileSync(file, 'utf8').replaceAll('Trunkchest:5', 'Trunkchest:1001').replaceAll('Trunkchest:6', 'Trunkchest:1002').replace('\\"passport\\":5', '\\"passport\\":1001')) as { tables: { name: string; columns: string[]; rows: unknown[][] }[] }
+  for (const { name, columns, rows } of old.tables) {
+    const i = columns.indexOf(name === 'characters' ? 'id' : name === 'bank_accounts' ? 'user_id' : 'Passport')
+    if (i >= 0) for (const row of rows) row[i] = String(Number(row[i]) + 996)
+  }
+  writeFileSync(file, JSON.stringify(old))
+  assert.deepEqual(await all(ECCO), at(3, 4))
 })
 
 test('o que não pode voltar não impede a partida, e fica guardado à parte', async () => {
   const one = await city('choque.json')
   create(one, 2, 'Bia')
   one.keeper.save()
-  const two = await city('choque.json', `${ECCO}\nINSERT INTO characters (id, license, name) VALUES (1001, 'de-verdade', 'Real');`)
-  assert.deepEqual(two.rows('SELECT name FROM characters WHERE id = 1001'), [{ name: 'Real' }])
-  assert.equal(two.rows('SELECT COUNT(*) n FROM playerdata WHERE Passport = 1001')[0]!.n, 0)
-  assert.match(two.said.join(), /já usa em characters/)
+  const two = await city('choque.json', `${ECCO}\nINSERT INTO accounts (id, license) VALUES (1101, 'de-verdade');`)
+  assert.equal(two.rows('SELECT COUNT(*) n FROM characters')[0]!.n, 2)
+  assert.equal(two.rows('SELECT COUNT(*) n FROM playerdata WHERE Passport > 2')[0]!.n, 0)
+  assert.match(two.said.join(), /já usa em accounts/)
   assert.match(readFileSync(join(folder, 'choque.json.old'), 'utf8'), /Bia/)
   writeFileSync(join(folder, 'ruim.json'), '{"version":1,"tab')
   const three = await city('ruim.json')
