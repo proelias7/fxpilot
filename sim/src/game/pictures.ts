@@ -111,8 +111,8 @@ export class Pictures {
     // 4 x 4 é o que o jogo dá para uma textura que ele não tem.
     set('GetTextureResolution', 'Vector3', 'char* dict, char* name', (dict: string | null, name: string | null) => {
       const key = keyOf(dict, name)
-      const streamed = this.#named.has(key) || !dict || !name ? undefined : props.textureOf(dict, name)
-      return vector(streamed ? [streamed.width, streamed.height, 0] : [...this.#sizeOf(this.#named.get(key)), 0])
+      const streamed = this.#named.has(key) || !dict || !name ? undefined : props.sizeOf(dict, name)
+      return vector([...(streamed ?? this.#sizeOf(this.#named.get(key))), 0])
     })
     // As do jogo e as da pasta stream contam como carregadas: um script espera por elas num laço.
     set('HasStreamedTextureDictLoaded', 'BOOL', 'char* dict', () => true)

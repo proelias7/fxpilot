@@ -25,6 +25,7 @@ export class Props {
   #folders: () => readonly string[] = () => []
   #index: Index | undefined
   readonly #boxes = new Map<number, Box | undefined>()
+  readonly #sizes = new Map<string, readonly [width: number, height: number] | undefined>()
 
   /** De onde vêm as pastas das resources, das que mandam mais para as que mandam menos. */
   learn(folders: () => readonly string[]): void {
@@ -38,6 +39,7 @@ export class Props {
   forget(): void {
     this.#index = undefined
     this.#boxes.clear()
+    this.#sizes.clear()
   }
 
   /** A caixa do modelo, ou undefined se ele é do jogo base ou se o arquivo dele não dá para ler. */
@@ -71,6 +73,16 @@ export class Props {
   textureOf(dict: string, name: string): Texture | undefined {
     const file = this.#files().files.ytd.get(joaat(dict.toLowerCase()))
     return file === undefined ? undefined : attempt(() => texturesOf(new Rsc(readFileSync(file)), 0, new Set([name.toLowerCase()]), ON_SCREEN))?.[0]
+  }
+
+  /** O tamanho dela, guardado: há script que o pergunta a cada quadro, e ler o .ytd toda vez pararia o jogo. */
+  sizeOf(dict: string, name: string): readonly [width: number, height: number] | undefined {
+    const key = `${dict}/${name}`.toLowerCase()
+    if (!this.#sizes.has(key)) {
+      const texture = this.textureOf(dict, name)
+      this.#sizes.set(key, texture && [texture.width, texture.height])
+    }
+    return this.#sizes.get(key)
   }
 
   #measure(name: number): Box | undefined {
