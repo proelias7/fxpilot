@@ -27,6 +27,39 @@ test('a janela que não abre dá erro, e não outro navegador', async () => {
   await rejects(browser.open(1), /não abriu dentro do fxpilot .*ENOENT/)
 })
 
+// Como o WebView2: quem atende a porta é outro processo, que sai um pouco depois da janela.
+const APP = `#!${process.execPath}
+const { spawn } = require('node:child_process')
+const { createServer } = require('node:http')
+const { createInterface } = require('node:readline')
+const port = Number(process.argv.find((flag) => flag.startsWith('--remote-debugging-port=')).split('=')[1])
+if (process.argv[2] === '--screens') {
+  const browser = spawn(process.execPath, [__filename, 'browser', process.argv.find((flag) => flag.startsWith('--remote'))], { stdio: ['pipe', 'ignore', 'inherit'] })
+  createInterface(process.stdin).on('line', (line) => {
+    const [what, page, url] = line.split(' ')
+    browser.stdin.write(what + ' ' + (url ?? '') + '\\n')
+    if (what === 'open') process.stdout.write(JSON.stringify({ page, window: 1 }) + '\\n')
+  })
+} else {
+  let pages = []
+  const server = createServer((request, response) => response.end(JSON.stringify(request.url === '/json/list' ? pages : {}))).listen(port, '127.0.0.1')
+  createInterface(process.stdin).on('line', (line) => {
+    const [what, url] = line.split(' ')
+    pages = what === 'open' ? [{ type: 'page', url, webSocketDebuggerUrl: 'ws://127.0.0.1/' }] : []
+  }).on('close', () => setTimeout(() => process.exit(), 600))
+}
+`
+test('quem sai e volta na hora não acha a porta ocupada pelo navegador que ainda fecha', { skip: process.platform === 'win32' }, async () => {
+  const app = join(dir, 'tela.cjs')
+  writeFileSync(app, APP, { mode: 0o755 })
+  const browser = new Browser({ app, port: 13998, profile: join(dir, 'telas'), warn: () => {} })
+  const first = await browser.open(1)
+  void first.close()
+  await sleep(100)
+  const second = await browser.open(1)
+  await second.close()
+})
+
 /** Faz de fxpilot-ui --screens: responde ao `open`, mostra o DevTools e anota o que chega na entrada. */
 const fake = (port: number, log: string) => `#!/usr/bin/env node
 const { appendFileSync } = require('node:fs')

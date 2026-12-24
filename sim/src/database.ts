@@ -2,7 +2,7 @@ import type { DatabaseClient, DatabaseConnection, StatementResult } from '../eng
 
 const MAX_ROWS = 500
 
-type Value = string | Uint8Array | null
+export type Value = string | Uint8Array | null
 
 /** Uma tabela guardada: os valores são o texto do protocolo, que volta ao banco como estava, e não o que um script leria. */
 export interface Table {
@@ -25,9 +25,12 @@ const SESSION = /^(\/\*M?!\d+ )?SET (@OLD_|@saved_cs_client|character_set_|CHARA
 export const readable = (sql: string) => sql.replace(SESSION, '')
 
 /** A tabela como está agora. */
-export function save(connection: DatabaseConnection, table: string): Table {
+export const save = (connection: DatabaseConnection, table: string): Table => tableOf(connection, table, '1', [])
+
+/** As linhas da tabela que cumprem a condição. */
+export function tableOf(connection: DatabaseConnection, table: string, where: string, values: readonly unknown[]): Table {
   const created = (connection.query(`SHOW CREATE TABLE ${quoted(table)}`) as Record<string, string>[])[0]!
-  const { columns, rows } = connection.statement(`SELECT * FROM ${quoted(table)}`, []) as Extract<StatementResult, { rows: unknown }>
+  const { columns, rows } = connection.statement(`SELECT * FROM ${quoted(table)} WHERE ${where}`, values) as Extract<StatementResult, { rows: unknown }>
   const bytes = columns.map(({ binary }) => binary)
   return {
     name: table,
@@ -44,8 +47,8 @@ export function put(connection: DatabaseConnection, { name, create, columns, row
   insert(connection, name, columns, rows)
 }
 
-export function insert(connection: DatabaseConnection, table: string, columns: readonly string[], rows: Table['rows']): void {
-  const sql = `INSERT INTO ${quoted(table)} (${columns.map(quoted).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`
+export function insert(connection: DatabaseConnection, table: string, columns: readonly string[], rows: Table['rows'], how = 'INSERT'): void {
+  const sql = `${how} INTO ${quoted(table)} (${columns.map(quoted).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`
   for (const row of rows) connection.execute(sql, row)
 }
 

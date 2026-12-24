@@ -261,6 +261,8 @@ export class Browser {
   #shell: Promise<Shell> | undefined
   /** As janelas não abrem nesta máquina: as telas vão para o navegador que a config aponta. */
   #headless: boolean
+  /** O navegador de antes, até soltar a porta. */
+  #ending: Promise<void> = Promise.resolve()
   /** Páginas abertas ou abrindo. */
   #pages = 0
   #opened = 0
@@ -352,17 +354,27 @@ export class Browser {
 
   async #start(): Promise<Shell> {
     const { app, browser, port, profile } = this.#options
+    await this.#ending
     await closeLeftover(port)
     return this.#headless ? openHeadless(findBrowser(browser), port, freshProfile(profile)) : openWindows(app!, port, freshProfile(profile))
   }
 
   /** O último player saiu, ou o emulador está parando. */
-  async #end(): Promise<void> {
-    const shell = await this.#shell?.catch(() => undefined)
+  #end(): Promise<void> {
+    const running = this.#shell
     this.#shell = undefined
+    this.#ending = this.#stop(running)
+    return this.#ending
+  }
+
+  async #stop(running: Promise<Shell> | undefined): Promise<void> {
+    const shell = await running?.catch(() => undefined)
     if (shell === undefined) return
+    const { port } = this.#options
     // Sem janela, o processo aberto pode ser só um lançador: quem fecha o navegador inteiro é ele mesmo.
-    if (this.#headless) await closeLeftover(this.#options.port).catch(() => {})
+    if (this.#headless) await closeLeftover(port).catch(() => {})
     shell.process.kill()
+    // Quem atende a porta é outro processo, que sai um pouco depois: quem entrasse agora a acharia ocupada.
+    for (let i = 0; i < 60 && (await ask(port, 'version').then(() => true, () => false)); i++) await sleep(50)
   }
 }

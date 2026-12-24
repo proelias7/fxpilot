@@ -577,10 +577,10 @@ impl Game {
         Ok(())
     }
 
-    /// Leva o client para dentro do servidor configurado e espera a bridge responder.
-    pub async fn connect(&self) -> Result<Value> {
+    /// Leva o client para dentro do servidor configurado e espera a bridge responder. `new_account`: só no simulador.
+    pub async fn connect(&self, new_account: bool) -> Result<Value> {
         if self.cfg.simulated {
-            let joined = self.bridge.sim("connect", &json!({ "player": self.player.number() })).await?;
+            let joined = self.bridge.sim("connect", &json!({ "player": self.player.number(), "new_account": new_account })).await?;
             let state = self.client("state", Value::Null).await?;
             let how = if joined["already"] == true { "já estava no servidor emulado" } else { "entrou no servidor emulado" };
             return Ok(json!({ "ok": true, "how": how, "state": state }));

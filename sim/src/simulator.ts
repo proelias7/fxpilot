@@ -20,6 +20,7 @@ import { LuaFatalError } from '../engine/src/core/lua/index.ts'
 import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
 import { aside, type Portable, reader } from './aside.ts'
 import { Database } from './database.ts'
+import { Keeper } from './keep.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap, hasMaps } from './geometry/map.ts'
 import { findMask } from './geometry/textures.ts'
@@ -62,6 +63,8 @@ const MAPS = 8000
 
 /** Quanto tempo do servidor um player espera na fila antes de a conexão ser dada como presa. */
 const MAX_JOIN = 180_000
+/** Quantos ticks do servidor, ao fechar, para os scripts gravarem quem saiu. */
+const FAREWELL = 10
 /** Quanto as resources de um player esperam, no máximo, a loading screen aparecer, em ms. */
 const COVER = 8000
 
@@ -90,6 +93,10 @@ export interface SimulatorOptions {
   readonly createTables: boolean
   /** Os do player de verdade, para o simulado achar os personagens dele no banco. Vazio: um player novo. */
   readonly identifiers: readonly string[]
+  /** Quantos players cabem. */
+  readonly players: number
+  /** Onde ficam guardados as contas e os personagens dos players de teste, entre um início e outro. */
+  readonly keep: string
   readonly map: boolean
   /** Arquivos da resource agent_bridge, por nome. */
   readonly bridge: Readonly<Record<string, string>>
@@ -136,14 +143,16 @@ function cardText(json: string | undefined): string | undefined {
   return said.length === 0 ? undefined : `o servidor mostrou um cartão e parou nele: ${said.join(' | ')}`
 }
 
+const nameOf = (number: number) => (number === 1 ? 'Agente' : `Agente ${number}`)
+
 /**
  * O player 1 é a pessoa da config, com um inventado de cada tipo que falte. Os outros são sempre contas novas, com os mesmos
  * tipos: com a do 1, ele veria os personagens dele, e o mesmo personagem nos dois derruba um.
  */
-function identifiersOf(name: string, number: number, real: readonly string[]): string[] {
+function identifiersOf(number: number, real: readonly string[]): string[] {
   const kind = (identifier: string) => identifier.split(':')[0]!
   const kinds = new Set(real.map(kind))
-  const license = licenseOf(name)
+  const license = licenseOf(nameOf(number))
   const always = [license, `steam:11000010000000${number}`, `discord:10000000000000000${number}`]
   const others = [license.replace('license', 'license2'), `fivem:${90000000 + number}`]
   if (number === 1) return [...real.filter((identifier) => kind(identifier) !== 'ip'), ...always.filter((identifier) => !kinds.has(kind(identifier))), 'ip:127.0.0.1']
@@ -161,6 +170,7 @@ export class Simulator {
   /** Os mapas das resources já foram lidos. */
   mapped: Promise<void> = Promise.resolve()
   readonly database: Database
+  readonly keeper: Keeper
   readonly tables: Tables
   readonly serverLog: Log
   /** O que o simulador finge: natives que não fazem nada aqui e o que elas devolvem. */
@@ -180,6 +190,8 @@ export class Simulator {
   /** O que o servidor espera de fora: respostas HTTP e o banco abrindo. */
   readonly #pending: Set<Promise<unknown>>
   readonly #waits = new Map<symbol, Pace>()
+  /** Quem entrou como conta nova: não ganha personagem pronto até o próximo início. */
+  readonly #renewed = new Set<number>()
   #touched = 0
   #real = 0
   #scouted = 0
@@ -196,6 +208,7 @@ export class Simulator {
   private constructor(engine: Engine, parts: Parts, options: SimulatorOptions) {
     this.engine = engine
     this.database = parts.database
+    this.keeper = parts.keeper
     const tables = parts.tables
     this.tables = tables
     this.started = {
@@ -236,6 +249,12 @@ export class Simulator {
       return promise
     }
     const database = new Database()
+    const testers = new Map(Array.from({ length: options.players }, (_, i) => [i + 1, identifiersOf(i + 1, options.identifiers)]))
+    // Sem a cópia do banco, as tabelas são criadas pelos scripts depois: não há para onde devolver nada.
+    const keeper = new Keeper(database, options.seed === undefined ? undefined : options.keep, testers, (text) => {
+      serverLog.push({ channel: 'fxpilot', text })
+      notes.push({ channel: 'server oxmysql', text })
+    })
     let running: Simulator | undefined
     const tables = new Tables(
       database,
@@ -305,7 +324,8 @@ export class Simulator {
                   : "the database is a copy of the real one, so the .sql files of the resources did not run: a table or column missing here is missing there too. To try one of those files, run it with db_query.",
               })
               Object.assign(client, { seeded: true })
-              return tables.wrap(client)
+              keeper.open()
+              return tables.wrap(keeper.watch(client))
             }),
           )
         },
@@ -314,7 +334,7 @@ export class Simulator {
     const { server } = engine
     const simulator = new Simulator(
       engine,
-      { database, tables, serverLog, notes, clientLogs, pending, files },
+      { database, keeper, tables, serverLog, notes, clientLogs, pending, files },
       options,
     )
     running = simulator
@@ -367,9 +387,9 @@ export class Simulator {
     if (existing?.player.state === 'joined') return existing
     // Expulso pelo servidor, ele volta como outro client.
     if (existing !== undefined) this.#forget(existing.manager)
-    const name = number === 1 ? 'Agente' : `Agente ${number}`
+    if (!this.#renewed.has(number) && this.keeper.equip(number)) this.notes.push({ channel: 'server oxmysql', text: `player ${number} had no character, so it got a copy of the most complete one of player 1, only here` })
     const { client: manager, player } = await this.engine.connect(
-      { name, identifiers: identifiersOf(name, number, this.#options.identifiers) },
+      { name: nameOf(number), identifiers: identifiersOf(number, this.#options.identifiers) },
       { watchdog: { timeoutMs: 15_000 } },
     )
     const added = manager as unknown as Added
@@ -660,6 +680,28 @@ export class Simulator {
     this.#stopped = true
     clearTimeout(this.#timer as NodeJS.Timeout)
     clearImmediate(this.#timer as NodeJS.Immediate)
+    // Como no jogo: é na saída do player que os scripts gravam onde ele estava e o que ele tinha.
+    try {
+      if (this.crash === undefined && this.#clients.size > 0) {
+        for (const { player } of this.#clients.values()) this.#survive(() => player.quit('Exiting'))
+        for (let i = 0; i < FAREWELL; i++) this.#survive(() => this.engine.advance(50))
+      }
+    } catch {
+      // O script que falhou na saída já está fora; o que foi gravado até aqui vale.
+    }
+    this.keeper.save()
+  }
+
+  /** Na próxima entrada o player é uma conta nova, sem o personagem que tinha. */
+  async renew(number: number): Promise<void> {
+    if (number === 1) throw new Error('o player 1 é a pessoa da config: conta nova só para os players 2 em diante')
+    if (this.disconnect(number)) {
+      // O que os scripts gravam na saída dele chega antes de tudo ser apagado.
+      const until = this.engine.clock.now + 1000
+      while (this.engine.clock.now < until && this.crash === undefined && !this.#stopped) await sleep(5)
+    }
+    this.keeper.forget(number)
+    this.#renewed.add(number)
   }
 
   #hurry(): boolean {
@@ -713,6 +755,7 @@ export class Simulator {
 
 interface Parts {
   readonly database: Database
+  readonly keeper: Keeper
   readonly tables: Tables
   readonly serverLog: Log
   readonly notes: Log
