@@ -20,7 +20,7 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 - **Client actions:** the core talks to the FiveM NUI DevTools (`localhost:13172`) and calls a bridge NUI callback. It does not go through the server; about 10 ms per call.
 - **Server Lua:** bridge HTTP route at `http://127.0.0.1:30120/agent_bridge/`, guarded by a token and restricted to `127.0.0.1` and `server_mode "development"`. About 50 ms.
 - **NUI:** clicks, keys and DOM reads go through DevTools, without moving the cursor.
-- **Daemon:** resident process that owns the database and any FXServer it starts. It exposes a local API (`daemon.listen`) used by the MCP and the interface. The MCP starts it on its own when needed.
+- **Daemon:** resident process that owns the database and any FXServer it starts. It exposes a local API (`daemon.listen`) used by the MCP and the interface. The MCP starts it on its own when needed. The daemon and the window are started through Explorer with shortcuts written next to `fxpilot.toml` (`fxpilot-daemon.lnk`, `fxpilot-ui.lnk`), so they survive the Claude app updating or closing.
 - **Server logs:** complete when fxpilot starts the server (process output, also written to `logs/server.log`). With a server started elsewhere, only what the bridge captured since it came up.
 
 ## Claude Code plugin (recommended)

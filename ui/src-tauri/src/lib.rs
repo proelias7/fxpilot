@@ -242,8 +242,12 @@ fn stop_preview(app: &AppHandle, player: Player) -> Option<Live> {
     Some(live)
 }
 
-/// fxpilot.toml: FXPILOT_CONFIG ou o primeiro encontrado subindo a partir da pasta do executável.
+/// fxpilot.toml: `--config` (o daemon abre a janela por um atalho, que não leva variáveis de ambiente),
+/// FXPILOT_CONFIG ou o primeiro encontrado subindo a partir da pasta do executável.
 fn config_path() -> Result<PathBuf, String> {
+    if let Some(p) = std::env::args_os().skip_while(|a| a != "--config").nth(1) {
+        return Ok(PathBuf::from(p));
+    }
     if let Ok(p) = std::env::var("FXPILOT_CONFIG") {
         return Ok(PathBuf::from(p));
     }
@@ -255,8 +259,13 @@ fn config_path() -> Result<PathBuf, String> {
 }
 
 /// Endereço e token da API do daemon. Sobe o daemon se ele não estiver no ar.
+/// Fora da thread principal: a espera pelo daemon congelaria a janela.
 #[tauri::command]
-fn daemon_info() -> Result<DaemonInfo, String> {
+async fn daemon_info() -> Result<DaemonInfo, String> {
+    tauri::async_runtime::spawn_blocking(find_or_start_daemon).await.map_err(|e| e.to_string())?
+}
+
+fn find_or_start_daemon() -> Result<DaemonInfo, String> {
     let path = config_path()?;
     let dir = path.parent().ok_or("fxpilot.toml has no folder")?;
     let cfg: toml::Table =
@@ -279,11 +288,12 @@ fn daemon_info() -> Result<DaemonInfo, String> {
             .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| e.to_string())?;
-        for _ in 0..50 {
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
-                break;
-            }
+        let up = (0..50).any(|_| {
             std::thread::sleep(Duration::from_millis(100));
+            TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+        });
+        if !up {
+            return Err(format!("it did not start on {listen}"));
         }
     }
     Ok(DaemonInfo { url: format!("http://{listen}"), token })
@@ -618,8 +628,12 @@ async fn restart_app(app: AppHandle) -> Result<(), String> {
         // encontrasse de pé, não subiria outro e ficaria sem daemon.
         wait_daemon_exit();
         // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: a nova janela não depende desta.
-        // Ambiente (FXPILOT_CONFIG) e pasta atual são herdados.
-        std::process::Command::new(exe).creation_flags(0x0000_0008 | 0x0000_0200).spawn().map_err(|e| e.to_string())?;
+        // Ambiente (FXPILOT_CONFIG) e pasta atual são herdados; o --config é repassado.
+        std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .creation_flags(0x0000_0008 | 0x0000_0200)
+            .spawn()
+            .map_err(|e| e.to_string())?;
         // Na thread principal, como o encaixe: solta o game antes de sair (exit não dispara CloseRequested).
         let main = handle.clone();
         handle

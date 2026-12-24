@@ -2,12 +2,14 @@
 //! API HTTP só em localhost, protegida pelo token do fxpilot (header x-fxpilot-token).
 
 use crate::agents::{self, Agents, Message};
+use crate::cli;
 use crate::config::Config;
 use crate::drawing::{self, Drawings};
 use crate::game::LogSource;
 use crate::logbuf::clean;
 use crate::players::{Player, Players};
 use crate::proc::NoWindow;
+use crate::shell::{self, Shortcut};
 use crate::supervisor::Supervisor;
 use crate::updater::Updater;
 use anyhow::{Context, Result};
@@ -270,6 +272,41 @@ fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
+/// `--detached`: fecha a janela de console com que o atalho abre o daemon.
+#[cfg(windows)]
+pub fn detach_console() {
+    use std::os::windows::io::{IntoRawHandle, RawHandle};
+    unsafe extern "system" {
+        fn FreeConsole() -> i32;
+        fn SetStdHandle(which: u32, handle: RawHandle) -> i32;
+    }
+    // SAFETY: sem argumentos; chamada na partida, antes de qualquer uso do console.
+    unsafe { FreeConsole() };
+    // Os handles do console ficam inválidos e o valor deles pode ser reusado por um arquivo ou socket aberto
+    // depois: o eprintln! escreveria ali. Apontados para NUL, a escrita some sem erro (nem pânico) e os filhos
+    // herdam algo válido. STD_INPUT, STD_OUTPUT e STD_ERROR são -10, -11 e -12.
+    for which in [-10i32, -11, -12] {
+        let nul = std::fs::OpenOptions::new().read(true).write(true).open("NUL");
+        // Sem NUL fica nulo, que a biblioteca padrão também ignora ao escrever.
+        let handle = nul.map_or(std::ptr::null_mut(), IntoRawHandle::into_raw_handle);
+        // SAFETY: handle nulo ou de um arquivo que nunca é fechado.
+        unsafe { SetStdHandle(which as u32, handle) };
+    }
+}
+
+#[cfg(not(windows))]
+pub fn detach_console() {}
+
+/// Argumentos do atalho do daemon. O ambiente não passa pelo Explorer: o FXPILOT_NO_UPDATE vira opção.
+fn daemon_args(config: &std::path::Path, no_update: bool) -> String {
+    let mut args = format!("--config \"{}\" daemon {}", config.display(), cli::DETACHED);
+    if no_update {
+        args.push(' ');
+        args.push_str(cli::NO_UPDATE);
+    }
+    args
+}
+
 pub async fn run(cfg: Arc<Config>) -> Result<()> {
     // Sobra de uma queda: se o FiveM não está aberto, devolve as configurações gráficas do usuário.
     crate::profile::restore_if_closed(&cfg).await;
@@ -440,7 +477,38 @@ impl DaemonClient {
         true
     }
 
+    /// Pelo Explorer, para sobreviver à atualização do app que iniciou o MCP; como filho se isso falhar.
     async fn spawn_daemon(&self) -> Result<()> {
+        let Err(e) = self.spawn_by_shell().await else { return Ok(()) };
+        eprintln!("fxpilot: não subi o daemon pelo Explorer ({e:#}); subindo como processo filho");
+        // Pode ter subido depois do prazo: não inicia um segundo.
+        if self.running().await {
+            return Ok(());
+        }
+        self.spawn_child().await
+    }
+
+    async fn spawn_by_shell(&self) -> Result<()> {
+        let lnk = self.cfg.dir.join("fxpilot-daemon.lnk");
+        let exe = std::env::current_exe()?;
+        // cfg.path é absoluto (Config::load): o diretório de trabalho do Explorer é outro.
+        let args = daemon_args(&self.cfg.path, crate::update::opted_out());
+        // O daemon mantém a pasta atual deste processo: um caminho relativo no fxpilot.toml parte dela.
+        let folder = std::env::current_dir()?;
+        let target = shell::create(&Shortcut { lnk: &lnk, exe: &exe, args: &args, folder: Some(&folder), minimized: true }).await?;
+        shell::open(&target).await?;
+        // Por relógio: no Windows cada tentativa numa porta fechada já demora.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !self.running().await {
+            if std::time::Instant::now() >= deadline {
+                anyhow::bail!("a porta {} não abriu em 10 s", self.cfg.daemon.listen);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
+    async fn spawn_child(&self) -> Result<()> {
         // Start-Process não repassa os handles herdados: com spawn direto o daemon seguraria o
         // stdin/stdout do MCP e a sessão que o iniciou não conseguiria encerrar.
         let quote = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
@@ -711,6 +779,13 @@ mod tests {
         assert_eq!(Drawings::new(&cfg.dir).pending(), 0);
         client.not_delivered(&id).await.unwrap();
         assert_eq!(drawings.pending(), 1);
+    }
+
+    #[test]
+    fn argumentos_do_atalho_do_daemon() {
+        let config = std::path::Path::new(r"D:\meu servidor\fxpilot.toml");
+        assert_eq!(daemon_args(config, false), r#"--config "D:\meu servidor\fxpilot.toml" daemon --detached"#);
+        assert!(daemon_args(config, true).ends_with("daemon --detached --no-update"));
     }
 
     #[test]
