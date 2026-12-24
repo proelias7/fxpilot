@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { joaat } from '../src/geometry/meta.ts'
 import { boxYbn, ymap } from './meta.ts'
 import { boxYdr } from './ydr.ts'
 import { ytd } from './ytd.mjs'
@@ -32,6 +33,15 @@ writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ydr'), boxYd
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ybn'), boxYbn([2980, 2980, 9], [3020, 3020, 10]))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/caixa_vermelha.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/parede.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
+// Um pacote que o server.cfg não sobe: uma caixa, um chão de mapa, um veículo e uma arma, que só entram no jogo com ensure.
+const pack = join(dir, 'server/resources/[demo]/pacote')
+mkdirSync(join(pack, 'stream'), { recursive: true })
+writeFileSync(join(pack, 'fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\n")
+writeFileSync(join(pack, 'vehicles.meta'), '<CVehicleModelInfo__InitDataList><InitDatas><Item><modelName>carrinho</modelName><gameName>CARRINHO</gameName><type>VEHICLE_TYPE_CAR</type><vehicleClass>VC_SUPER</vehicleClass></Item></InitDatas></CVehicleModelInfo__InitDataList>')
+writeFileSync(join(pack, 'weapons.meta'), '<Item type="CWeaponInfo"><Name>WEAPON_PACOTE</Name><Group>GROUP_PISTOL</Group><ClipSize value="7" /></Item>')
+writeFileSync(join(pack, 'stream/caixote.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
+writeFileSync(join(pack, 'stream/tapume.ymap'), ymap([{ model: 'tapume', at: [4000, 4005, 10], reach: 200 }]))
+writeFileSync(join(pack, 'stream/tapume.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
@@ -128,9 +138,15 @@ const equal = (got, want) => {
 const saldo = async () => (await call('db_query', { sql: "SELECT saldo FROM contas WHERE nome = 'Agente'" })).rows[0].saldo
 
 let failed = 0
+/** SIM_ONLY=trecho roda, depois da entrada, só os testes com ele no nome. */
+const only = process.env.SIM_ONLY
+let inside = false
 async function test(name, body) {
+  if (only && inside && !name.includes(only)) return
+  if (name.startsWith('game_connect')) inside = true
   const start = performance.now()
   try {
+    if (only && inside && name.includes(only)) page ??= await open()
     await body()
     console.log(`ok     ${name} (${Math.round(performance.now() - start)} ms)`)
   } catch (error) {
@@ -822,6 +838,44 @@ await test('as construções de um mapa aparecem com o modelo, escondem o que es
   const [behind, front, ped, marker] = await colors('predio-sem-parede', ...points)
   equal([behind, front, ped, marker !== 'azul'], ['vermelho', 'vermelho', 'mundo', true])
   await lua('_G.Marca = false for _, e in ipairs(_G.Coisas) do DeleteEntity(e) end SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) Wait(300)')
+})
+await test('o que uma resource traz só entra no jogo com ela iniciada, e sai quando ela para, sem sair do servidor', async () => {
+  const points = await lua(`
+    SetEntityCoords(PlayerPedId(), 4000.0, 4000.0, 10.0) SetEntityHeading(PlayerPedId(), 0.0) SetGameplayCamRelativeHeading(0.0) FreezeEntityPosition(PlayerPedId(), true)
+    RequestModel('caixote') while not HasModelLoaded('caixote') do Wait(0) end
+    _G.Caixote = CreateObject(GetHashKey('caixote'), 3998.0, 4003.0, 10.0, false, false, false) FreezeEntityPosition(_G.Caixote, true)
+    Wait(500)
+    local out = {}
+    for _, p in ipairs({ { 3998.0, 4002.0, 11.0 }, { 4001.5, 4004.7, 12.0 } }) do
+      local _, x, y = GetScreenCoordFromWorldCoord(p[1], p[2], p[3]) out[#out + 1] = { x, y }
+    end
+    return out`)
+  const known = () => lua(`return { IsModelInCdimage('caixote'), GetVehicleModelNumberOfSeats('carrinho'), GetVehicleClassFromName('carrinho'), not not IsWeaponValid('WEAPON_PACOTE'), GetWeaponClipSize('WEAPON_PACOTE') }`)
+  const held = () => page.evaluate(`import('./props.js').then(({ holding }) => holding())`)
+  const out = async (name) => {
+    const [box, wall] = await colors(name, ...points)
+    equal([box !== 'vermelho', wall !== 'azul'], [true, true])
+    equal((await known()).slice(1), [0, 0, false, 0])
+  }
+  await out('pacote-parado')
+  await call('server_command', { command: 'ensure pacote' })
+  await lua('Wait(500)')
+  equal(await colors('pacote-iniciado', ...points), ['vermelho', 'azul'])
+  equal((await known()).slice(1), [4, 7, true, 7])
+  const loaded = await held()
+  equal(['caixote', 'tapume'].map((name) => loaded.some((model) => model.startsWith(`${joaat(name)}-`))), [true, true])
+  await call('server_command', { command: 'stop pacote' })
+  await lua('Wait(500)')
+  await out('pacote-parado-de-novo')
+  await new Promise((done) => setTimeout(done, 3000))
+  const left = await held()
+  equal(['caixote', 'tapume'].map((name) => left.some((model) => model.startsWith(`${joaat(name)}-`) && !model.endsWith('-0'))), [false, false])
+  // Um script também liga e desliga resources.
+  await run({ do: 'lua', side: 'server', code: "StartResource('pacote') Wait(500)" })
+  equal((await known()).slice(1), [4, 7, true, 7])
+  await run({ do: 'lua', side: 'server', code: "StopResource('pacote') Wait(500)" })
+  await out('pacote-parado-por-script')
+  await lua('DeleteEntity(_G.Caixote) FreezeEntityPosition(PlayerPedId(), false) SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) Wait(300)')
 })
 await test('as peças de um objeto sem modelo que se encostam viram uma caixa só', async () => {
   const box = (x, z, half, model) => ({ m: [1, 0, 0, 0, 1, 0, 0, 0, 1], corners: [[x - half, -half, z], [x + half, half, z + 1]], low: [x - half, -half, z], high: [x + half, half, z + 1], reach: half * 2, model })

@@ -725,6 +725,7 @@ export function describeWorld(
     radar: radar.describe(),
     scene: scene.describe(),
     built: map.stamp,
+    stock: props.stamp,
     feet: cm(floor),
   }
 }

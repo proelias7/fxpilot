@@ -28,8 +28,8 @@ import { props } from './props.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
 import { ServerNatives } from './game/server.ts'
-import { learnWeapons } from './game/weapons.ts'
-import { learnVehicles, ModelNames } from './models.ts'
+import { learnWeapons, weaponMetas } from './game/weapons.ts'
+import { learnVehicles, ModelNames, scriptWords, vehicleMetas } from './models.ts'
 import { before } from './natives.ts'
 import { Outfits } from './outfits.ts'
 import { performanceReport, type Source } from './performance.ts'
@@ -183,6 +183,10 @@ export class Simulator {
   #touched = 0
   #real = 0
   #scouted = 0
+  /** As pastas das resources iniciadas na última vez que #carry olhou. */
+  #carried: readonly string[] = []
+  /** E elas mesmas, para saber a cada quadro se alguma subiu ou parou. */
+  #running: ReadonlySet<unknown> = new Set()
   #timer: NodeJS.Timeout | NodeJS.Immediate | undefined
   #stopped = false
   /** Tempo simulado que passou além do real. */
@@ -324,16 +328,12 @@ export class Simulator {
       run('ensure agent_bridge')
       server.endInitialConfiguration()
     })
-    simulator.#readMaps()
+    simulator.#carry()
     while (engine.clock.now < STARTUP && simulator.crash === undefined) {
       await Promise.allSettled([...pending])
       simulator.#survive(() => engine.advance(50))
     }
-    const folders = simulator.#started().map(({ path }) => path)
-    learnVehicles(folders)
-    learnWeapons(folders)
-    // Uma resource parada ainda diz como é o modelo que o script de outra cria.
-    props.learn(() => [...simulator.#started(), ...simulator.#placed([...engine.server.resources])].map(({ path }) => path))
+    simulator.#carry()
     simulator.#survey(false)
     simulator.started.seedErrors.push(...seedErrors)
     simulator.started.resources = simulator.#started().length
@@ -452,19 +452,19 @@ export class Simulator {
     const { server } = this.engine
     const [name, target] = line.trim().split(/\s+/)
     const reloads = /^(refresh|ensure|restart|start)$/i.test(name ?? '')
+    let maps = false
     this.#survive(() => {
-      if (reloads) this.#reload(target?.replaceAll('"', ''))
+      const again = reloads ? this.#reload(target?.replaceAll('"', '')) : []
       server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
+      // Já: os scripts que acabaram de subir procuram os modelos deles.
+      maps = this.#carry(again)
     })
     const until = this.engine.clock.now + 50
     this.#touch()
     while (this.engine.clock.now < until && this.crash === undefined && !this.#stopped) await sleep(1)
     if (reloads) this.#survey(true)
     // Um mapa salvo por cima, ligado ou desligado vale para quem já está no servidor.
-    if (/^(refresh|ensure|restart|start|stop)$/i.test(name ?? '') && this.#mapsOf(target?.replaceAll('"', ''))) {
-      this.#readMaps()
-      await Promise.race([this.mapped, sleep(MAPS)])
-    }
+    if (maps) await Promise.race([this.mapped, sleep(MAPS)])
     this.serverLog.flush()
     return this.serverLog.since(from).lines.join('\n')
   }
@@ -486,15 +486,17 @@ export class Simulator {
     return log.since(from).lines.map((text) => text.replace(/\^\d/g, ''))
   }
 
-  /** Relê do disco o que mudou na resource (ou em todas): é o que o restart de verdade faz. */
-  #reload(name: string | undefined): void {
+  /** Relê do disco o que mudou na resource (ou em todas): é o que o restart de verdade faz. Devolve as pastas relidas. */
+  #reload(name: string | undefined): string[] {
     const { server } = this.engine
     const resource = name === undefined ? undefined : server.getResource(name)
+    const folder = resource === undefined ? undefined : join(this.#options.dir, normalizePath(resource.path))
     // Um modelo novo na pasta stream também vale depois do restart.
-    props.forget()
-    this.tables.forget(resource === undefined ? undefined : join(this.#options.dir, normalizePath(resource.path)))
+    for (const read of [props, vehicleMetas, weaponMetas, scriptWords]) read.forget(folder)
+    this.tables.forget(folder)
     const changed = this.#files.changed(resource === undefined ? '' : normalizePath(resource.path))
     if (server.files instanceof MemoryFileSystem) for (const path of changed) server.files.refresh(path)
+    return folder === undefined ? [...this.#carried] : [folder]
   }
 
   /** Uma falha aqui é do emulador, e não pode impedir o servidor de subir. */
@@ -538,10 +540,35 @@ export class Simulator {
     return (this.#models ??= new ModelNames(this.#started().map(({ path }) => path)))
   }
 
-  /** Se uma resource, ou alguma de todas, traz mapas. */
-  #mapsOf(name: string | undefined): boolean {
-    const resource = name === undefined ? undefined : this.engine.server.getResource(name)
-    return (name === undefined ? this.#started() : resource === undefined ? [] : this.#placed([resource])).some(({ path }) => hasMaps(path))
+  /** Se alguma resource subiu ou parou desde que #carry olhou. */
+  #restarted(): boolean {
+    let running = 0
+    for (const resource of this.engine.server.resources) {
+      if (resource.state !== 'started') continue
+      if (!this.#running.has(resource)) return true
+      running++
+    }
+    return running !== this.#running.size
+  }
+
+  /**
+   * Só entra no jogo o que vem de uma resource iniciada: a que subiu traz os modelos, os mapas, os veículos e as armas dela, e
+   * a que parou os leva, seja quem for que a parou. As de `again` contam como mudadas. Diz se os mapas mudaram.
+   */
+  #carry(again: readonly string[] = []): boolean {
+    this.#running = new Set([...this.engine.server.resources].filter(({ state }) => state === 'started'))
+    const now = this.#started().map(({ path }) => path)
+    const before = this.#carried
+    const changed = new Set([...again, ...now.filter((path) => !before.includes(path)), ...before.filter((path) => !now.includes(path))])
+    if (changed.size === 0) return false
+    this.#carried = now
+    const maps = [...changed].some(hasMaps)
+    if (maps) this.#readMaps()
+    this.#models = undefined
+    learnVehicles(now)
+    learnWeapons(now)
+    props.learn(now)
+    return maps
   }
 
   /** Lê os mapas das resources que estão rodando, noutra thread. Enquanto isso vale o que já se sabia. */
@@ -665,6 +692,8 @@ export class Simulator {
       this.#survive(() => this.engine.advance(Math.min(lag, MAX_LAG)))
     }
     this.#real = now
+    // Um script também liga e desliga resources.
+    if (this.#restarted()) this.#carry()
     if (now > this.#scouted + SCOUT) {
       this.#scouted = now
       for (const { manager } of this.#clients.values()) this.map.approach(manager.world!.playerPed.x, manager.world!.playerPed.y, (source) => reader.read('cells', source, true))

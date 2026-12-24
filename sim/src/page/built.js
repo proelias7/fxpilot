@@ -1,6 +1,6 @@
 // As construções dos mapas das resources: que peças a câmera mostra com o modelo de verdade (props.js). O emulador manda só
 // as de perto do player, e na placa cabem as mais próximas da câmera, até um limite de memória.
-import { keepShapes, later, load, shapeOf, undress, weightOf } from './props.js'
+import { dropUnseen, keepShapes, later, load, shapeOf, undress, weightOf } from './props.js'
 
 /** Quantos bytes de peças de mapa ficam na placa. */
 const BUDGET = 96 * 1024 * 1024
@@ -34,6 +34,8 @@ async function ask(stamp, at, arrived) {
   try {
     const data = await load(`built.json?x=${at[0].toFixed(1)}&y=${at[1].toFixed(1)}&z=${at[2].toFixed(1)}&margin=${MARGIN}`)
     if (data === undefined) return
+    // De outra leitura dos mapas: uma resource subiu ou parou.
+    if (known.stamp !== stamp) dropUnseen(arrived)
     known = { stamp, at, pieces: JSON.parse(new TextDecoder().decode(data)) }
     from = undefined
     choose(at, arrived)

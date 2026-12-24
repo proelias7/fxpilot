@@ -115,6 +115,9 @@ const uploaded = new Map()
 let busy = 0
 let shrinking
 let cleaning
+/** Quem não aparece desde este instante não fica guardado. */
+let stale = 0
+let dropping
 
 /** Prepara a placa na primeira vez; null se o navegador não a tem. */
 function start() {
@@ -184,6 +187,19 @@ export function weightOf(model, plain = false) {
 export function keepShapes(models) {
   for (const [model, shape] of shapes) shape.kept = models.has(model)
   clean()
+}
+
+/** O que as resources trazem mudou: o que ninguém mais mostrar daqui em diante sai da memória, mesmo que caiba. */
+export function dropUnseen(arrived) {
+  const now = performance.now()
+  // Com tudo parado, a tela não se desenha de novo: o que continua à vista precisa aparecer uma vez para ficar.
+  arrived()
+  clearTimeout(dropping)
+  dropping = setTimeout(() => {
+    stale = now
+    clean()
+    arrived()
+  }, 1000)
 }
 
 /** Tira da placa as texturas de tudo; quem ainda as quer pede de novo. */
@@ -425,8 +441,9 @@ function clean() {
   const loose = [...shapes].filter(([, { kept, state }]) => !kept && state === 'ready').sort(([, a], [, b]) => a.used - b.used)
   let total = loose.reduce((sum, [model]) => sum + weightOf(model), 0)
   for (const [model, shape] of loose) {
-    if (total <= BUDGET) return
-    if (now - shape.used < (total > BUDGET + SPARE ? 1000 : HOLD)) break
+    const unseen = shape.used < stale
+    if (!unseen && total <= BUDGET) return
+    if (!unseen && now - shape.used < (total > BUDGET + SPARE ? 1000 : HOLD)) break
     total -= weightOf(model)
     for (const { array, buffers } of shape.parts) {
       gl.deleteVertexArray(array)
@@ -442,6 +459,9 @@ function clean() {
   // O resto ainda pode voltar a aparecer.
   if (total > BUDGET) cleaning = setTimeout(clean, 1500)
 }
+
+/** Os modelos na memória, para os testes. */
+export const holding = () => [...shapes].filter(([, { state }]) => state === 'ready').map(([model]) => model)
 
 /** Espera as formas pedidas, para uma captura. */
 export async function shapesSettled() {

@@ -6,7 +6,7 @@ import { paintGround } from './ground.js'
 import { moves } from './markers.js'
 import { picturesSettled } from './pictures.js'
 import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
-import { load, shapesSettled } from './props.js'
+import { dropUnseen, load, shapesSettled } from './props.js'
 import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
 import { plainPieces } from './built.js'
@@ -263,7 +263,10 @@ async function ask({ x, y, feet, built }, whole) {
 async function read(camera) {
   const paused = world?.paused ?? false
   last = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${camera ? '' : '&above'}`)).text()
+  const stock = world?.stock
   world = JSON.parse(last)
+  // Uma resource subiu ou parou.
+  if (stock !== undefined && stock !== world.stock) dropUnseen(arrived)
   const whole = !camera
   // As de um mapa que mudou não servem mais, e as da câmera não são todas; de resto, vale a última até a próxima chegar.
   world.plan = plan?.built === world.built && plan.whole === whole ? plan : undefined
