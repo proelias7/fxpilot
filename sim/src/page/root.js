@@ -9,7 +9,7 @@ import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
 import { shapesSettled } from './props.js'
 import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
-import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
+import { cityTile, forgetWanted, tilesSettled } from './tiles.js'
 
 /** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/window.ts. */
 const WIDTH = 1920
@@ -27,8 +27,8 @@ const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 }
  * não é desenhado, e as NUIs vão a 30, que é o que as animações delas precisam para durar o mesmo tempo.
  */
 const [SEEN, UNSEEN] = [12.5, 29]
-/** Quantos quadros o mundo fica parado até sair com o chão nítido, que custa quatro vezes mais, e até ser lido menos vezes. */
-const [SHARP, STILL] = [8, 60]
+/** Quantos quadros o mundo fica parado até ser lido menos vezes. */
+const STILL = 60
 
 /** O nome da página da loading screen (sim/src/game/loading.ts). */
 const LOADING = 'loadingScreen'
@@ -174,7 +174,6 @@ async function uncover() {
 }
 
 const tile = (x, y, z) => cityTile(x, y, z, arrived)
-const pixels = (x, y, z) => cityPixels(x, y, z, arrived)
 
 /** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
 async function read(camera) {
@@ -199,11 +198,11 @@ function paint(shot) {
   const key = [last, version, beat, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
   repaints = key === painted ? repaints + 1 : 0
   painted = key
-  if (!shot && repaints > 0 && repaints !== SHARP) return
+  if (!shot && repaints > 0) return
   const fit = canvas.width / WIDTH
   const text = shot ? 1 : ratio
   forgetWanted()
-  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text, arrived)
+  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, tile, version, canvas.width, canvas.height), text, arrived)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   // O mapa inteiro na tela já mostra o que ele mostraria.
   if (filmed && world.radar && (shot || view.interfaces)) drawRadar(g, world.radar, tile, arrived)
