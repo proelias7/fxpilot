@@ -78,6 +78,8 @@ function Sheet({ player, image }: Session) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const destinations = useDestinations();
+  // O aviso some quando a pessoa corrige o que faltava.
+  useEffect(() => setError(null), [note, destinations.chosen?.id]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
