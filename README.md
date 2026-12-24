@@ -442,7 +442,7 @@ A remote agent (for example one that reaches your PC through Portspace and runs 
 Type `/ai give me a rifle` in the game chat, or `ai give me a rifle` in F8. The daemon adds which player asked, where they are and whether they are in a vehicle, and delivers it as a prompt to the one conversation you chose in the fxpilot window. The agent acts through the MCP and answers in the game.
 
 - It works in the emulator and in the local test server only (`server_mode "development"`), and only for the players fxpilot opened.
-- The conversation needs the [plugin](#claude-code-plugin-recommended), or an agent waiting with `user_drawing` and `wait_s`. An agent that passes `agent` (a short name) stays in the list for 5 minutes between calls: while it is busy, the game says so and the request waits for it.
+- The conversation needs the [plugin](#claude-code-plugin-recommended) 0.1.2 or newer (the window marks the ones with an older one), or an agent waiting with `user_drawing` and `wait_s`. An agent that passes `agent` (a short name) stays in the list for 5 minutes between calls: while it is busy, the game says so and the request waits for it.
 - Nothing is sent without a chosen conversation, and never to another one: if it closed, the game says so.
 - A request from the game is about the game session. It does not allow the agent to change files, the computer or the real database.
 

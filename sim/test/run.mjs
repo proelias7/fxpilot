@@ -2396,6 +2396,18 @@ await test('um agente com nome que está ocupado recebe o /ai quando volta a per
   equal([got?.id.startsWith('ask-'), got?.text.startsWith('me cura')], [true, true])
   await api('/asks/to', { session: null })
 })
+await test('/ai para uma conversa com o plugin antigo diz para atualizá-lo', async () => {
+  // O plugin 0.1.1 não manda `logs`.
+  const poll = async () => (await (await api('/agent/poll', { session: 'antiga', title: 'Antiga', active_at: 1 })).json()).message
+  equal(await poll(), null)
+  equal((await (await api('/agents')).json()).outdated, ['antiga'])
+  equal((await api('/asks/to', { session: 'antiga' })).status, 200)
+  await poll()
+  await ai('me cura')
+  await noticed(page, 'Antiga has an old fxpilot plugin')
+  equal(await poll(), null)
+  await api('/asks/to', { session: null })
+})
 listening = false
 second?.close()
 page?.close()
