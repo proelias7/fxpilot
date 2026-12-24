@@ -104,7 +104,7 @@ const rgba = ([r, g, b, a], most = 1) => `rgba(${r},${g},${b},${Math.min(most, a
  * @param {CanvasImageSource} backdrop o céu e o chão
  * @param {number} ratio pixels do canvas por pixel da tela, para os textos
  */
-export function drawScene(g, { scene: { camera, game, floor, actors }, plan, entities, drawn: { markers, lines, areas, labels } }, backdrop, ratio) {
+export function drawScene(g, { scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, labels } }, backdrop, ratio) {
   const { width, height } = g.canvas
   const zoom = height / 2 / Math.tan((camera.fov * Math.PI) / 360)
   const c = camera.m
@@ -319,8 +319,6 @@ export function drawScene(g, { scene: { camera, game, floor, actors }, plan, ent
       g.fillText(row, left, line)
     })
   }
-  // Na câmera do jogo o aviso cobriria o HUD dos servidores.
-  if (first !== undefined && !game) drawCaption(g, captionOf(actors), ratio)
   g.restore()
 }
 
@@ -458,22 +456,10 @@ function hsl(hue, saturation, light) {
   return [0, 8, 4].map((n) => 255 * (light - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))))
 }
 
-/** Diz que é um boneco: quem testa não pode achar que está vendo a roupa. */
-function captionOf(actors) {
+/** Diz que é um boneco: numa captura, o agente não pode achar que está vendo o modelo ou a roupa. */
+export function captionOf({ actors }) {
   const peds = actors.filter(({ type }) => type === 'ped')
-  if (peds.length === 0) return 'Stand-in vehicle: real size, not the real model'
+  if (peds.length === 0) return actors.length === 0 ? '' : 'Stand-in vehicle: real size, not the real model'
   if (peds.every(({ hidden }) => hidden)) return 'Stand-in figure, see-through because a script has it hidden'
   return 'Stand-in figure: not the real model or clothes'
-}
-
-function drawCaption(g, text, ratio) {
-  const { width, height } = g.canvas
-  const size = 12 * ratio
-  g.font = `600 ${size}px ${FONT}`
-  g.textAlign = 'center'
-  g.lineWidth = 3 * ratio
-  g.strokeStyle = 'rgba(13,15,20,.6)'
-  g.strokeText(text, width / 2, height - size)
-  g.fillStyle = '#fff'
-  g.fillText(text, width / 2, height - size)
 }

@@ -1,4 +1,6 @@
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 
 import type { NuiFrame, NuiResponse } from '../engine/src/core/engine/index.ts'
 import page from './page/game.html?raw'
@@ -114,6 +116,21 @@ export async function closeLeftover(port: number): Promise<void> {
 }
 
 /**
+ * Uma pasta nova para o perfil do navegador: um cache velho serviria a NUI de antes da edição. As de antes são
+ * apagadas sem esperar, porque o navegador que as usava pode levar segundos para as soltar.
+ */
+function freshProfile(path: string): string {
+  const [parent, name] = [dirname(path), basename(path)]
+  mkdirSync(parent, { recursive: true })
+  for (const old of readdirSync(parent)) {
+    if (old !== name && !old.startsWith(`${name}-`)) continue
+    // O que não sair agora sai na próxima vez.
+    void rm(join(parent, old), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {})
+  }
+  return mkdtempSync(`${path}-`)
+}
+
+/**
  * A tela de um client: as NUIs dele num Chromium de verdade, sobre o mundo em volta do player. No Windows ela é uma
  * janela que o fxpilot põe no palco, e quem testa usa a mesma página que o agente alcança pelo DevTools.
  */
@@ -162,17 +179,15 @@ export class Screen {
 
   static async open(simulator: Simulator, client: Client, port: number, options: ScreenOptions): Promise<Screen> {
     await closeLeftover(port)
-    // Perfil novo: um cache velho serviria a NUI de antes da edição. Quem o usava pode ainda estar saindo.
-    rmSync(options.profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-    mkdirSync(options.profile, { recursive: true })
+    const profile = freshProfile(options.profile)
     let shell: Shell | undefined
     if (options.app !== undefined) {
-      shell = await openWindow(options.app, port, options.profile).catch((error: Error) => {
+      shell = await openWindow(options.app, port, profile).catch((error: Error) => {
         simulator.notes.push({ channel: 'screen', text: `the interfaces have no window here (${error.message}); using a browser without one` })
         return undefined
       })
     }
-    shell ??= openHeadless(findBrowser(options.browser), port, options.profile)
+    shell ??= openHeadless(findBrowser(options.browser), port, profile)
     const child = shell.process
     let failure: string | undefined
     child.once('error', (error) => (failure = error.message))

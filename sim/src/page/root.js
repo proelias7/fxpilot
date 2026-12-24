@@ -3,7 +3,7 @@
 
 import { paintGround } from './ground.js'
 import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
-import { drawScene } from './scene.js'
+import { captionOf, drawScene } from './scene.js'
 import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
 
 /** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/drawn.ts. */
@@ -124,7 +124,7 @@ function paint(shot) {
   if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version), text)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height })
-  if (shot) drawStatus(g, world)
+  if (shot) drawStatus(g, world, captionOf(world.scene))
   // A câmera é do script: o mouse não a gira.
   canvas.classList.toggle('still', filmed && !world.scene.game)
 }

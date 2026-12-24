@@ -408,15 +408,16 @@ export function drawHud(g, world, screen) {
   g.restore()
 }
 
-/** A posição do jogador num cartão no canto, para as capturas. A janela do fxpilot mostra a dela na barra de cima. */
-export function drawStatus(g, world) {
+/** A posição do jogador e um aviso num cartão no canto, para as capturas. A janela do fxpilot mostra a posição na barra de cima. */
+export function drawStatus(g, world, note) {
   const parts = [
     ['X', world.x.toFixed(2)],
     ['Y', world.y.toFixed(2)],
     ['Z', world.z.toFixed(2)],
     ['H', `${world.heading.toFixed(0)}°`],
   ].flatMap(([name, value]) => [[name, '#98a2a6', 6], [value, '#eef1ef', 16]])
-  parts.push([world.map ? 'simulated' : 'simulated, no collision here', COLORS.player, 0])
+  parts.push([world.map ? 'simulated' : 'simulated, no collision here', COLORS.player, note ? 16 : 0])
+  if (note) parts.push([note, '#98a2a6', 0])
   g.font = `12px ${MONO}`
   const width = parts.reduce((sum, [text, , gap]) => sum + g.measureText(text).width + gap, 0)
   g.beginPath()
