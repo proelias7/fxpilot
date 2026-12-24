@@ -35,6 +35,9 @@ const mapFile = join(dir, 'server/resources/[demo]/painel/stream/predio.ymap')
 writeFileSync(mapFile, mapa([3000, 3005, 10]))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ydr'), boxYdr([-20, -20, -1], [20, 20, 0], 0x07e0))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ybn'), boxYbn([2980, 2980, 9], [3020, 3020, 10]))
+// Num canto da laje, quatro degraus e um muro, para a câmera.
+for (let i = 0; i < 4; i++) writeFileSync(join(dir, `server/resources/[demo]/painel/stream/degrau${i}.ybn`), boxYbn([2984, 3010 + i * 0.4, 10], [2988, 3018, 10.2 + i * 0.2]))
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/muro.ybn'), boxYbn([2982, 2985, 10], [2998, 2985.5, 16]))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/caixa_vermelha.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
 // Um pacote de armas que o server.cfg não sobe: só vale depois do ensure, e o que ele troca na pistola some com o stop.
 mkdirSync(join(dir, 'server/resources/[demo]/arsenal/meta/armas'), { recursive: true })
@@ -460,6 +463,22 @@ const onFloor = async (view, peds = 2) => {
   equal(feet, Array(peds).fill(true))
 }
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const locked = (page) => page.evaluate("document.pointerLockElement === document.querySelector('canvas')")
+/** Ctrl+Alt o solta: preso, ele giraria a câmera nos cliques dos outros testes. */
+const release = async (page) => {
+  if (!(await locked(page))) return
+  await page.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, modifiers: 2 })
+  await page.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18, modifiers: 3 })
+  await page.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18, modifiers: 2 })
+  await page.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 })
+}
+/** Um clique na tela prende o mouse nela, e só isso. */
+const capture = async (page) => {
+  if (await locked(page)) return
+  await page.click([960, 540])
+  await pause(200)
+  equal(await locked(page), true)
+}
 let page
 await test('a tecla é do jogo até uma NUI ter o foco', async () => {
   page = await open()
@@ -612,9 +631,10 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
   }
   const [ahead, aside] = await walk('w', 'KeyW', 87)
   if (ahead < 1 || Math.abs(aside) > 0.1) throw new Error(`W andou ${ahead} m para a frente e ${aside} m para o lado`)
-  // Arrastar gira a câmera, e a frente vai junto.
+  // Com o mouse preso, mexê-lo gira a câmera sem botão nenhum, e a frente vai junto.
   const before = (await place()).scene.camera.m
-  await page.drag([960, 540], [1310, 540])
+  await capture(page)
+  await page.mouse('mouseMoved', [960 + 875, 540])
   await pause(200)
   const after = (await place()).scene.camera.m
   const turned = (Math.acos(before[0] * after[0] + before[3] * after[3]) * 180) / Math.PI
@@ -630,6 +650,7 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
   if (north - south < 1) throw new Error(`no mapa, W andou ${north - south} m para o norte`)
   await api('/sim/view?player=1', { follow: true })
   await pause(300)
+  await release(page)
 })
 await test('o noclip some com o player, voa igual para a frente e para trás e deixa o chão parado', async () => {
   const where = (player = 1) => lua('local c = GetEntityCoords(PlayerPedId()) return { c.x, c.y, c.z, GetEntityHeading(PlayerPedId()) }', { player })
@@ -850,6 +871,8 @@ const colors = async (name, ...points) => {
   })`)
 }
 await test('uma página de CreateDui aparece onde o script a desenha, atrás de quem está na frente, e recebe mensagens e cliques', async () => {
+  // Longe do marker da garagem, que o fim da caminhada de antes às vezes deixa por perto.
+  await lua('local c = GetEntityCoords(PlayerPedId()) SetEntityCoordsNoOffset(PlayerPedId(), c.x - 60.0, c.y, c.z, false, false, false) Wait(300)')
   const [size, handle] = await lua(`
     SetGameplayCamRelativeHeading(0.0)
     _G.Dito = {}
@@ -1480,6 +1503,10 @@ await test('com a arma na mão, o botão direito mira, o esquerdo atira e o R re
   const looking = setInterval(() => api('/sim/screen?player=1'), 1000)
   await api('/sim/screen?player=1')
   await pause(300)
+  // O clique que prende o mouse não atira.
+  await release(page)
+  await pause(100)
+  await capture(page)
   equal([await gun(), (await page.world()).sights.reticle], [[12, 30, 0, 0], false])
   await button(page, 'right', true, 2)
   await pause(500)
@@ -1512,6 +1539,7 @@ await test('com a arma na mão, o botão direito mira, o esquerdo atira e o R re
   equal((await gun())[3], 1)
   await pause(1600)
   equal([await gun(), await lua('local n = tiros tiros = false return n')], [[12, total, 0, 0], 12 - clip])
+  await release(page)
   clearInterval(looking)
 })
 await test('o tiro de um player tira a vida do outro conforme onde pega, e os scripts dos dois e do servidor ficam sabendo', async () => {
@@ -1699,6 +1727,7 @@ await test('cada tela mostra o outro player como a dele: caído, desacordado, de
     const looking = setInterval(() => api(`/sim/screen?player=${who}`), 1000)
     await api(`/sim/screen?player=${who}`)
     await pause(300)
+    await capture(pages[who])
     await button(pages[who], 'right', true, 2)
     await agree(who, 'mirando', { mira: true, reloading: undefined })
     const during = async (keys, act) => {
@@ -1720,6 +1749,7 @@ await test('cada tela mostra o outro player como a dele: caído, desacordado, de
     equal(await during(['air'], () => pages[who].press(' ', 'Space', 32)), [[true, true]])
     await pause(900)
     await agree(who, 'no chão', { noAr: false })
+    await release(pages[who])
     clearInterval(looking)
     // Escondido, ninguém o vê: nem ele, nem o outro.
     await lua('SetEntityVisible(PlayerPedId(), false, false)', { player: who })
@@ -2001,6 +2031,117 @@ await test('F8 abre o console do player: Enter roda o comando e ESC fecha só el
   await page.press('Escape', 'Escape', 27)
   await pause(300)
   equal([await focus(), (await page.world()).paused], [false, false])
+})
+await test('o mouse fica preso na tela, e se solta sozinho com interface, console e mapa', async () => {
+  const looking = setInterval(() => api('/sim/screen?player=1'), 1000)
+  await api('/sim/screen?player=1')
+  await pause(300)
+  await lua('cliques = 0 cursor = 0 CreateThread(function() while cliques do if IsControlJustPressed(0, 24) then cliques = cliques + 1 end Wait(0) end end)')
+  const way = async () => (await page.world()).scene.camera.m
+  await release(page)
+  await pause(100)
+  await capture(page)
+  const from = await way()
+  await page.mouse('mouseMoved', [700, 500])
+  await page.mouse('mouseMoved', [900, 500])
+  await pause(100)
+  equal([await lua('return cliques'), JSON.stringify(await way()) === JSON.stringify(from)], [0, false])
+  // Clicar parado ou girando a câmera é um clique só.
+  await page.mouse('mousePressed', [900, 500], 1)
+  for (let i = 1; i <= 8; i++) await page.mouse('mouseMoved', [900 + i * 10, 500], 1)
+  await page.mouse('mouseReleased', [980, 500])
+  await pause(100)
+  equal(await lua('return cliques'), 1)
+  // Uma interface com o cursor o solta, e ao fechar ele volta para o jogo.
+  await page.press('F5', 'F5', 116)
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  equal(await locked(page), false)
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await locked(page), (await page.world()).paused], [true, false])
+  await page.press('F8', 'F8', 119)
+  await pause(100)
+  equal(await locked(page), false)
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal(await locked(page), true)
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await locked(page), (await page.world()).paused], [false, true])
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await locked(page), (await page.world()).paused], [true, false])
+  // Ctrl+Alt solta sem abrir nada, e fica solto.
+  await release(page)
+  await pause(200)
+  equal([await locked(page), (await page.world()).paused, await lua('local n = cliques cliques = false return n')], [false, false, 1])
+  // Nem agacha o player, o que o Ctrl sozinho faz.
+  const low = async () => (await page.world()).scene.actors.find(({ self }) => self).low
+  equal(await low(), false)
+  await capture(page)
+  for (const crouched of [true, false]) {
+    await page.press('Control', 'ControlLeft', 17)
+    await pause(300)
+    equal(await low(), crouched)
+  }
+  await release(page)
+  clearInterval(looking)
+})
+await test('em primeira pessoa a câmera não treme: parada, andando, na escada e a 60, 100 e 200 FPS', async () => {
+  const looking = setInterval(() => api('/sim/screen?player=1'), 1000)
+  await api('/sim/screen?player=1')
+  const put = (x, y, z, heading) => lua(`SetEntityCoordsNoOffset(PlayerPedId(), ${x}, ${y}, ${z}, false, false, false) SetEntityHeading(PlayerPedId(), ${heading}.0) SetGameplayCamRelativeHeading(0.0) SetGameplayCamRelativePitch(0.0, 1.0) Wait(300)`)
+  const mode = () => lua('return GetFollowPedCamViewMode()')
+  await put('2986.0', '3000.0', '11.0', 0)
+  await page.press('v', 'KeyV', 86)
+  await pause(100)
+  await page.press('v', 'KeyV', 86)
+  await pause(100)
+  equal(await mode(), 4)
+  // A roda sai dela para trás do player e volta.
+  await page.mouse('mouseWheel', [960, 540], 0, { deltaX: 0, deltaY: 100 })
+  await pause(100)
+  equal([await mode(), (await page.world()).scene.actors.find(({ self }) => self).inside], [0, undefined])
+  await page.mouse('mouseWheel', [960, 540], 0, { deltaX: 0, deltaY: -100 })
+  await pause(100)
+  const { camera, actors } = (await page.world()).scene
+  equal([await mode(), actors.find(({ self }) => self).inside, [camera.x, camera.y, camera.z].map((n) => Math.round(n * 100) / 100)], [4, true, [2986, 3000, 11.68]])
+  /** A câmera em cada frame do client: o tempo dele e x, y, z e o giro. */
+  const watch = async (ms) => {
+    await lua(`camera = {} CreateThread(function() local stop = GetGameTimer() + ${ms} while GetGameTimer() < stop do local c, r = GetGameplayCamCoord(), GetGameplayCamRot(2) camera[#camera + 1] = { GetFrameTime(), c.x, c.y, c.z, r.x, r.z } Wait(0) end camera.done = true end)`)
+    await pause(ms + 200)
+    return lua('camera.done = nil return camera')
+  }
+  for (const fps of [60, 100, 200]) {
+    await page.evaluate(`__sim([{ type: 'view', fps: ${fps} }])`)
+    await put('2986.0', '3000.0', '11.0', 0)
+    const still = await watch(300)
+    equal(new Set(still.map((row) => row.slice(1).join())).size, 1)
+    await page.press('w', 'KeyW', 87, ['keyDown'])
+    // Sete metros de laje, os quatro degraus e o patamar.
+    await pause(400)
+    const rows = await watch(1900)
+    await page.press('w', 'KeyW', 87, ['keyUp'])
+    const [first, last] = [rows[0], rows.at(-1)]
+    if (last[2] - first[2] < 6 || Math.abs(last[3] - first[3] - 0.8) > 0.05) throw new Error(`${fps}: foi de ${first} a ${last}`)
+    for (const [i, row] of rows.entries()) {
+      const before = rows[Math.max(0, i - 1)]
+      const [seconds, x, y, z, pitch, turn] = row.map((n, k) => (k === 0 ? Math.max(n, before[0]) : n - before[k]))
+      // De lado e no giro, nada; para a frente, só o que o passo dá; para cima, um degrau aos poucos, nunca de uma vez.
+      if (Math.abs(x) > 0.002 || Math.abs(pitch) + Math.abs(turn) > 0.001 || y < -0.001 || y > 7.2 * seconds + 0.01 || z < -0.001 || z > 0.002 + 4 * seconds) throw new Error(`${fps} FPS, frame ${i}: ${[seconds, x, y, z, pitch, turn]}`)
+    }
+  }
+  await page.evaluate("__sim([{ type: 'view', fps: 60 }])")
+  // De costas para um muro, a câmera de trás cabe dentro do boneco: o corpo some em vez de passar por ela.
+  await page.press('v', 'KeyV', 86)
+  const squeezed = async () => (await page.world()).scene.actors.find(({ self }) => self).inside === true
+  await put('2990.0', '2978.0', '11.0', 180)
+  equal(await squeezed(), false)
+  await put('2990.0', '2984.6', '11.0', 180)
+  equal(await squeezed(), true)
+  await put('2990.0', '2981.0', '11.0', 180)
+  equal(await squeezed(), false)
+  clearInterval(looking)
 })
 await test('até 4 players no emulador, cada um com a sua conta, cor, tela e log; o Game fica com 2', async () => {
   const daemon = async (path, body) => {
