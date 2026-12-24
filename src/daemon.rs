@@ -10,7 +10,7 @@ use crate::logbuf::clean;
 use crate::players::{Player, Players};
 use crate::proc::NoWindow;
 use crate::shell::{self, Shortcut};
-use crate::sim::Env;
+use crate::sim::{Env, View};
 use crate::supervisor::Supervisor;
 use crate::updater::Updater;
 use anyhow::{Context, Result};
@@ -233,8 +233,30 @@ async fn db_editor(State(app): State<Arc<App>>) -> Response {
 }
 
 /// A planta 2D ao vivo do simulador, que a interface desenha.
-async fn sim_world(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
-    reply(app.sup.sim.world(q.player).await)
+async fn sim_world(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Query(view): Query<View>) -> Response {
+    reply(app.sup.sim.world(q.player, &view).await)
+}
+
+#[derive(Deserialize)]
+struct ScreenQuery {
+    #[serde(default)]
+    player: Player,
+    #[serde(default)]
+    since: u32,
+}
+
+/// As NUIs do player simulado, para a interface pôr por cima da planta: espera o quadro depois do `since`.
+async fn sim_screen(State(app): State<Arc<App>>, Query(q): Query<ScreenQuery>) -> Response {
+    match app.sup.sim.screen(q.player, q.since).await {
+        Ok(frame) if frame.is_empty() => StatusCode::NO_CONTENT.into_response(),
+        Ok(frame) => ([("content-type", "application/octet-stream")], frame).into_response(),
+        Err(e) => reply(Err(e)),
+    }
+}
+
+/// Mouse e teclado de quem testa, para o jogo simulado ou a NUI com foco.
+async fn sim_input(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(events): Json<Value>) -> Response {
+    reply(app.sup.sim.input(q.player, &events).await)
 }
 
 /// Um quadro do mapa desenhado de Los Santos, fundo da planta.
@@ -338,6 +360,10 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
     if matches!(source, LogSource::Server) && !crate::supervisor::port_open(endpoint).await {
         return reply(Err(anyhow::anyhow!("o servidor em {endpoint} não está rodando")));
     }
+    if q.env == Env::Sim && q.raw == Some(1) && !matches!(source, LogSource::Nui) {
+        let name = if matches!(source, LogSource::Server) { "server" } else { "client" };
+        return reply(game.colored_logs(name, q.since.unwrap_or(0), q.contains.as_deref(), limit).await);
+    }
     reply(game.logs(source, q.since, q.contains.as_deref(), limit).await)
 }
 
@@ -362,6 +388,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
         .route("/sim/world", get(sim_world))
+        .route("/sim/screen", get(sim_screen))
+        .route("/sim/input", post(sim_input))
         .route("/sim/connect", post(sim_connect))
         .route("/sim/disconnect", post(sim_disconnect))
         .route("/mode/{name}", post(set_mode))

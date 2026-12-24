@@ -185,6 +185,117 @@ await test('player 2 entra com o próprio log e a própria NUI', async () => {
 await test('capturas em JPEG', async () => {
   for (const tool of ['game_screenshot', 'nui_screenshot']) equal((await call(tool)).mimeType, 'image/jpeg')
 })
+const token = () => readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
+const api = (path, body) =>
+  fetch(`http://127.0.0.1:30925${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'x-fxpilot-token': token(), 'content-type': 'application/json' },
+    body: body && JSON.stringify(body),
+  })
+await test('a janela recebe as NUIs com transparência e devolve teclado e mouse', async () => {
+  const frame = async (since) => {
+    const response = await api(`/sim/screen?player=1&since=${since}`)
+    if (response.status === 204) return undefined
+    const bytes = Buffer.from(await response.arrayBuffer())
+    // Cabeçalho do PNG: tipo de cor 6 é RGB com transparência.
+    return { id: bytes.readUInt32LE(0), width: bytes.readUInt32BE(20), color: bytes[29] }
+  }
+  const press = (key, code, keyCode) => ['keydown', 'keyup'].map((type) => ({ type, key, code, keyCode, modifiers: 0 }))
+  let last = await frame(0)
+  equal([last.width, last.color], [1920, 6])
+  // Sem NUI com foco a tecla é do jogo: F5 abre o painel pelo RegisterKeyMapping.
+  equal((await (await api('/sim/world?player=1')).json()).nui, { cursor: false, focus: false })
+  await api('/sim/input?player=1', press('F5', 'F5', 116))
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  equal((await (await api('/sim/world?player=1')).json()).nui, { cursor: true, focus: true })
+  const next = await frame(last.id)
+  if (next === undefined || next.id === last.id) throw new Error('a tela não mudou quando o painel abriu')
+  // F5 numa página de verdade a recarregaria.
+  await api('/sim/input?player=1', press('F5', 'F5', 116))
+  const at = await call('nui_eval', { resource: 'painel', code: "(() => { const r = document.querySelector('input').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()" })
+  const mouse = (type) => ({ type, x: at[0], y: at[1], button: 0, buttons: type === 'down' ? 1 : 0, clicks: 1 })
+  await api('/sim/input?player=1', [mouse('move'), mouse('down'), mouse('up'), ...press('7', 'Digit7', 55), { type: 'text', text: '5' }])
+  const typed = await call('nui_eval', { resource: 'painel', code: "document.querySelector('input').value" })
+  if (!String(typed).endsWith('75')) throw new Error(JSON.stringify([at, typed]))
+  await api('/sim/input?player=1', press('Escape', 'Escape', 27))
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  equal((await (await api('/sim/world?player=1')).json()).nui.focus, false)
+})
+await test('segurar W anda e soltar para', async () => {
+  const place = async () => (await (await api('/sim/world?player=1')).json()).y
+  const key = (type) => ({ type, key: 'w', code: 'KeyW', keyCode: 87, modifiers: 0 })
+  const start = await place()
+  await api('/sim/input?player=1', [key('keydown')])
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  await api('/sim/input?player=1', [{ type: 'release' }])
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  const stop = await place()
+  if (stop - start < 1) throw new Error(`andou ${stop - start} m`)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  equal(await place(), stop)
+})
+await test('a planta traz veículos no tamanho deles e o que os scripts desenham', async () => {
+  await lua(`
+    local p = GetEntityCoords(PlayerPedId())
+    RequestModel('adder') while not HasModelLoaded('adder') do Wait(0) end
+    CreateVehicle('adder', p.x + 5.0, p.y, p.z, 90.0, true, false)
+    CreateObject('prop_atm_01', p.x - 3.0, p.y, p.z, false, false, false)
+    CreateThread(function()
+      for _ = 1, 600 do
+        DrawMarker(1, p.x + 2.5, p.y + 1.5, p.z - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 1.5, 1.0, 247, 129, 53, 180, false, false, 2, false, nil, nil, false)
+        SetDrawOrigin(p.x, p.y + 2.0, p.z, 0)
+        SetTextEntry('STRING') AddTextComponentString('~g~Garagem') DrawText(0.0, 0.0)
+        ClearDrawOrigin()
+        BeginTextCommandDisplayHelp('STRING') AddTextComponentSubstringPlayerName('Pressione ~INPUT_CONTEXT~') EndTextCommandDisplayHelp(0, false, false, -1)
+        Wait(0)
+      end
+    end)
+    Wait(200)`)
+  const world = await (await api('/sim/world?player=1')).json()
+  const car = world.entities.find(({ type }) => type === 'vehicle')
+  equal([car.model, car.heading, car.box], ['adder', 90, [-1.07, -2.21, -0.6, 1.07, 2.29, 0.63]])
+  const [marker] = world.drawn.markers
+  equal([world.drawn.markers.length, marker.type, marker.w, marker.color], [1, 1, 1.5, [247, 129, 53, 180]])
+  equal([world.drawn.labels[0].text, world.drawn.help], ['Garagem', 'Pressione [E]'])
+  equal(await lua('local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }'), [1, 0.5, 0.5])
+  equal(await lua("local a, b = GetModelDimensions(GetHashKey('adder')) return b.y > a.y"), true)
+  // Quem já tem as paredes daqui não as recebe de novo.
+  equal([!!world.plan, 'plan' in (await (await api(`/sim/world?player=1&known=${world.plan.at.join(',')}`)).json())], [true, false])
+})
+await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {
+  const world = async () => (await api('/sim/world?player=1')).json()
+  equal((await world()).scene, undefined)
+  const [x, y] = await lua(`
+    local ped = PlayerPedId()
+    SetPedComponentVariation(ped, 11, 7, 2, 0)
+    cam = CreateCam('DEFAULT_SCRIPTED_CAMERA', true)
+    local c = GetOffsetFromEntityInWorldCoords(ped, 0.0, 1.2, 0.6)
+    SetCamCoord(cam, c.x, c.y, c.z)
+    PointCamAtPedBone(cam, ped, 31086, 0.0, 0.0, 0.0, true)
+    RenderScriptCams(true, false, 0, true, true)
+    Wait(100)
+    local head = GetPedBoneCoords(ped, 31086, 0.0, 0.0, 0.0)
+    local _, x, y = GetScreenCoordFromWorldCoord(head.x, head.y, head.z)
+    return { x, y }`)
+  equal([Math.round(x * 100), Math.round(y * 100)], [50, 50])
+  const { scene } = await world()
+  equal([scene.actors[0].type, scene.actors[0].components[11]], ['ped', [7, 2]])
+  await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
+  equal((await world()).scene, undefined)
+})
+await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do simulador', async () => {
+  equal(
+    await lua(`
+      DecorRegister('fx_nivel', 3)
+      SetPlayerWantedLevel(PlayerId(), 3, false) SetPlayerWantedLevelNow(PlayerId(), false)
+      return { DecorSetInt(PlayerPedId(), 'fx_nivel', 7), DecorGetInt(PlayerPedId(), 'fx_nivel'), GetPlayerWantedLevel(PlayerId()) }`),
+    [1, 7, 3],
+  )
+  await lua('SetPlayerWantedLevel(PlayerId(), 0, false) SetPlayerWantedLevelNow(PlayerId(), false) SetVisualSettingFloat("a", 1.0)')
+  const { lines } = await call('logs', { source: 'simulator', contains: 'SetVisualSettingFloat' })
+  equal([lines.length, lines[0].includes('FiveRunner')], [1, false])
+  equal((await call('logs', { source: 'client', contains: 'SetVisualSettingFloat' })).lines, [])
+})
 await test('coords_check sem mapa ali responde desconhecido', async () => {
   const { points } = await call('coords_check', { points: [{ x: 0, y: 0, z: 70 }] })
   equal([points[0].status, points[0].nearest], ['unknown', null])
@@ -211,6 +322,11 @@ await test('o console da janela lê o log do simulador e manda o comando para el
   await new Promise((resolve) => setTimeout(resolve, 500))
   const after = await api(`/logs/server?env=sim&raw=1&since=${cursor}`)
   equal([after.status, after.lines.some((line) => line.includes('painel'))], [200, true])
+  await lua("print('^1um\\ndois') print('tres')", { side: 'server' })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const colored = (await api(`/logs/server?env=sim&raw=1&since=${after.cursor}`)).lines.map((line) => line.replace(/^\d\d:\d\d:\d\d \x1b\[38;5;\d+m\[ *([^\]]+)\]\x1b\[0m /, '$1|'))
+  // A cor atravessa as linhas do mesmo print e não passa para o próximo.
+  equal(colored.filter((line) => /um|dois|tres/.test(line)), ['script:agent_bridge|^1um', 'script:agent_bridge|^1dois', 'script:agent_bridge|tres'])
   equal([(await api('/logs/client?env=sim')).status, (await api('/logs/nui?env=sim')).status], [200, 200])
   // Sem env é o servidor de verdade, que aqui não está rodando.
   equal((await api('/logs/server')).status, 500)
@@ -234,9 +350,11 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
 
 child.kill()
-const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
-await fetch('http://127.0.0.1:30925/shutdown', { method: 'POST', headers: { 'x-fxpilot-token': token } }).catch(() => {})
+const last = token()
+await fetch('http://127.0.0.1:30925/shutdown', { method: 'POST', headers: { 'x-fxpilot-token': last } }).catch(() => {})
 await new Promise((resolve) => setTimeout(resolve, 500))
+const crash = readFileSync(join(dir, 'logs/sim.log'), 'utf8').trim()
+if (failed > 0 && crash !== '') console.log(crash.slice(-3000))
 try {
   rmSync(dir, { recursive: true, force: true })
 } catch {

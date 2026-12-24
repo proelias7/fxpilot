@@ -19,7 +19,8 @@ import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
 import { Database, readable } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap } from './geometry/map.ts'
-import { Log } from './log.ts'
+import { carryColors, type Entry, Log } from './log.ts'
+import { ModelNames } from './models.ts'
 import { Body, describeWorld } from './world.ts'
 
 const FRAME = 1000 / 60
@@ -83,10 +84,13 @@ export class Simulator {
   readonly map: GameMap
   readonly database: Database
   readonly serverLog: Log
+  /** O que o simulador finge: natives que não fazem nada aqui e o que elas devolvem. */
+  readonly notes: Log
   readonly started: { resources: number; ms: number; seedErrors: string[] } = { resources: 0, ms: 0, seedErrors: [] }
   readonly #options: SimulatorOptions
   readonly #files: ServerFiles
   readonly #clients = new Map<number, Client>()
+  #models: ModelNames | undefined
   readonly #clientLogs = new Map<string, Log>()
   /** O que o servidor espera de fora: respostas HTTP e o banco abrindo. */
   readonly #pending: Set<Promise<unknown>>
@@ -104,6 +108,7 @@ export class Simulator {
     this.map = map
     this.database = parts.database
     this.serverLog = parts.serverLog
+    this.notes = parts.notes
     this.#clientLogs = parts.clientLogs
     this.#pending = parts.pending
     this.#files = parts.files
@@ -118,6 +123,7 @@ export class Simulator {
     const disk = new MemoryFileSystem()
     disk.mount('', files)
     const serverLog = new Log()
+    const notes = new Log()
     const clientLogs = new Map<string, Log>()
     const pending = new Set<Promise<unknown>>()
     const track = <T>(promise: Promise<T>): Promise<T> => {
@@ -127,22 +133,36 @@ export class Simulator {
       return promise
     }
     const database = new Database()
+    /** Endereços que os scripts já tentaram: cada um é avisado uma vez. */
+    const blocked = new Set<string>()
     const seedErrors: string[] = []
     const output = new LineOutput((line) => {
+      // O que o simulador finge não é do console do jogo: fica no log dele, que o agente consulta.
+      if (line.kind === 'diagnostic') return notes.push({ channel: `${line.process} ${line.channel}`, text: line.text })
       const log = line.process === 'server' ? serverLog : clientLogs.get(line.process)
-      log?.push(textOf(line))
+      log?.push(entryOf(line))
     })
     const open = sqliteDatabase(assets.sqlite)
     const http: HttpClient = options.http
       ? (request) => track(fetchHttpClient(request))
-      : async () => ({ code: 7, message: 'o simulador não faz pedidos HTTP (sim.http = false)' })
+      : async ({ url }) => {
+          const host = URL.canParse(url) ? new URL(url).host : url
+          if (!blocked.has(host)) {
+            blocked.add(host)
+            serverLog.push({
+              channel: 'simulador',
+              text: `^5pedido a ${host} não saiu: o simulador roda sem internet. Falha de login, licença ou Discord por causa dele só acontece aqui (sim.http = true libera).`,
+            })
+          }
+          return { code: 7, message: 'o simulador não faz pedidos HTTP (sim.http = false)' }
+        }
     const lines = commands(options)
     const engine = await Engine.create({
       cfxlua: assets.cfxlua,
       quickjs: assets.quickjs,
       output: ({ name }) => {
         if (name !== 'server' && !clientLogs.has(name)) clientLogs.set(name, new Log())
-        return output.of(name)
+        return carryColors(output.of(name))
       },
       server: {
         files: disk,
@@ -165,7 +185,7 @@ export class Simulator {
     const simulator = new Simulator(
       engine,
       new GameMap(),
-      { database, serverLog, clientLogs, pending, files },
+      { database, serverLog, notes, clientLogs, pending, files },
       options,
     )
     simulator.#survive(() => {
@@ -260,6 +280,7 @@ export class Simulator {
     const until = this.engine.clock.now + 50
     this.#touch()
     while (this.engine.clock.now < until && this.crash === undefined && !this.#stopped) await sleep(1)
+    this.serverLog.flush()
     return this.serverLog.since(from).lines.join('\n')
   }
 
@@ -298,9 +319,20 @@ export class Simulator {
     this.#touched = performance.now()
   }
 
-  world(client: Client, radius: number) {
+  world(client: Client, radius: number, known?: readonly number[]) {
     const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
-    return describeWorld(this.engine, client.manager, client.player.name, players, this.map, radius)
+    this.#models ??= new ModelNames(this.#started().map(({ path }) => path))
+    return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#models, radius, known)
+  }
+
+  /** Uma tecla do teclado de um client, pelo nome dela no FiveM: aperta os controles e roda os comandos do RegisterKeyMapping. */
+  key(client: Client, key: string, down: boolean): void {
+    const { console, world } = client.manager
+    const { input } = world!
+    this.#survive(() => {
+      for (const command of down ? input.keyDown(key) : input.keyUp(key)) console.commands.invoke(command, '')
+    })
+    this.#touch()
   }
 
   stop(): void {
@@ -347,7 +379,7 @@ export class Simulator {
     } catch (error) {
       if (!(error instanceof LuaFatalError)) throw error
       this.crash = `um script derrubou o simulador: ${error.message} (reinicie com env_control sim restart)`
-      this.serverLog.push(this.crash)
+      this.serverLog.push({ channel: 'simulador', text: `^1${this.crash}` })
     }
   }
 }
@@ -355,6 +387,7 @@ export class Simulator {
 interface Parts {
   readonly database: Database
   readonly serverLog: Log
+  readonly notes: Log
   readonly clientLogs: Map<string, Log>
   readonly pending: Set<Promise<unknown>>
   readonly files: ServerFiles
@@ -367,9 +400,9 @@ function paceOf(body: Uint8Array): Pace {
   return /^\{"action":"(go_to|controls)"/.test(Buffer.from(body.subarray(0, 40)).toString('latin1')) ? 'walk' : 'wait'
 }
 
-function textOf({ kind, channel, text }: OutputLine): string {
-  if (kind === 'console') return `[${channel.replace(/^script:/, 'script:')}] ${text}`
-  return `[${channel}] ${kind === 'warning' ? 'warning' : 'simulador'}: ${text}`
+function entryOf({ kind, channel, text }: OutputLine): Entry {
+  if (kind === 'console') return { channel, text }
+  return { channel, text: kind === 'warning' ? `^3warning: ${text}` : text }
 }
 
 /** Os comandos que o FXServer rodaria: os dos argumentos e, no lugar de cada exec, os do cfg. */

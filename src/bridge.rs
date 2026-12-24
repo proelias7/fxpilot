@@ -129,7 +129,17 @@ impl Bridge {
         self.send(&format!("sim/{route}"), body, timeout).await.with_context(|| format!("simulador ({route})"))
     }
 
+    /// O próximo quadro das NUIs de um player simulado: o número dele em 4 bytes e o PNG. Vazio se nada mudou.
+    pub async fn sim_screen(&self, body: &Value) -> Result<Vec<u8>> {
+        let res = self.request("sim/screen", body, TIMEOUT).await?;
+        Ok(res.bytes().await?.to_vec())
+    }
+
     async fn send(&self, path: &str, body: &Value, timeout: Duration) -> Result<Value> {
+        Ok(self.request(path, body, timeout).await?.json().await?)
+    }
+
+    async fn request(&self, path: &str, body: &Value, timeout: Duration) -> Result<reqwest::Response> {
         let res = self
             .http
             .post(format!("http://{}/{path}", self.cfg.server.endpoint))
@@ -143,7 +153,7 @@ impl Bridge {
             let error = res.json::<Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string));
             bail!("{}", error.unwrap_or_else(|| format!("a bridge respondeu {status}")));
         }
-        Ok(res.json().await?)
+        Ok(res)
     }
 
     /// Chama uma rota da bridge no servidor. Se falhar (servidor reiniciou, bridge parada), reinstala e tenta de novo.

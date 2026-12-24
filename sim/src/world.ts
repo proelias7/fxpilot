@@ -4,11 +4,15 @@ import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/
 import { fromSector } from '../engine/src/core/engine/world/quantize.ts'
 import { apply, fromHeading, headingOf } from '../engine/src/core/engine/world/rotation.ts'
 import { LuaVector } from '../engine/src/core/lua/index.ts'
-import { parseParam } from '../engine/src/core/natives/registry.ts'
-import type { NativePointer, ResultType } from '../engine/src/core/natives/types.ts'
+import type { NativePointer } from '../engine/src/core/natives/types.ts'
 import type { Hit } from './geometry/collision.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import type { Vec3 } from './geometry/rsc.ts'
+import { Drawn } from './drawn.ts'
+import { type Box, type ModelNames, vehicleBox } from './models.ts'
+import { setterOf } from './natives.ts'
+import { Scene } from './scene.ts'
+import { missing } from './state.ts'
 
 const MOVE_X = 30
 const MOVE_Y = 31
@@ -17,11 +21,20 @@ const GRAVITY = 9.8
 const PACES = [1.4, 1.4, 5, 7]
 /** Flags dos shape tests: o que o raio pode acertar. */
 const FLAG = { world: 1, vehicle: 2, ped: 4 | 8, object: 16 } as const
-/** Meia largura, meio comprimento, base e topo da caixa de cada tipo, a partir da origem. Não há modelos para medir. */
+/** Meia largura, meio comprimento, base e topo da caixa de cada tipo, a partir da origem, para os modelos sem medida conhecida. */
 const BOXES: Record<number, readonly [number, number, number, number]> = {
   [EntityType.ped]: [0.3, 0.3, -1, 0.9],
   [EntityType.vehicle]: [1, 2.3, -0.6, 0.9],
   [EntityType.object]: [0.4, 0.4, -0.1, 0.9],
+}
+
+/** A caixa de uma entidade: a do modelo, se é um veículo do jogo, ou a do tipo. */
+function boxOf(entity: ClientEntity): Box {
+  const type = entityTypeOf(entity.type)
+  const known = type === EntityType.vehicle ? vehicleBox(entity.model) : undefined
+  if (known !== undefined) return known
+  const [w, l, low, high] = BOXES[type]!
+  return [-w, -l, low, w, l, high]
 }
 
 interface Task {
@@ -38,6 +51,8 @@ interface RayHit extends Hit {
  * shape tests. O motor sozinho move o ped sem nada no caminho e responde que nenhum raio acerta nada.
  */
 export class Body {
+  readonly drawn: Drawn
+  readonly scene: Scene
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
@@ -59,6 +74,9 @@ export class Body {
     this.#client = client
     this.#world = client.world!
     this.#map = map
+    this.scene = new Scene(client)
+    this.drawn = new Drawn(client, this.scene)
+    missing(client)
     this.#controlsOf()
     this.#natives()
     const tick = this.#world.tick.bind(this.#world)
@@ -96,6 +114,8 @@ export class Body {
     const seconds = Math.min((now - this.#last) / 1000, 0.1)
     this.#last = now
     this.#seconds = seconds
+    this.drawn.turn()
+    this.scene.turn()
     const ped = this.#world.playerPed
     this.#previous = this.#controls
     this.#controls = this.#next
@@ -220,7 +240,7 @@ export class Body {
       const type = entityTypeOf(entity.type)
       const flag = type === EntityType.ped ? FLAG.ped : type === EntityType.vehicle ? FLAG.vehicle : FLAG.object
       if ((flags & flag) === 0) continue
-      const s = rayBox(entity, BOXES[type]!, from, d)
+      const s = rayBox(entity, boxOf(entity), from, d)
       if (s === undefined || s * length >= (best?.distance ?? Infinity)) continue
       best = {
         point: [from[0] + d[0] * s, from[1] + d[1] * s, from[2] + d[2] * s],
@@ -237,22 +257,7 @@ export class Body {
     const { natives } = this.#client
     const world = this.#world
     const entity = (handle: unknown) => world.byHandle(handle as number)
-    // O catálogo do motor dá como int todo parâmetro das natives que ele não implementa: um float chegaria
-    // como os bits dele. Por isso cada uma daqui diz os seus tipos.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const set = (name: string, result: ResultType, params: string, run: (...args: any[]) => unknown) => {
-      const native = natives.byName(name)
-      if (native === undefined) throw new Error(`o motor não conhece a native ${name}`)
-      natives.register({
-        name: native.name,
-        hash: native.hash,
-        result,
-        params: params === '' ? [] : params.split(', ').map(parseParam),
-        luaName: native.luaName,
-        aliases: native.aliases,
-        impl: (_ctx: NativeContext, ...args: unknown[]) => run(...args),
-      })
-    }
+    const set = setterOf(this.#client)
     const TO = 'float x, float y, float z'
     const SEGMENT = 'float x1, float y1, float z1, float x2, float y2, float z2'
     /** Roda `run` antes do que o motor já faz na native. */
@@ -364,7 +369,7 @@ export class Body {
 }
 
 /** Fração do segmento `from + s * d` em que ele entra na caixa da entidade. */
-function rayBox(entity: ClientEntity, [w, l, low, high]: readonly [number, number, number, number], from: Vec3, d: Vec3): number | undefined {
+function rayBox(entity: ClientEntity, [x0, y0, z0, x1, y1, z1]: Box, from: Vec3, d: Vec3): number | undefined {
   const m = entity.rotation
   // A inversa de uma rotação é a transposta.
   const local = (x: number, y: number, z: number): Vec3 => [
@@ -375,7 +380,7 @@ function rayBox(entity: ClientEntity, [w, l, low, high]: readonly [number, numbe
   const o = local(from[0] - entity.x, from[1] - entity.y, from[2] - entity.z)
   const v = local(...d)
   let [enter, leave] = [0, 1]
-  for (const [axis, min, max] of [[0, -w, w], [1, -l, l], [2, low, high]] as const) {
+  for (const [axis, min, max] of [[0, x0, x1], [1, y0, y1], [2, z0, z1]] as const) {
     if (Math.abs(v[axis]) < 1e-9) {
       if (o[axis] < min || o[axis] > max) return undefined
       continue
@@ -387,40 +392,105 @@ function rayBox(entity: ClientEntity, [w, l, low, high]: readonly [number, numbe
   return enter > leave ? undefined : enter
 }
 
-/** O que o desenho da planta precisa saber do mundo de um client. */
-export function describeWorld(engine: Engine, client: ResourceManager, name: string, players: ReadonlyMap<number, string>, map: GameMap, radius: number) {
+/** Cor de cada blip do jogo que os scripts mais usam, pelo número dela. */
+const BLIP_COLORS: Record<number, string> = {
+  0: '#fefefe', 1: '#e03232', 2: '#71cb71', 3: '#5db6e5', 4: '#fefefe', 5: '#eec64e', 6: '#c25050', 7: '#9c6eaf', 8: '#fe7ac3', 9: '#f59d79',
+  11: '#abedab', 17: '#ff8555', 18: '#a5dcff', 25: '#2a8b4a', 26: '#7ac3fe', 27: '#b36ef7', 29: '#475da5', 30: '#2f5c73', 38: '#2c6db8',
+  40: '#4c4c4c', 43: '#b0eeaf', 46: '#ecf029', 47: '#f59629', 48: '#f644a5', 49: '#c93e3e', 50: '#896ce2', 57: '#5db6e5', 59: '#e03232',
+  60: '#eec64e', 66: '#eec64e', 69: '#71cb71', 81: '#f59629',
+}
+
+const cm = (value: number) => Math.round(value * 100) / 100
+
+/**
+ * O que o desenho da planta precisa saber do mundo de um client. Quem já tem as paredes de perto daqui
+ * (`known`, o lugar que veio junto delas) não as recebe de novo.
+ */
+export function describeWorld(
+  engine: Engine,
+  client: ResourceManager,
+  { drawn, scene }: Body,
+  name: string,
+  players: ReadonlyMap<number, string>,
+  map: GameMap,
+  models: ModelNames,
+  radius: number,
+  known?: readonly number[],
+) {
   const world = client.world!
   const ped = world.playerPed
   const feet = ped.z - PED_HEIGHT
   const names = new Map([...world.players.values()].map(({ netId, name }) => [world.pedOf(netId), name]))
-  const KIND: Record<number, string> = { [EntityType.ped]: 'ped', [EntityType.vehicle]: 'vehicle', [EntityType.object]: 'object' }
-  const entities = [...world.entities].map((entity) => ({
-    type: KIND[entityTypeOf(entity.type)]!,
-    self: entity === ped,
-    x: entity.x,
-    y: entity.y,
-    heading: headingOf(entity.rotation),
-    name: entity === ped ? name : (names.get(entity) ?? (entity.plate.trim() || undefined)),
-  }))
+  const KIND: Record<number, 'ped' | 'vehicle' | 'object'> = { [EntityType.ped]: 'ped', [EntityType.vehicle]: 'vehicle', [EntityType.object]: 'object' }
+  const entities = [...world.entities].map((entity) => {
+    const type = KIND[entityTypeOf(entity.type)]!
+    return {
+      type,
+      self: entity === ped,
+      player: entity === ped || names.has(entity),
+      x: cm(entity.x),
+      y: cm(entity.y),
+      z: cm(entity.z),
+      heading: Math.round(headingOf(entity.rotation)),
+      box: boxOf(entity),
+      name: entity === ped ? name : (names.get(entity) ?? ''),
+      model: type === 'ped' ? '' : (models.of(entity.model) ?? ''),
+      plate: entity.plate.trim(),
+      hidden: !entity.visible || entity.alpha === 0,
+      dead: type === 'ped' && entity.health < 100,
+      inside: entity.vehicle !== undefined,
+    }
+  })
   // O que o servidor conhece e está longe demais para este client (fora do escopo do OneSync).
   const near = new Set([...world.entities].map((entity) => entity.objectId))
   for (const entity of engine.server.gameState?.entities ?? []) {
     if (near.has(entity.objectId)) continue
-    const [x, y] = fromSector(entity.state.position)
+    const [x, y, z] = fromSector(entity.state.position)
     const player = entity.type === NetObjType.player ? entity.owner && players.get(entity.owner.netId) : undefined
-    entities.push({ type: KIND[entityTypeOf(entity.type)]!, self: false, x: x!, y: y!, heading: 0, name: player ?? (entity.state.plate?.trim() || undefined) })
+    const type = KIND[entityTypeOf(entity.type)]!
+    entities.push({
+      type,
+      self: false,
+      player: player !== undefined,
+      x: cm(x!),
+      y: cm(y!),
+      z: cm(z!),
+      heading: 0,
+      box: (type === 'vehicle' ? vehicleBox(entity.state.model) : undefined) ?? [-0.5, -0.5, 0, 0.5, 0.5, 1],
+      name: player ?? '',
+      model: type === 'ped' ? '' : (models.of(entity.state.model) ?? ''),
+      plate: entity.state.plate?.trim() ?? '',
+      hidden: false,
+      dead: false,
+      inside: false,
+    })
   }
-  // O player por último: fica por cima.
-  entities.sort((a, b) => Number(a.self) - Number(b.self))
+  // Objetos por baixo, depois veículos e peds; o player por cima de todos.
+  const layer = { object: 0, vehicle: 1, ped: 2 }
+  entities.sort((a, b) => Number(a.self) - Number(b.self) || layer[a.type] - layer[b.type])
+  const nui = client.nui!
+  const at = [ped.x, ped.y, feet] as const
+  const seen = known?.length === 3 && Math.hypot(at[0] - known[0]!, at[1] - known[1]!) < 40 && Math.abs(at[2] - known[2]!) < 0.4
   return {
     x: ped.x,
     y: ped.y,
     z: ped.z,
     heading: headingOf(ped.rotation),
+    speed: Math.abs((ped.vehicle ?? ped).speed),
     time: Math.round(engine.clock.now),
     map: map.ground(ped.x, ped.y, ped.z) !== undefined,
+    fade: Math.round(world.screen.level(client.time()) * 100) / 100,
+    nui: { focus: nui.focused, cursor: nui.cursorShown },
     entities,
-    blips: [...world.blips.all].map((blip) => ({ x: blip.coords[0], y: blip.coords[1], name: blip.name ?? '' })),
-    ...map.plan(ped.x, ped.y, feet, radius),
+    blips: [...world.blips.all].map((blip) => ({
+      x: blip.coords[0],
+      y: blip.coords[1],
+      name: blip.name ?? '',
+      color: BLIP_COLORS[blip.colour] ?? '#ffd166',
+      radius: blip.shape.kind === 'radius' ? blip.shape.radius : 0,
+    })),
+    drawn: drawn.describe(),
+    scene: scene.describe(),
+    ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, feet, radius) } }),
   }
 }

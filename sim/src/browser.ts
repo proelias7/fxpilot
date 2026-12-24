@@ -6,12 +6,15 @@ import type { NuiFrame, NuiResponse } from '../engine/src/core/engine/index.ts'
 import page from './page/game.html?raw'
 import plan from './page/plan.js?raw'
 import root from './page/root.js?raw'
+import scene from './page/scene.js?raw'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
+import { NEAR, SCREEN as SIZE } from './drawn.ts'
+import type { InputEvent } from './input.ts'
+import { gameKey } from './keys.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
 
 /** A página raiz da NUI. No FiveM é nui://game/ui/root.html, esquema que só o navegador dele tem. */
 export const ROOT = 'https://cfx-nui-game/ui/root.html'
-const SIZE = { width: 1920, height: 1080 }
 /** Metros à volta do player que a planta carrega. */
 const RADIUS = 90
 
@@ -27,6 +30,10 @@ const FRAME_SCRIPT = `(() => {
   define('invokeNative', () => {})
   window.registerEpoxyHandler = () => {}
   define('sendEpoxyMessage', () => {})
+  // Atalhos do navegador (F5 recarrega, Ctrl+P imprime) não existem na NUI do jogo; os de edição ficam.
+  window.addEventListener('keydown', (event) => {
+    if (/^F\\d+$/.test(event.key) || (event.ctrlKey && !event.altKey && !/^[azyxcv]$/i.test(event.key) && event.key.length === 1)) event.preventDefault()
+  })
   if (window.parent !== window && window.parent === window.top) {
     const resource = window.name
     window.GetParentResourceName = () => resource
@@ -53,6 +60,14 @@ export function findBrowser(configured: string | undefined): string {
 }
 
 type Params = Record<string, unknown>
+
+const BUTTONS = ['left', 'middle', 'right']
+/** Atalhos de edição: num navegador sem janela, quem os executa é este comando, e não a tecla. */
+const EDITS: Record<string, string> = { a: 'selectAll', z: 'undo', y: 'redo', x: 'cut', c: 'copy' }
+/** Ctrl+W, T e N são do navegador, que não deixa a página impedi-los. */
+const RESERVED = /^2 Key[WTN]$/
+/** Sem ninguém pedindo a tela por este tempo, o navegador para de mandá-la. */
+const UNWATCHED = 5000
 
 /** Fecha o navegador que um simulador encerrado à força deixou na porta; o de qualquer outro programa fica. */
 export async function closeLeftover(port: number): Promise<void> {
@@ -96,6 +111,17 @@ export class Screen {
   /** A página da bridge carregou: é por ela que o fxpilot fala com o client. */
   readonly #bridge: Promise<void>
   #bridgeLoaded = () => {}
+  /** A tela das NUIs para a janela do fxpilot: o último quadro e quem espera o próximo. */
+  #frame: { readonly id: number; readonly png: Buffer } | undefined
+  #frames = 0
+  readonly #watchers = new Set<() => void>()
+  #casting = false
+  #idle: NodeJS.Timeout | undefined
+  /** Uma captura em curso põe a planta no fundo da página: os quadros dela não são da janela. */
+  #shot: Promise<unknown> = Promise.resolve()
+  #shooting = false
+  /** Teclas do jogo que estão seguradas. */
+  readonly #held = new Set<string>()
 
   private constructor(child: ChildProcess, socket: WebSocket, simulator: Simulator, client: Client) {
     this.#process = child
@@ -182,6 +208,8 @@ export class Screen {
     await this.#call('Page.enable')
     await this.#call('Page.addScriptToEvaluateOnNewDocument', { source: FRAME_SCRIPT })
     await this.#call('Emulation.setDeviceMetricsOverride', { ...SIZE, deviceScaleFactor: 1, mobile: false })
+    // Só as NUIs, sem fundo: a janela do fxpilot as desenha por cima da planta dela.
+    await this.#call('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } })
     await this.#call('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
     await this.#call('Page.navigate', { url: ROOT })
     for (let i = 0; i < 200; i++) {
@@ -202,6 +230,128 @@ export class Screen {
     nui.onMessage.connect((name, json) => tell({ type: 'message', name, json }))
     nui.onFrameFocus.connect((name, focused) => tell({ type: 'focus', name, focused }))
     nui.onZIndex.connect((name, zIndex) => tell({ type: 'zIndex', name, zIndex }))
+    // Uma NUI que abre com a tecla de andar segurada não deixa o player andando.
+    nui.onFocus.connect((focus) => {
+      if (focus && !nui.keepingInput) this.#release()
+    })
+  }
+
+  /** JPEG (base64) da tela inteira: as NUIs sobre a planta. */
+  shoot(): Promise<string> {
+    const shot = this.#shot.then(async () => {
+      this.#shooting = true
+      try {
+        await this.#call('Runtime.evaluate', { expression: '__scene(true)', awaitPromise: true })
+        const { data } = (await this.#call('Page.captureScreenshot', { format: 'jpeg', quality: 70 })) as { data: string }
+        return data
+      } finally {
+        await this.#call('Runtime.evaluate', { expression: '__scene(false)', awaitPromise: true }).catch(() => {})
+        this.#shooting = false
+      }
+    })
+    this.#shot = shot.catch(() => {})
+    return shot
+  }
+
+  /** O quadro das NUIs depois do `since`, em PNG com transparência; undefined se nada mudou em `patience` ms. */
+  async frame(since: number, patience: number): Promise<{ id: number; png: Buffer } | undefined> {
+    clearTimeout(this.#idle)
+    if (!this.#casting) {
+      this.#casting = true
+      await this.#call('Page.startScreencast', { format: 'png', everyNthFrame: 1 })
+    }
+    // Um id de outra tela (o simulador reiniciou) não vale aqui.
+    const news = () => this.#frame !== undefined && this.#frame.id !== since
+    if (!news()) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer)
+          this.#watchers.delete(done)
+          resolve()
+        }
+        const timer = setTimeout(done, patience)
+        this.#watchers.add(done)
+      })
+    }
+    clearTimeout(this.#idle)
+    this.#idle = setTimeout(() => {
+      if (this.#watchers.size > 0) return
+      this.#casting = false
+      this.#frame = undefined
+      this.#call('Page.stopScreencast').catch(() => {})
+    }, UNWATCHED)
+    return news() ? this.#frame : undefined
+  }
+
+  /** O mouse e o teclado de quem testa: as teclas vão para o jogo, ou para a NUI que tem o foco. */
+  async input(events: readonly InputEvent[]): Promise<void> {
+    const nui = this.#client.manager.nui!
+    const sent: Promise<unknown>[] = []
+    for (const event of events) {
+      if (event.type === 'release') this.#release()
+      else if (event.type === 'text') {
+        if (nui.focused) sent.push(this.#call('Input.insertText', { text: event.text }))
+      } else if ('code' in event) {
+        const down = event.type === 'keydown'
+        // A tecla que abre a NUI (F5, por exemplo) é do jogo: a página só recebe as seguintes.
+        const typing = nui.focused
+        const key = gameKey(event.code)
+        // A tecla solta sempre chega ao jogo: quem a segurava pode ter perdido o foco no meio.
+        if (key !== undefined && event.repeat !== true && (!down || !nui.focused || nui.keepingInput)) {
+          if (down) this.#held.add(key)
+          else this.#held.delete(key)
+          this.#simulator.key(this.#client, key, down)
+        }
+        if (typing && !RESERVED.test(`${event.modifiers & 3} ${event.code}`)) sent.push(this.#key(event, down))
+      } else {
+        nui.cursor = { x: Math.round(event.x), y: Math.round(event.y) }
+        if (nui.cursorShown) sent.push(this.#mouse(event))
+      }
+    }
+    this.#simulator.touch()
+    await Promise.all(sent)
+  }
+
+  #key({ key, code, keyCode, modifiers, repeat }: Extract<InputEvent, { type: 'keydown' | 'keyup' }>, down: boolean): Promise<unknown> {
+    // Alt (1) e Ctrl (2) juntos são o AltGr, que escreve.
+    const shortcut = (modifiers & 3) !== 0 && (modifiers & 3) !== 3
+    const text = key === 'Enter' ? '\r' : key.length === 1 && !shortcut ? key : undefined
+    const command = (modifiers & 3) === 2 ? EDITS[key.toLowerCase()] : undefined
+    return this.#call('Input.dispatchKeyEvent', {
+      type: !down ? 'keyUp' : text === undefined ? 'rawKeyDown' : 'keyDown',
+      key,
+      code,
+      modifiers,
+      windowsVirtualKeyCode: keyCode,
+      nativeVirtualKeyCode: keyCode,
+      autoRepeat: repeat === true,
+      ...(down && text !== undefined ? { text } : {}),
+      ...(down && command !== undefined ? { commands: [command] } : {}),
+    })
+  }
+
+  #mouse({ type, x, y, button = 0, buttons = 0, clicks = 1, dx = 0, dy = 0 }: Extract<InputEvent, { x: number }>): Promise<unknown> {
+    const kind = { move: 'mouseMoved', down: 'mousePressed', up: 'mouseReleased', wheel: 'mouseWheel' }[type]
+    return this.#call('Input.dispatchMouseEvent', {
+      type: kind,
+      x,
+      y,
+      buttons,
+      ...(type === 'move' ? {} : type === 'wheel' ? { deltaX: dx, deltaY: dy } : { button: BUTTONS[button] ?? 'none', clickCount: clicks }),
+    })
+  }
+
+  /** Solta o que estiver segurado: a janela perdeu o teclado. */
+  #release(): void {
+    for (const key of this.#held) this.#simulator.key(this.#client, key, false)
+    this.#held.clear()
+  }
+
+  #cast({ data, sessionId }: { data: string; sessionId: number }): void {
+    this.#call('Page.screencastFrameAck', { sessionId }).catch(() => {})
+    if (this.#shooting) return
+    this.#frame = { id: ++this.#frames, png: Buffer.from(data, 'base64') }
+    for (const watcher of [...this.#watchers]) watcher()
   }
 
   /** JPEG (base64) do cenário simulado, sem a NUI. */
@@ -215,6 +365,7 @@ export class Screen {
   }
 
   close(): void {
+    clearTimeout(this.#idle)
     this.#socket.close()
     this.#process.kill()
   }
@@ -222,6 +373,7 @@ export class Screen {
   #closed(): void {
     for (const { reject } of this.#calls.values()) reject(new Error('o navegador do simulador fechou'))
     this.#calls.clear()
+    for (const watcher of [...this.#watchers]) watcher()
   }
 
   #call(method: string, params: Params = {}): Promise<Params> {
@@ -257,6 +409,8 @@ export class Screen {
       this.#calls.delete(message.id)
       if (message.error !== undefined) call?.reject(new Error(message.error.message))
       else call?.resolve(message.result ?? {})
+    } else if (message.method === 'Page.screencastFrame') {
+      this.#cast(message.params as unknown as { data: string; sessionId: number })
     } else if (message.method === 'Page.frameNavigated') {
       const { url } = (message.params as { frame: { url: string } }).frame
       if (url.startsWith('https://cfx-nui-agent_bridge/')) this.#bridgeLoaded()
@@ -278,9 +432,9 @@ export class Screen {
       })
     if (url.host === 'cfx-nui-game') {
       if (url.pathname === '/ui/root.html') return void (await fulfill(200, HTML, page))
-      if (url.pathname === '/ui/root.js') return void (await fulfill(200, SCRIPT, `${plan.replaceAll('export function', 'function')}\n${root}`))
+      if (url.pathname === '/ui/root.js') return void (await fulfill(200, SCRIPT, [plan, scene, root].join('\n').replaceAll('export function', 'function')))
       if (url.pathname === '/ui/world.json') {
-        return void (await fulfill(200, [{ name: 'Content-Type', value: 'application/json' }], JSON.stringify(this.#simulator.world(this.#client, RADIUS))))
+        return void (await fulfill(200, [{ name: 'Content-Type', value: 'application/json' }], JSON.stringify({ ...this.#simulator.world(this.#client, RADIUS), scale: NEAR })))
       }
       if (url.pathname.endsWith('/jquery.js')) return void (await fulfill(200, SCRIPT, jquery))
       return void (await fulfill(404, [], ''))

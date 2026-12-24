@@ -1,7 +1,7 @@
 import { getMapTile } from "./api";
 
-/** Pedidos ao mesmo tempo: o navegador abre 6 conexões por servidor, e o estado do mundo precisa de uma livre. */
-const PARALLEL = 4;
+/** Pedidos ao mesmo tempo: o navegador abre 6 conexões por servidor, e o mundo, a tela das NUIs e o teclado do simulador precisam das deles. */
+const PARALLEL = 2;
 /** Quadro que falhou tenta de novo depois deste tempo, que dobra até o máximo. */
 const RETRY = 1_000;
 const RETRY_MAX = 30_000;

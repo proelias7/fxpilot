@@ -97,6 +97,7 @@ const wire = new Wire(
       clock_ms: Math.round(simulator.engine.clock.now),
       skipped_ms: Math.round(simulator.skipped),
       start: { ...simulator.started, seedErrors: simulator.started.seedErrors.slice(0, 20) },
+      notes: simulator.notes.cursor,
       map: { files: simulator.map.report.files.length, unreadable: simulator.map.unreadable, triangles: simulator.map.report.triangles, ms: simulator.map.report.ms },
       memory_mb: Math.round(process.memoryUsage().rss / 1048576),
     }),
@@ -108,6 +109,7 @@ const wire = new Wire(
       return joined
     },
     disconnect: leave,
+    screen: (player) => screens.get(player),
     shutdown,
   },
   settings.token,

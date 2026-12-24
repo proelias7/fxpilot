@@ -42,7 +42,11 @@ function __sim(events) {
 async function draw() {
   const world = await (await fetch('world.json')).json()
   const g = canvas.getContext('2d')
-  drawWorld(g, world, 14)
+  const screen = { x: 0, y: 0, width: canvas.width, height: canvas.height }
+  // A câmera de um script mostra o personagem (ou o carro) dela no lugar da vista de cima.
+  if (world.scene) drawScene(g, world.scene, screen)
+  else drawWorld(g, world, world.scale)
+  drawHud(g, world, screen)
   drawStatus(g, world)
 }
 
@@ -52,6 +56,10 @@ async function __picture() {
   return canvas.toDataURL('image/jpeg', 0.8)
 }
 
-// Fundo da captura da NUI: não precisa acompanhar cada passo.
-setInterval(() => void draw().catch(() => {}), 1000)
-void draw().catch(() => {})
+/** Põe a planta atrás das NUIs, ou tira: ela só aparece nas capturas. */
+async function __scene(on) {
+  if (on) await draw()
+  canvas.hidden = !on
+  // Sem janela o próximo quadro pode demorar: não espera para sempre por ele.
+  await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), new Promise((done) => setTimeout(done, 200))])
+}

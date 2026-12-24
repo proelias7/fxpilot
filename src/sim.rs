@@ -36,6 +36,15 @@ pub enum Env {
     Sim,
 }
 
+/// Como a janela está mostrando a planta.
+#[derive(Deserialize, Default)]
+pub struct View {
+    /// Pixels por metro, numa tela de 1920 x 1080.
+    scale: Option<f64>,
+    /// x,y,z do lugar das paredes que ela já recebeu.
+    known: Option<String>,
+}
+
 /// O que enche o banco simulado.
 #[derive(Default)]
 pub struct Seed {
@@ -114,9 +123,22 @@ impl Simulator {
         }
     }
 
-    /// O que está em volta do player, para a planta 2D da interface; null se ele não entrou.
-    pub async fn world(&self, player: Player) -> Result<Value> {
-        self.bridge()?.sim("world", &json!({ "player": player.number(), "radius": 200 })).await
+    /// O que está em volta do player, para a planta 2D da interface; null se ele não entrou. `view` traz a escala
+    /// da janela e o lugar das paredes que ela já tem.
+    pub async fn world(&self, player: Player, view: &View) -> Result<Value> {
+        let known: Option<Vec<f64>> = view.known.as_deref().map(|k| k.split(',').filter_map(|n| n.parse().ok()).collect());
+        let body = json!({ "player": player.number(), "radius": 200, "scale": view.scale, "known": known });
+        self.bridge()?.sim("world", &body).await
+    }
+
+    /// O próximo quadro das NUIs do player depois do `since` (veja Bridge::sim_screen).
+    pub async fn screen(&self, player: Player, since: u32) -> Result<Vec<u8>> {
+        self.bridge()?.sim_screen(&json!({ "player": player.number(), "since": since })).await
+    }
+
+    /// Mouse e teclado de quem testa pela janela.
+    pub async fn input(&self, player: Player, events: &Value) -> Result<Value> {
+        self.bridge()?.sim("input", &json!({ "player": player.number(), "events": events })).await
     }
 
     pub async fn connect(&self, player: Player) -> Result<Value> {

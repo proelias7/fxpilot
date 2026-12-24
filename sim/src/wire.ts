@@ -1,6 +1,8 @@
 import { createSocket, type Socket } from 'node:dgram'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
+import type { Screen } from './browser.ts'
+import type { InputEvent } from './input.ts'
 import type { Simulator } from './simulator.ts'
 
 /** O que o fxpilot pede ao simulador além do que pediria a um servidor de verdade. */
@@ -8,6 +10,7 @@ export interface Control {
   status(): unknown
   connect(player: number): Promise<unknown>
   disconnect(player: number): unknown
+  screen(player: number): Screen | undefined
   shutdown(): void
 }
 
@@ -80,6 +83,14 @@ export class Wire {
     if (url.pathname.startsWith('/sim/')) {
       if (request.headers['x-agent-token'] !== this.#token) return void response.writeHead(403).end()
       const args = (body.length === 0 ? {} : JSON.parse(body.toString('utf8'))) as Record<string, unknown>
+      if (url.pathname === '/sim/screen') {
+        const frame = await this.#control.screen(Number(args.player ?? 1))?.frame(Number(args.since ?? 0), 4000)
+        if (frame === undefined) return void response.writeHead(204).end()
+        // O número do quadro vai na frente dele, em 4 bytes.
+        const id = Buffer.alloc(4)
+        id.writeUInt32LE(frame.id)
+        return void response.writeHead(200, { 'content-type': 'application/octet-stream' }).end(Buffer.concat([id, frame.png]))
+      }
       return json(response, await this.#command(url.pathname.slice('/sim/'.length), args))
     }
     this.#resource(request, response, body)
@@ -102,7 +113,18 @@ export class Wire {
         return map.report
       case 'world': {
         const client = clients.get(player)
-        return client === undefined ? null : this.#simulator.world(client, Math.min(300, Number(args.radius) || 90))
+        if (client === undefined) return null
+        const { drawn } = client.body
+        if (Number(args.scale) > 0) drawn.scale = Math.max(4, Math.min(100, Number(args.scale)))
+        return this.#simulator.world(client, Math.min(300, Number(args.radius) || 90), args.known as number[] | undefined)
+      }
+      case 'input':
+        await this.#control.screen(player)?.input(args.events as InputEvent[])
+        return { ok: true }
+      case 'shoot': {
+        const screen = this.#control.screen(player)
+        if (screen === undefined) throw new Error(`o player ${player} não está no simulador`)
+        return { data: await screen.shoot() }
       }
       case 'coords': {
         const radius = Math.min(50, Number(args.radius) || 15)
@@ -116,8 +138,9 @@ export class Wire {
         }
       }
       case 'logs': {
-        const log = args.source === 'server' ? this.#simulator.serverLog : clients.get(player)?.log
-        return log?.since(Number(args.since ?? 0)) ?? { lines: [], cursor: 0 }
+        const { serverLog, notes } = this.#simulator
+        const log = args.source === 'server' ? serverLog : args.source === 'notes' ? notes : clients.get(player)?.log
+        return log?.since(Number(args.since ?? 0), args.colored === true) ?? { lines: [], cursor: 0 }
       }
       case 'db_query':
         return database.query(String(args.sql))
