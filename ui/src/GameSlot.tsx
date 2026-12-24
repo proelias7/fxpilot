@@ -94,6 +94,7 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
     };
     const observer = new ResizeObserver(schedule);
     observer.observe(areaRef.current!);
+    window.addEventListener("resize", schedule);
     const win = getCurrentWindow();
     const off = [win.onMoved(schedule), win.onResized(schedule)];
     // O FiveM mexe na própria janela ao trocar o modo de vídeo; conferir a cada segundo traz o game de volta ao palco.
@@ -103,6 +104,7 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
       clearInterval(watch);
       cancelAnimationFrame(frame);
       observer.disconnect();
+      window.removeEventListener("resize", schedule);
       off.forEach((p) => p.then((f) => f()));
     };
   }, [docked, place]);

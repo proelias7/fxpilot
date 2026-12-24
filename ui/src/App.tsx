@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Action, DaemonDown, DrawingEnded, Env, Mode, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
+import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
 import GameSlot from "./GameSlot";
 import SimSlot from "./SimSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
@@ -18,16 +18,19 @@ const MODES: { id: Mode; label: string; title: string }[] = [
   { id: "game", label: "Game", title: "The real database, server and FiveM" },
 ];
 
-const SOURCES: { id: Source; label: string; empty: string }[] = [
-  { id: "server", label: "Server", empty: "No lines yet. The full log shows up when fxpilot starts the server." },
+type SourceTab = { id: Source; label: string; empty: string };
+
+const SERVER_SOURCE: SourceTab = { id: "server", label: "Server", empty: "No lines yet. The full log shows up when fxpilot starts the server." };
+
+const SOURCES_1: SourceTab[] = [
   { id: "client", label: "Client", empty: "No lines. This log comes from the FiveM log file; open the game to start." },
   { id: "nui", label: "NUI", empty: "No console messages. They show up once the game is inside the server." },
 ];
 
 // Abas do jogador 2: só aparecem com ele aberto.
-const SOURCES_2: typeof SOURCES = [
-  { id: "client2", label: "Client 2", empty: "No lines. This log comes from the log file of the second FiveM." },
-  { id: "nui2", label: "NUI 2", empty: "No console messages. They show up once player 2 is inside the server." },
+const SOURCES_2: SourceTab[] = [
+  { id: "client2", label: "Client", empty: "No lines. This log comes from the log file of the second FiveM." },
+  { id: "nui2", label: "NUI", empty: "No console messages. They show up once player 2 is inside the server." },
 ];
 
 // Com o simulador, as mesmas abas mostram os logs dele.
@@ -44,9 +47,36 @@ const MAIN = ["db", "server", "client"] as const;
 
 const MAX_LINES = 3000;
 
-// Divisória entre o preview e o console: altura da parte de cima em % da janela e mínimo, em px, de cada lado.
-const SPLIT_DEFAULT = 58;
-const SPLIT_MIN_PX = 150;
+/** De que lado do preview fica o painel de logs. */
+type Dock = "bottom" | "left" | "right";
+const DOCKS: { id: Dock; label: string; icon: string }[] = [
+  { id: "left", label: "Logs on the left", icon: "M2.5 3.5h4v9h-4z" },
+  { id: "bottom", label: "Logs at the bottom", icon: "M2.5 9h11v3.5h-11z" },
+  { id: "right", label: "Logs on the right", icon: "M9.5 3.5h4v9h-4z" },
+];
+
+// Divisória entre o preview e os logs: tamanho do preview em % da janela, e o mínimo, em px, de cada lado. Embaixo
+// conta a altura; na lateral, a largura.
+const SPLITS = {
+  bottom: { key: "split", initial: 58, preview: 150, logs: 150 },
+  side: { key: "splitSide", initial: 62, preview: 340, logs: 290 },
+};
+type Edge = keyof typeof SPLITS;
+
+// Arrastando o painel de logs: quanto o ponteiro anda até valer, e a que fração da janela de uma borda ele encaixa nela.
+const DRAG_PX = 6;
+const DRAG_TOWARDS_PX = 40;
+const DRAG_ZONE = 0.35;
+
+/** A borda da janela para onde o painel está sendo levado; undefined = nenhuma ainda. */
+function dockAt(area: DOMRect, from: { x: number; y: number }, to: { x: number; y: number }): Dock | undefined {
+  const edges: { dock: Dock; far: number; moved: number }[] = [
+    { dock: "left", far: (to.x - area.left) / area.width, moved: from.x - to.x },
+    { dock: "right", far: (area.right - to.x) / area.width, moved: to.x - from.x },
+    { dock: "bottom", far: (area.bottom - to.y) / area.height, moved: to.y - from.y },
+  ];
+  return edges.filter((e) => e.far < DRAG_ZONE && e.moved > DRAG_TOWARDS_PX).sort((a, b) => a.far - b.far)[0]?.dock;
+}
 
 const isError = (line: string) => /error|exception|traceback|failed/i.test(line);
 
@@ -135,22 +165,67 @@ export default function App() {
     setLogsOpen(!logsOpen);
   };
 
-  const appRef = useRef<HTMLDivElement>(null);
+  const [dock, setDock] = useState<Dock>(() => DOCKS.find((d) => d.id === localStorage.getItem("logsDock"))?.id ?? "bottom");
+  const edge: Edge = dock === "bottom" ? "bottom" : "side";
+  const panesRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
-  // Distância entre o ponteiro e a borda da área de cima no início do arraste; null = parado.
+  // Distância entre o ponteiro e a borda do preview no início do arraste; null = parado.
   const grab = useRef<number | null>(null);
-  const [split, setSplit] = useState(() => Number(localStorage.getItem("split")) || SPLIT_DEFAULT);
-  useEffect(() => localStorage.setItem("split", String(split)), [split]);
+  const [splits, setSplits] = useState<Record<Edge, number>>(() => ({
+    bottom: Number(localStorage.getItem(SPLITS.bottom.key)) || SPLITS.bottom.initial,
+    side: Number(localStorage.getItem(SPLITS.side.key)) || SPLITS.side.initial,
+  }));
+  const split = splits[edge];
+  const limits = SPLITS[edge];
+  const setSplit = (percent: number) => setSplits((old) => ({ ...old, [edge]: percent }));
+  useEffect(() => localStorage.setItem(limits.key, String(split)), [limits.key, split]);
+  useEffect(() => {
+    localStorage.setItem("logsDock", dock);
+    // De um lado para o outro o preview muda de lugar sem mudar de tamanho: avisa quem segue a posição dele.
+    window.dispatchEvent(new Event("resize"));
+  }, [dock]);
+
+  const sizeOf = (el: HTMLElement) => (dock === "bottom" ? el.offsetHeight : el.offsetWidth);
+  // Posição do ponteiro no sentido em que o preview cresce.
+  const along = (e: React.PointerEvent) => (dock === "bottom" ? e.clientY : dock === "right" ? e.clientX : -e.clientX);
   const resizeTo = (px: number) => {
-    const total = appRef.current!.clientHeight;
-    const max = Math.max(SPLIT_MIN_PX, total - SPLIT_MIN_PX);
-    setSplit((Math.min(max, Math.max(SPLIT_MIN_PX, px)) / total) * 100);
+    const total = sizeOf(panesRef.current!);
+    const max = Math.max(limits.preview, total - limits.logs);
+    setSplit((Math.min(max, Math.max(limits.preview, px)) / total) * 100);
   };
   const onSplitKey = (e: React.KeyboardEvent) => {
-    const step = { ArrowUp: -24, ArrowDown: 24 }[e.key];
-    if (!step) return;
+    const [shrink, grow] = { bottom: ["ArrowUp", "ArrowDown"], right: ["ArrowLeft", "ArrowRight"], left: ["ArrowRight", "ArrowLeft"] }[dock];
+    if (e.key !== shrink && e.key !== grow) return;
     e.preventDefault();
-    resizeTo(workspaceRef.current!.offsetHeight + step);
+    resizeTo(sizeOf(workspaceRef.current!) + (e.key === grow ? 24 : -24));
+  };
+
+  // Arrastar a barra dos logs leva o painel para outra borda. Ele muda de lugar já durante o arraste: a janela do
+  // game fica por cima de tudo e esconderia uma marca de onde soltar.
+  const [dragging, setDragging] = useState(false);
+  const onBarDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.target as Element).closest("input, label")) return;
+    const bar = e.currentTarget;
+    const from = { x: e.clientX, y: e.clientY };
+    let started = false;
+    const over = new AbortController();
+    const move = (m: PointerEvent) => {
+      if (!started) {
+        if (Math.hypot(m.clientX - from.x, m.clientY - from.y) < DRAG_PX) return;
+        // Só agora: capturado desde o início, o ponteiro não clicaria nas abas.
+        bar.setPointerCapture(m.pointerId);
+        started = true;
+        setDragging(true);
+      }
+      setDock(dockAt(panesRef.current!.getBoundingClientRect(), from, { x: m.clientX, y: m.clientY }) ?? dock);
+    };
+    const end = () => {
+      over.abort();
+      setDragging(false);
+    };
+    // Na janela, e não na barra: um puxão rápido sai dela antes do primeiro movimento.
+    window.addEventListener("pointermove", move, { signal: over.signal });
+    for (const type of ["pointerup", "pointercancel", "blur"]) window.addEventListener(type, end, { signal: over.signal });
   };
 
   const logRef = useRef<HTMLDivElement>(null);
@@ -235,11 +310,18 @@ export default function App() {
   });
 
   useLayoutEffect(() => {
-    if (follow && logRef.current) {
+    if (!follow) return;
+    const el = logRef.current!;
+    const toEnd = () => {
       autoScroll.current = true;
-      logRef.current.scrollTop = logRef.current.scrollHeight;
-    }
-  }, [shown.length, follow, source, split]);
+      el.scrollTop = el.scrollHeight;
+    };
+    toEnd();
+    // Noutra largura as linhas quebram em outro lugar, e o fim do log muda.
+    const observer = new ResizeObserver(toEnd);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shown.length, follow, source]);
 
   const run = async (target: Target, action: Action) => {
     setBusy(target);
@@ -321,7 +403,10 @@ export default function App() {
   // O lugar do jogador 2 aparece já ao abrir, antes de o FiveM dele responder.
   const showPlayer2 = player2Up || starting2;
   const logs2 = env === "sim" ? !!status?.sim?.players?.includes(2) : player2Up;
-  const sources = logs2 || SOURCES_2.some((x) => x.id === source) ? [...SOURCES, ...SOURCES_2] : SOURCES;
+  // O servidor é um só; Client e NUI são de cada jogador, e ficam no bloco dele.
+  const playerTabs: { player: Player; tabs: SourceTab[] }[] = [{ player: 1, tabs: SOURCES_1 }];
+  if (logs2 || SOURCES_2.some((x) => x.id === source)) playerTabs.push({ player: 2, tabs: SOURCES_2 });
+  const current = [SERVER_SOURCE, ...SOURCES_1, ...SOURCES_2].find((x) => x.id === source)!;
   const simUp = known?.sim?.running ?? false;
   const inSim = known?.sim?.players?.includes(1) ?? false;
   const allUp = !!known && MAIN.every((id) => known[id].running);
@@ -350,7 +435,7 @@ export default function App() {
   };
 
   return (
-    <div className="app" ref={appRef}>
+    <div className="app">
       <UpdateBar status={status} />
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
@@ -367,153 +452,176 @@ export default function App() {
         </p>
       )}
 
-      {/* Parte de cima: estados na lateral esquerda, preview do game à direita; logs embaixo, na largura toda. */}
-      <div
-        className="workspace"
-        ref={workspaceRef}
-        data-full={logsOpen ? undefined : ""}
-        style={logsOpen ? { flexBasis: `clamp(${SPLIT_MIN_PX}px, ${split}%, calc(100% - ${SPLIT_MIN_PX}px))` } : undefined}
-      >
-        <aside className="side" aria-label="Processes">
-          <div className="modes" role="group" aria-label="Mode">
-            {MODES.map((m) => {
-              // O que ficou rodando no outro modo não pode sumir de vista.
-              const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
-              return (
-                <button key={m.id} aria-pressed={mode === m.id} disabled={!known} onClick={() => switchMode(m.id)} title={left ? `${m.title}. Still running` : m.title}>
-                  {m.label}
-                  {left && <span className="dot" role="img" aria-label="Still running" />}
-                </button>
-              );
-            })}
-          </div>
-          <ul className="procs">
-            {headless ? (
-              <>
-                <ProcRow label="Server" state={!known ? undefined : simUp ? "simulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
-                <ProcRow label="Simulator" state={!known ? undefined : inSim ? "player 1 inside" : "stopped"} up={inSim} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("player", a)} />
-              </>
-            ) : (
-              PROCS.map(({ id, label }) => {
-                const p = known?.[id];
-                // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
-                const state = p && (!p.running ? "stopped" : p.owned || !["db", "server"].includes(id) ? "running" : "running, external");
-                // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
-                const waitsPlayer1 = id === "client2" && !player1Up;
-                return <ProcRow key={id} label={label} state={state} up={p?.running ?? false} offline={!!offline} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)} />;
-              })
-            )}
-          </ul>
-          <div className="side-actions">
-            <button className="btn" disabled={busy !== null || !known} onClick={() => (headless ? runSim : run)("all", everyUp ? "restart" : "start")}>
-              {busy ? "Please wait…" : everyUp ? "Restart all" : "Start all"}
-            </button>
-            <button className="btn" disabled={busy !== null || !(headless ? simUp : anyUp)} onClick={() => (headless ? runSim : run)("all", "stop")}>
-              Stop all
-            </button>
-            {!headless && (
-              <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
-                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
-                  <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
-                  <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
-                </svg>
-                Database
-              </button>
-            )}
-          </div>
-        </aside>
-
-        <main className="stage">
-          <div className="slots">
-            {headless && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
-            {!headless && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
-            {!headless && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
-          </div>
-        </main>
-      </div>
-
-      {logsOpen && (
+      <div className="panes" ref={panesRef} data-dock={dock}>
+        {/* Estados e preview do game de um lado da divisória; os logs do outro, embaixo ou numa das laterais. */}
         <div
-          className="splitter"
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="Resize preview and console"
-          aria-valuenow={Math.round(split)}
-          tabIndex={0}
-          title="Drag to resize, double-click to reset"
-          onPointerDown={(e) => {
-            if (e.button !== 0) return;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            grab.current = e.clientY - workspaceRef.current!.offsetHeight;
-          }}
-          onPointerMove={(e) => grab.current !== null && resizeTo(e.clientY - grab.current)}
-          onLostPointerCapture={() => (grab.current = null)}
-          onDoubleClick={() => setSplit(SPLIT_DEFAULT)}
-          onKeyDown={onSplitKey}
-        />
-      )}
-
-      <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""}>
-        <div className="logs-bar">
-          <button className="collapse" onClick={toggleLogs} aria-expanded={logsOpen} aria-controls="log-body" title={logsOpen ? "Collapse logs" : "Expand logs"}>
-            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
-              <path d="M4 6l4 4 4-4" />
-            </svg>
-            <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
-          </button>
-          <div className="tabs" role="tablist">
-            {sources.map((s) => (
-              <button key={s.id} role="tab" aria-selected={source === s.id} className="tab" onClick={() => setSource(s.id)}>
-                {s.label}
-              </button>
-            ))}
-          </div>
-          <input className="filter" type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
-          <label className="check">
-            <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
-            Errors only{errorCount > 0 && <span className="count">{errorCount}</span>}
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
-            Follow
-          </label>
-          <button className="link" onClick={() => setLines([])} disabled={!lines.length}>
-            Clear
-          </button>
-        </div>
-        <div
-          id="log-body"
-          hidden={!logsOpen}
-          className="log"
-          ref={logRef}
-          role="log"
-          tabIndex={0}
-          onScroll={(e) => {
-            if (autoScroll.current) return void (autoScroll.current = false);
-            const el = e.currentTarget;
-            const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-            if (atEnd !== follow) setFollow(atEnd);
-          }}
+          className="workspace"
+          ref={workspaceRef}
+          data-full={logsOpen ? undefined : ""}
+          style={logsOpen ? { flexBasis: `clamp(${limits.preview}px, ${split}%, calc(100% - ${limits.logs}px))` } : undefined}
         >
-          {shown.length === 0 ? (
-            <p className="log-empty">{lines.length ? "No lines match the filter." : env === "sim" ? EMPTY_SIM[source] : sources.find((s) => s.id === source)!.empty}</p>
-          ) : (
-            shown.map((line, i) => <Line key={i} raw={line} />)
-          )}
+          <aside className="side" aria-label="Processes">
+            <div className="modes" role="group" aria-label="Mode">
+              {MODES.map((m) => {
+                // O que ficou rodando no outro modo não pode sumir de vista.
+                const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
+                return (
+                  <button key={m.id} aria-pressed={mode === m.id} disabled={!known} onClick={() => switchMode(m.id)} title={left ? `${m.title}. Still running` : m.title}>
+                    {m.label}
+                    {left && <span className="dot" role="img" aria-label="Still running" />}
+                  </button>
+                );
+              })}
+            </div>
+            <ul className="procs">
+              {headless ? (
+                <>
+                  <ProcRow label="Server" state={!known ? undefined : simUp ? "simulated" : "stopped"} up={simUp} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("server", a)} />
+                  <ProcRow label="Simulator" state={!known ? undefined : inSim ? "player 1 inside" : "stopped"} up={inSim} offline={!!offline} busy={busy !== null} onRun={(a) => runSim("player", a)} />
+                </>
+              ) : (
+                PROCS.map(({ id, label }) => {
+                  const p = known?.[id];
+                  // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
+                  const state = p && (!p.running ? "stopped" : p.owned || !["db", "server"].includes(id) ? "running" : "running, external");
+                  // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
+                  const waitsPlayer1 = id === "client2" && !player1Up;
+                  return <ProcRow key={id} label={label} state={state} up={p?.running ?? false} offline={!!offline} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)} />;
+                })
+              )}
+            </ul>
+            <div className="side-actions">
+              <button className="btn" disabled={busy !== null || !known} onClick={() => (headless ? runSim : run)("all", everyUp ? "restart" : "start")}>
+                {busy ? "Please wait…" : everyUp ? "Restart all" : "Start all"}
+              </button>
+              <button className="btn" disabled={busy !== null || !(headless ? simUp : anyUp)} onClick={() => (headless ? runSim : run)("all", "stop")}>
+                Stop all
+              </button>
+              {!headless && (
+                <button className="btn wide" disabled={!known?.db.running} onClick={openEditor} title="Opens HeidiSQL already connected to the server database">
+                  <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
+                    <ellipse cx="8" cy="3.8" rx="5" ry="1.9" />
+                    <path d="M3 3.8v8.4c0 1 2.2 1.9 5 1.9s5-.9 5-1.9V3.8M3 8c0 1 2.2 1.9 5 1.9S13 9 13 8" />
+                  </svg>
+                  Database
+                </button>
+              )}
+            </div>
+          </aside>
+
+          <main className="stage">
+            <div className="slots">
+              {headless && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
+              {!headless && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
+              {!headless && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
+            </div>
+          </main>
         </div>
-        {logsOpen && (source === "server" || isClientLog) && (
-          <form className="command" onSubmit={submitCommand}>
-            <span aria-hidden="true">&gt;</span>
-            <input
-              value={command}
-              onChange={(e) => setCommand(e.target.value)}
-              placeholder={`${commandName} ${source === "server" ? "(e.g. ensure panel)" : "like F8 (e.g. panel)"}`}
-              aria-label={commandName}
-              spellCheck={false}
-            />
-          </form>
+
+        {logsOpen && (
+          <div
+            className="splitter"
+            role="separator"
+            aria-orientation={dock === "bottom" ? "horizontal" : "vertical"}
+            aria-label="Resize preview and console"
+            aria-valuenow={Math.round(split)}
+            tabIndex={0}
+            title="Drag to resize, double-click to reset"
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              grab.current = along(e) - sizeOf(workspaceRef.current!);
+            }}
+            onPointerMove={(e) => grab.current !== null && resizeTo(along(e) - grab.current)}
+            onLostPointerCapture={() => (grab.current = null)}
+            onDoubleClick={() => setSplit(limits.initial)}
+            onKeyDown={onSplitKey}
+          />
         )}
-      </section>
+
+        <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""} data-dragging={dragging || undefined}>
+          <div className="logs-bar" onPointerDown={onBarDown}>
+            <span className="grip" title="Drag to move the logs to the left, right or bottom" aria-hidden="true" />
+            <button className="collapse" onClick={toggleLogs} aria-expanded={logsOpen} aria-controls="log-body" title={logsOpen ? "Collapse logs" : "Expand logs"}>
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
+                <path d="M4 6l4 4 4-4" />
+              </svg>
+              <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
+            </button>
+            <div className="tabs" role="tablist">
+              <button role="tab" aria-selected={source === "server"} className="tab" data-owner="server" onClick={() => setSource("server")}>
+                {SERVER_SOURCE.label}
+              </button>
+              {playerTabs.map(({ player, tabs }) => (
+                <div key={player} className="tab-group" role="presentation" data-owner={`player${player}`}>
+                  <span className="tab-owner" aria-hidden="true">
+                    Player {player}
+                  </span>
+                  {tabs.map((s) => (
+                    <button key={s.id} role="tab" aria-selected={source === s.id} aria-label={`${s.label}, player ${player}`} className="tab" onClick={() => setSource(s.id)}>
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+            <input className="filter" type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <label className="check">
+              <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
+              Errors only{errorCount > 0 && <span className="count">{errorCount}</span>}
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
+              Follow
+            </label>
+            <button className="link" onClick={() => setLines([])} disabled={!lines.length}>
+              Clear
+            </button>
+            <div className="docks" role="group" aria-label="Logs position">
+              {DOCKS.map((d) => (
+                <button key={d.id} aria-pressed={dock === d.id} aria-label={d.label} title={d.label} onClick={() => setDock(d.id)}>
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" />
+                    <path d={d.icon} fill="currentColor" />
+                  </svg>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div
+            id="log-body"
+            hidden={!logsOpen}
+            className="log"
+            ref={logRef}
+            role="log"
+            tabIndex={0}
+            onScroll={(e) => {
+              if (autoScroll.current) return void (autoScroll.current = false);
+              const el = e.currentTarget;
+              const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+              if (atEnd !== follow) setFollow(atEnd);
+            }}
+          >
+            {shown.length === 0 ? (
+              <p className="log-empty">{lines.length ? "No lines match the filter." : env === "sim" ? EMPTY_SIM[source] : current.empty}</p>
+            ) : (
+              shown.map((line, i) => <Line key={i} raw={line} />)
+            )}
+          </div>
+          {logsOpen && (source === "server" || isClientLog) && (
+            <form className="command" onSubmit={submitCommand}>
+              <span aria-hidden="true">&gt;</span>
+              <input
+                value={command}
+                onChange={(e) => setCommand(e.target.value)}
+                placeholder={`${commandName} ${source === "server" ? "(e.g. ensure panel)" : "like F8 (e.g. panel)"}`}
+                aria-label={commandName}
+                spellCheck={false}
+              />
+            </form>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

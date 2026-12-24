@@ -12,6 +12,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - Tool `coords_check`: diz se uma coordenada está livre, na parede, dentro de um sólido, enterrada ou no ar, pela colisão dos mapas das resources, com a altura do chão e a posição livre mais próxima. Onde não há mapa que dê para ler, responde `unknown`, nunca livre.
 - Player 2 para testar multiplayer (experimental): um segundo FiveM no mesmo PC (`FiveM.exe -cl2`). Todas as tools de client aceitam `player` (1 ou 2), cada passo do `game_run` também, e `env_control`/`env_status` ganham `client2`. O player 2 só abre com o player 1 já aberto; o DevTools dele fica em `[::1]` (ou `client.devtools2`). A API do daemon ganha `client2` no `/status`, `/logs/client2`, `/logs/nui2` e `/client-command?player=2`.
 - Interface: linha "FiveM, player 2" (habilitada com o player 1 aberto), os dois jogos lado a lado no palco (empilhados quando estreito), cada um com os seus ícones Control e Draw, e as abas de log "Client 2" e "NUI 2".
+- Interface: o painel de logs pode ir para a esquerda, a direita ou embaixo, arrastando a barra dele ou pelos três botões no canto; a posição e o tamanho de cada uma ficam salvos. Em tela larga, o game ganha a altura toda.
 - Interface: divisória arrastável entre o preview do game e o console, para ajustar a altura dos dois; a posição fica salva e o duplo clique volta ao padrão.
 - Atualização automática (Windows): ao abrir como `mcp`, `daemon` ou `ui`, o fxpilot consulta o release mais novo em segundo plano (no máximo a cada 6 h), confere o SHA-256 do `fxpilot-manifest.json` e troca os executáveis, que valem na próxima abertura. Não roda em builds do cargo nem em instalações gerenciadas pelo fxmind; desligue com `[update] auto = false` ou `FXPILOT_NO_UPDATE=1`.
 - `game_connect` e `env_control` (client/all) abrem a interface junto do jogo e devolvem `interface` (`opened`, `already_open`, `disabled` ou `failed: motivo`); desligue com `client.open_ui = false`. Falta de interface não impede o jogo de abrir.
@@ -26,6 +27,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Alterado
 
+- Interface: as abas do console mostram de quem é cada log: Server em laranja, e Client e NUI dentro de um bloco com o nome e a cor de cada jogador (Player 1 e Player 2), no lugar de "Client 2" e "NUI 2".
 - Interface: Control e Draw saíram da lateral e viraram ícones transparentes por cima do jogo encaixado, no canto superior esquerdo. Com o Control ativo, eles dão lugar por alguns segundos ao lembrete de como sair (Ctrl+Alt) e não recebem o mouse; no Draw, não aparecem na imagem.
 - As tools sem `env` agora agem no simulador (`"sim"`); para o FiveM, o servidor e o banco de verdade, passe `env: "game"`.
 - As descrições das tools e as instruções do MCP mandam abrir servidor e FiveM só pelo fxpilot (nunca `FiveM.exe`, `fivem://` ou o `.bat`) e conferir `interface`.

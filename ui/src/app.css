@@ -13,6 +13,8 @@
   --accent-hi: #f99a5c;
   --accent-ink: #2a1206;
   --brand: var(--accent);
+  --player1: #6cb6ff;
+  --player2: #c39bff;
   --up: #5fd39a;
   --down: #667075;
   --error: #ff7b8a;
@@ -65,10 +67,27 @@ input {
   height: 100%;
 }
 
-/* Área de cima: estados na lateral esquerda, preview do game à direita. Os logs ficam embaixo. */
+/* Preview e logs, com a divisória no meio: um sobre o outro, ou lado a lado com os logs numa lateral. */
+.panes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.panes[data-dock="right"] {
+  flex-direction: row;
+}
+
+.panes[data-dock="left"] {
+  flex-direction: row-reverse;
+}
+
+/* Estados na lateral esquerda, preview do game à direita. */
 .workspace {
   display: flex;
-  flex: 0 0 auto; /* a altura vem da divisória (App.tsx) */
+  flex: 0 0 auto; /* o tamanho vem da divisória (App.tsx) */
+  min-width: 0;
   min-height: 0;
   gap: 8px;
   padding: 8px 8px 0;
@@ -78,6 +97,14 @@ input {
 .workspace[data-full] {
   flex: 1 1 auto;
   padding-bottom: 8px;
+}
+
+.panes[data-dock="right"] .workspace {
+  padding: 8px 0 8px 8px;
+}
+
+.panes[data-dock="left"] .workspace {
+  padding: 8px 8px 8px 0;
 }
 
 /* Divisória arrastável entre o preview e o console; ocupa o vão entre os dois. */
@@ -109,6 +136,21 @@ input {
 
 .splitter:focus-visible {
   outline: none;
+}
+
+.panes:not([data-dock="bottom"]) .splitter {
+  margin: 8px 0;
+  cursor: col-resize;
+}
+
+.panes:not([data-dock="bottom"]) .splitter::before {
+  width: 3px;
+  height: 44px;
+  transition-property: height, background-color;
+}
+
+.panes:not([data-dock="bottom"]) .splitter:is(:hover, :active, :focus-visible)::before {
+  height: 88px;
 }
 
 .side {
@@ -815,6 +857,7 @@ html[data-view] #root {
   display: flex;
   flex-direction: column;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   margin: 0 8px 8px;
   background: var(--panel);
@@ -833,6 +876,81 @@ html[data-view] #root {
 
 .logs[data-collapsed] .log {
   display: none;
+}
+
+.panes[data-dock="right"] .logs {
+  margin: 8px 8px 8px 0;
+}
+
+.panes[data-dock="left"] .logs {
+  margin: 8px 0 8px 8px;
+}
+
+.panes:not([data-dock="bottom"]) .logs[data-collapsed] {
+  margin-inline: 8px;
+}
+
+/* Recolhidos na lateral: uma faixa só com a seta. */
+.panes:not([data-dock="bottom"]) .logs[data-collapsed] .logs-bar {
+  padding: 5px 4px;
+}
+
+.panes:not([data-dock="bottom"]) .logs[data-collapsed] .logs-bar > :not(.collapse) {
+  display: none;
+}
+
+.panes:not([data-dock="bottom"]) .logs[data-collapsed] .collapse {
+  margin: 0;
+}
+
+.logs[data-dragging] {
+  border-color: var(--accent);
+}
+
+.logs[data-dragging],
+.logs[data-dragging] * {
+  cursor: grabbing;
+  user-select: none;
+}
+
+/* Alça: a barra toda arrasta, e isto mostra que dá. */
+.grip {
+  align-self: center;
+  width: 8px;
+  height: 14px;
+  margin-right: -4px;
+  background: radial-gradient(circle, var(--muted) 1px, transparent 1.4px) 0 0 / 4px 5px;
+  cursor: grab;
+}
+
+.docks {
+  display: flex;
+  margin-right: -4px;
+}
+
+.docks button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.docks button:hover {
+  color: var(--text);
+}
+
+.docks button[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.docks svg {
+  width: 16px;
+  height: 16px;
 }
 
 /* Botão de recolher: seta que gira quando os logs estão fechados. */
@@ -866,6 +984,17 @@ html[data-view] #root {
   transform: rotate(-90deg);
 }
 
+/* Na lateral, a seta aponta para onde os logs vão. */
+.panes[data-dock="right"] .collapse svg,
+.panes[data-dock="left"] .logs[data-collapsed] .collapse svg {
+  transform: rotate(-90deg);
+}
+
+.panes[data-dock="left"] .collapse svg,
+.panes[data-dock="right"] .logs[data-collapsed] .collapse svg {
+  transform: rotate(90deg);
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -881,31 +1010,77 @@ html[data-view] #root {
   flex-wrap: wrap;
   gap: 4px 12px;
   padding: 0 10px;
+  touch-action: none;
+  user-select: none; /* texto selecionado seria arrastado no lugar do painel */
   border-bottom: 1px solid var(--line);
 }
 
+/* De quem é cada aba: o servidor em laranja, e um bloco com a cor de cada jogador. */
 .tabs {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 5px 0;
 }
 
-/* De quem é o console, quando o servidor de verdade e o simulador rodam juntos. */
+.tab,
+.tab-group {
+  --owner: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--owner) 38%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--owner) 8%, transparent);
+}
+
+.tab-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 2px 0 9px;
+}
+
+.tab-group[data-owner="player1"] {
+  --owner: var(--player1);
+}
+
+.tab-group[data-owner="player2"] {
+  --owner: var(--player2);
+}
+
+.tab-owner {
+  margin-right: 4px;
+  color: var(--owner);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .tab {
-  height: 32px;
+  height: 28px;
   padding: 0 10px;
+  color: var(--owner);
+  cursor: pointer;
+  transition: color 150ms, background-color 150ms;
+}
+
+.tab-group .tab {
+  --owner: inherit;
+  height: 22px;
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-radius: 6px;
   background: none;
   color: var(--muted);
-  cursor: pointer;
-  transition: color 150ms;
 }
 
-.tab:hover {
+.tab:hover,
+.tab-group .tab:hover {
   color: var(--text);
 }
 
-.tab[aria-selected="true"] {
-  border-bottom-color: var(--accent);
+.tab[aria-selected="true"],
+.tab-group .tab[aria-selected="true"] {
+  background: color-mix(in srgb, var(--owner) 30%, transparent);
   color: var(--text);
   font-weight: 600;
 }
