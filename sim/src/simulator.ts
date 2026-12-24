@@ -52,6 +52,8 @@ const MAX_LAG = 250
 const BURST = 8
 /** Sem movimento da NUI, da rede ou do banco por este tempo real, o relógio pode acelerar. */
 const QUIET = { walk: 0, wait: 400 } as const
+/** Por quanto tempo real se espera uma ação antes de o relógio acelerar: a que responde no mesmo frame não o adianta. */
+const PROMPT = 50
 /** Tempo do servidor antes de o primeiro player entrar: os scripts usam os primeiros frames para se registrar. */
 const STARTUP = 1000
 /** Quanto tempo real um `refresh` espera pelos mapas lidos de novo antes de responder. */
@@ -175,7 +177,7 @@ export class Simulator {
   readonly #sources = new Map<string, { at: number; found: ReturnType<Source> }>()
   /** O que o servidor espera de fora: respostas HTTP e o banco abrindo. */
   readonly #pending: Set<Promise<unknown>>
-  readonly #waits = new Map<symbol, Pace>()
+  readonly #waits = new Map<symbol, { pace: Pace; since: number }>()
   /** Quem joga a mais de 60 quadros por segundo: quanto dura cada um dele, em ms. */
   readonly #frames = new WeakMap<Client, number>()
   #touched = 0
@@ -507,7 +509,9 @@ export class Simulator {
   async request(client: Client, host: string, request: NuiRequest): Promise<NuiResponse> {
     // As ações da bridge esperam o jogo: é nelas que o relógio pode correr.
     if (host.toLowerCase() === 'agent_bridge') {
-      const done = this.expect(paceOf(request.body))
+      const pace = paceOf(request.body)
+      if (pace === undefined) return client.manager.nui!.request(host, request)
+      const done = this.expect(pace)
       return client.manager.nui!.request(host, request).finally(done)
     }
     this.#touch()
@@ -517,7 +521,7 @@ export class Simulator {
   /** Alguém espera o jogo andar: enquanto isso, e com tudo quieto, o relógio acelera. */
   expect(pace: Pace): () => void {
     const id = Symbol(pace)
-    this.#waits.set(id, pace)
+    this.#waits.set(id, { pace, since: performance.now() })
     // Já: o laço pode estar dormindo até o próximo frame.
     this.#schedule()
     return () => void this.#waits.delete(id)
@@ -637,9 +641,13 @@ export class Simulator {
 
   #hurry(): boolean {
     if (this.#waits.size === 0 || this.#pending.size > 0) return false
-    const quiet = performance.now() - this.#touched
-    for (const pace of this.#waits.values()) if (quiet < QUIET[pace]) return false
-    return true
+    const now = performance.now()
+    let long = false
+    for (const { pace, since } of this.#waits.values()) {
+      if (now - this.#touched < QUIET[pace]) return false
+      long ||= now - since >= PROMPT
+    }
+    return long
   }
 
   #schedule(): void {
@@ -690,9 +698,12 @@ interface Parts {
 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-/** Andar e segurar controle não dependem de nada fora do jogo; o resto pode estar esperando a NUI. */
-function paceOf(body: Uint8Array): Pace {
-  return /^\{"action":"(go_to|controls)"/.test(Buffer.from(body.subarray(0, 40)).toString('latin1')) ? 'walk' : 'wait'
+/** Andar e segurar controle não dependem de nada fora do jogo; o resto pode estar esperando a NUI. Mostrar um texto não
+ *  espera nada: com o relógio correndo até a resposta voltar, o aviso venceria antes de alguém o ler. */
+function paceOf(body: Uint8Array): Pace | undefined {
+  const action = /^\{"action":"(\w+)"/.exec(Buffer.from(body.subarray(0, 40)).toString('latin1'))?.[1]
+  if (action === 'say') return undefined
+  return action === 'go_to' || action === 'controls' ? 'walk' : 'wait'
 }
 
 function entryOf({ kind, channel, text }: OutputLine): Entry {

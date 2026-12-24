@@ -1517,7 +1517,12 @@ await test('/ai chega à conversa escolhida, com quem pediu e onde, e a resposta
   await noticed(second, 'Sent to Falsa.')
   // Mais de 99 bytes com acentos: o feed recebe em pedaços, sem cortar um caractere.
   const reply = `Pronto: ${'é'.repeat(150)}.`
+  const skipped = async () => (await call('env_status')).sim.skipped_ms
+  const before = await skipped()
   equal(await call('game_reply', { player: 2, text: reply }), { ok: true })
+  // Mostrar um texto não adianta o relógio: o aviso fica na tela o tempo dele.
+  const ran = (await skipped()) - before
+  if (ran > 1000) throw new Error(`o relógio pulou ${ran} ms ao mostrar um texto`)
   await noticed(second, reply)
   await api('/agent/result', { id: other.id, delivered: false })
   await noticed(second, 'It did not get into the conversation')
