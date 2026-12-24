@@ -22,6 +22,9 @@ import { type Client, type Simulator, sleep } from './simulator.ts'
 import { props as models } from './props.ts'
 import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
 
+/** As resources cuja NUI carregou calada na tela de algum player (root.js). */
+const silent = new Set<string>()
+
 /** Metros à volta do player cujas paredes a página desenha. */
 const RADIUS = 200
 /** Sem a janela do fxpilot perguntando pela tela por este tempo, a página para de desenhar o mundo. */
@@ -183,6 +186,8 @@ type Told =
   | { readonly type: 'command'; readonly line: string }
   /** Quantos quadros por segundo a tela passou a desenhar. */
   | { readonly type: 'pace'; readonly fps: number }
+  /** Uma NUI que ninguém usou saiu da memória. */
+  | { readonly type: 'silent'; readonly name: string }
   /** A loading screen do servidor já carregou e está à vista. */
   | { readonly type: 'covered' }
   | { readonly type: 'look'; readonly right: number; readonly down: number; readonly zoom: number }
@@ -232,6 +237,8 @@ export class Screen {
   /** A janela tem o teclado: quem testa está jogando nela. */
   #playing = false
   #watched: NodeJS.Timeout | undefined
+  /** As NUIs que já chamaram os scripts. */
+  readonly #heardFrom = new Set<string>()
   /** Teclas do jogo que estão seguradas. */
   readonly #held = new Set<string>()
 
@@ -311,7 +318,7 @@ export class Screen {
       this.#simulator.touch()
       this.#tell(event)
     }
-    const create = (frame: NuiFrame) => tell({ type: 'create', name: frame.resource, url: hosted(frame.url) })
+    const create = (frame: NuiFrame) => tell({ type: 'create', name: frame.resource, url: hosted(frame.url), silent: silent.has(frame.resource) })
     for (const frame of nui.frames) create(frame)
     const { duis } = this.#client.body.drawn.pictures
     duis.onEvent = (event) => tell({ type: 'dui', event: 'url' in event ? { ...event, url: hosted(event.url) } : event })
@@ -337,6 +344,24 @@ export class Screen {
     this.#served = names.length
     const hosts = ['https://cfx-nui-*', ...names.flatMap((name) => [`http://${name}/*`, `https://${name}/*`])]
     await this.#call('Fetch.enable', { patterns: hosts.map((urlPattern) => ({ urlPattern })) })
+  }
+
+  /** Uma NUI que carregou calada: a dos próximos players só carrega quando for usada, até a resource reiniciar. */
+  #silent(name: string): void {
+    const resource = [...this.#simulator.engine.server.resources].find((resource) => resource.name === name)
+    if (resource === undefined || silent.has(name)) return
+    silent.add(name)
+    // Sem devolver o resultado: um `false` impediria a resource de parar.
+    resource.onStop.connect(() => void silent.delete(name))
+  }
+
+  /** Uma NUI chamou os scripts: ela não é das caladas. */
+  #asked(headers: Record<string, string>): void {
+    const from = headers.Origin ?? headers.origin ?? headers.Referer ?? headers.referer ?? ''
+    const frame = this.#client.manager.nui!.frames.find(({ url }) => URL.canParse(hosted(url)) && from.startsWith(new URL(hosted(url)).origin))
+    if (frame === undefined || this.#heardFrom.has(frame.resource)) return
+    this.#heardFrom.add(frame.resource)
+    this.#tell({ type: 'asked', name: frame.resource })
   }
 
   /** Uma coisa para a página raiz fazer (`__sim`, em sim/src/page/root.js). */
@@ -386,6 +411,7 @@ export class Screen {
   #heard(told: Told): void {
     const nui = this.#client.manager.nui!
     if (told.type === 'view') this.#view = told.view
+    else if (told.type === 'silent') this.#silent(told.name)
     else if (told.type === 'pace') this.#simulator.pace(this.#client, Math.max(20, Math.min(240, told.fps)))
     else if (told.type === 'covered') this.#covered()
     else if (told.type === 'command') void this.#simulator.typed(this.#client, told.line).then((lines) => this.#tell({ type: 'said', lines }))
@@ -564,6 +590,7 @@ export class Screen {
         const data = JSON.stringify({ data: await this.shoot(false) })
         return void (await fulfill(200, [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }], data))
       }
+      this.#asked(request.headers)
       response = await this.#simulator.request(this.#client, url.host, {
         method: request.method,
         path: url.pathname,

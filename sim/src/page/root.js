@@ -33,8 +33,16 @@ const EARLY = 4
 /** Quantos quadros o mundo fica parado até ser lido menos vezes. */
 const STILL = 60
 
+/**
+ * Uma NUI com que nenhum script falou, que não pediu nada e não mostra nada, este tempo em ms depois de carregar, sai da
+ * memória e volta no primeiro uso. Todas carregam na entrada, como no jogo: a que avisa os scripts de que está pronta fica.
+ */
+const SILENT = 15_000
+
 /** O nome da página da loading screen (sim/src/game/loading.ts). */
 const LOADING = 'loadingScreen'
+/** A resource do fxpilot: a página dela é por onde ele fala com o client. */
+const BRIDGE = 'agent_bridge'
 /** Para quem olha, ela dura ao menos o primeiro, em ms, e fechada espera até o segundo pelas interfaces que ainda carregam. */
 const [SHORTEST, LINGER] = [5000, 4000]
 /** Depois de carregar, ela ainda busca o próprio vídeo, a música e as imagens: o emulador só as serve antes de as resources subirem. */
@@ -93,11 +101,15 @@ window.__sim = (events) => {
     else if (frame === undefined) continue
     else if (event.type === 'destroy') {
       frame.element.remove()
+      frame.place?.remove()
       frames.delete(event.name)
     } else if (event.type === 'message') {
+      wake(frame)
       if (frame.waiting) frame.waiting.push(event.json)
       else frame.element.contentWindow.postMessage(JSON.parse(event.json), '*')
-    } else if (event.type === 'focus') {
+    } else if (event.type === 'asked') frame.used = true
+    else if (event.type === 'focus') {
+      if (event.focused) wake(frame)
       frame.element.classList.toggle('focused', event.focused)
       if (event.focused) {
         // Por z-index: mover o iframe no documento o recarregaria.
@@ -112,21 +124,72 @@ window.__sim = (events) => {
   }
 }
 
-function create({ name, url }) {
+function create({ name, url, silent }) {
   frames.get(name)?.element.remove()
+  frames.get(name)?.place?.remove()
   const element = document.createElement('iframe')
   element.name = name
   element.allow = 'autoplay; clipboard-read; clipboard-write'
-  const created = { element, waiting: [] }
+  /** `used`: alguém falou com ela. `place`: onde ela estava no documento, enquanto está guardada. */
+  const created = { element, waiting: [], used: false, place: undefined }
   frames.set(name, created)
   // No jogo a página já carregou quando os scripts falam com ela; aqui a mensagem espera.
   element.addEventListener('load', () => {
     for (const json of created.waiting ?? []) element.contentWindow.postMessage(JSON.parse(json), '*')
     created.waiting = undefined
+    if (created.used) {
+      // O script pôs o foco nela antes de ela voltar.
+      if (element.classList.contains('focused') && element.style.zIndex === '1' && !typing()) element.focus()
+    } else if (name !== LOADING && name !== BRIDGE) setTimeout(() => rest(name, created), SILENT)
   })
   element.src = url
-  document.body.append(element)
+  if (silent) created.place = document.createComment('')
+  document.body.append(created.place ?? element)
   return created
+}
+
+/** Guarda a página: fora do documento ela não gasta memória. O lugar dela fica, porque a ordem diz qual cobre qual. */
+function put(frame) {
+  frame.place = document.createComment('')
+  frame.waiting = []
+  frame.element.replaceWith(frame.place)
+}
+
+/** Traz de volta uma página guardada, que carrega de novo. As mensagens esperam por ela, como na entrada. */
+function wake(frame) {
+  frame.used = true
+  if (frame.place === undefined) return
+  frame.place.replaceWith(frame.element)
+  frame.place = undefined
+}
+
+function rest(name, frame) {
+  if (frame.used || frames.get(name) !== frame || frame.place !== undefined || !idle(frame.element)) return
+  put(frame)
+  tell({ type: 'silent', name })
+}
+
+/** Se a página não mostra nem toca nada. */
+function idle({ contentDocument: page, contentWindow: inside }) {
+  // O navegador isolou a página, ou ela foi para outro lugar.
+  if (!page?.body) return false
+  if ([...page.querySelectorAll('audio, video')].some((media) => !media.paused)) return false
+  return ![page.body, ...page.body.querySelectorAll('*')].some((element) => {
+    const { width, height } = element.getBoundingClientRect()
+    if (width < 2 || height < 2 || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
+    if (/^(img|video|canvas|svg|input|iframe)$/i.test(element.tagName)) return true
+    const { backgroundImage, backgroundColor, borderTopWidth, boxShadow } = inside.getComputedStyle(element)
+    return backgroundImage !== 'none' || !/^(transparent|rgba\(.*, 0\))$/.test(backgroundColor) || borderTopWidth !== '0px' || boxShadow !== 'none' ||
+      [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim() !== '')
+  })
+}
+
+/** Para as tools do agente (src/cdp.rs): traz de volta a NUI de uma resource, e diz se ela ainda está carregando. */
+window.__wake = (name) => {
+  const [, frame] = [...frames].find(([own]) => own.toLowerCase() === name.toLowerCase()) ?? []
+  if (frame?.waiting === undefined) return false
+  wake(frame)
+  return true
 }
 
 /** Cobre a entrada do player com a loading screen, contando a ela o progresso como o jogo conta. */
@@ -165,7 +228,7 @@ async function uncover() {
   frame.element.classList.add('closing')
   const shortest = frame.since + SHORTEST
   const longest = performance.now() + LINGER
-  const early = () => performance.now() < shortest || (performance.now() < longest && [...frames.values()].some(({ waiting }) => waiting !== undefined))
+  const early = () => performance.now() < shortest || (performance.now() < longest && [...frames.values()].some(({ waiting, place }) => waiting !== undefined && place === undefined))
   while (watched && early()) await wait(50)
   clearInterval(frame.timer)
   if (watched) {
