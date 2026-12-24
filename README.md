@@ -416,7 +416,7 @@ It needs Node 22 or newer. The optional `[sim]` section of `fxpilot.toml` is des
 
 **Draw** (in the top bar) freezes the preview so you can draw on top of any player in it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard. With several players in the preview, the agent gets the view you drew on, or the whole preview, with the name of each player, when you drew on more than one.
 
-In Game mode, **Control** (gamepad, over the top left corner of the docked game) hands your keyboard and mouse to the game, until you press left Ctrl+Alt or switch windows. The emulator does not need it: a click on a view already gives it your keyboard and mouse.
+In Game mode, **Control** (gamepad, over the top left corner of the docked game) hands your keyboard and mouse to the game, until you press left Ctrl+Alt or switch windows. In the emulator, a click on a view already gives it your keyboard; **Control**, in the same corner of the view, also locks the mouse to it, so that moving the mouse turns the camera. Left Ctrl+Alt or switching windows gives the mouse back, and an interface with the cursor, the map and the F8 console borrow it while they are open.
 
 ### Straight to the open conversation
 

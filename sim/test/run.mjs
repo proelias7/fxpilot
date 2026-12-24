@@ -472,10 +472,19 @@ const release = async (page) => {
   await page.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18, modifiers: 2 })
   await page.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 })
 }
-/** Um clique na tela prende o mouse nela, e só isso. */
+/** O meio do ícone Control, quando ele aparece: só com o mundo na tela. */
+const control = (page) => page.evaluate(`(async () => {
+  const control = document.querySelector('#control')
+  for (let i = 0; control.hidden && i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 50))
+  const { x, y, width, height } = control.getBoundingClientRect()
+  return [x + width / 2, y + height / 2]
+})()`)
+/** Prende o mouse pelo ícone Control com ele no meio da tela: vindo do canto, o primeiro movimento já giraria a câmera. */
 const capture = async (page) => {
   if (await locked(page)) return
-  await page.click([960, 540])
+  await control(page)
+  await page.mouse('mouseMoved', [960, 540])
+  await page.call('Runtime.evaluate', { expression: "document.querySelector('#control').click()", userGesture: true })
   await pause(200)
   equal(await locked(page), true)
 }
@@ -2040,7 +2049,10 @@ await test('o mouse fica preso na tela, e se solta sozinho com interface, consol
   const way = async () => (await page.world()).scene.camera.m
   await release(page)
   await pause(100)
-  await capture(page)
+  // Só o ícone o prende, e o clique nele não chega ao jogo.
+  await page.click(await control(page))
+  await pause(200)
+  equal(await locked(page), true)
   const from = await way()
   await page.mouse('mouseMoved', [700, 500])
   await page.mouse('mouseMoved', [900, 500])
@@ -2071,10 +2083,17 @@ await test('o mouse fica preso na tela, e se solta sozinho com interface, consol
   await page.press('Escape', 'Escape', 27)
   await pause(300)
   equal([await locked(page), (await page.world()).paused], [true, false])
-  // Ctrl+Alt solta sem abrir nada, e fica solto.
+  // Ctrl+Alt solta sem abrir nada, e fica solto: um clique na tela é só do jogo, e fechar uma interface não o prende.
   await release(page)
   await pause(200)
-  equal([await locked(page), (await page.world()).paused, await lua('local n = cliques cliques = false return n')], [false, false, 1])
+  await page.click([960, 540])
+  await pause(300)
+  equal([await locked(page), await page.evaluate("document.querySelector('#control').hidden")], [false, false])
+  await page.press('F5', 'F5', 116)
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await locked(page), (await page.world()).paused, await lua('local n = cliques cliques = false return n')], [false, false, 2])
   // Nem agacha o player, o que o Ctrl sozinho faz.
   const low = async () => (await page.world()).scene.actors.find(({ self }) => self).low
   equal(await low(), false)
