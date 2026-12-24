@@ -902,6 +902,21 @@ await test('ao volante: buzina, farol e freio de mão; a pé: pulo e agachar', a
   equal(up, [true, true])
   await pause(1200)
   equal(await lua('return { IsPedJumping(PlayerPedId()) and true, GetEntityCoords(PlayerPedId()).z }'), [false, 30])
+  // Na tela é ele que sobe: o chão fica onde estava, e a câmera não o acompanha por inteiro.
+  const watching = page.evaluate(`(async () => {
+    const seen = []
+    for (const end = performance.now() + 1700; performance.now() < end; await new Promise((done) => setTimeout(done, 30))) {
+      const { floor, camera, actors } = (await fetch('world.json').then((r) => r.json())).scene
+      const { air, landing } = actors.find(({ self }) => self)
+      seen.push({ floor, camera: camera.z, air, landing })
+    }
+    return seen
+  })()`)
+  await pause(150)
+  await page.press(' ', 'Space', 32)
+  const seen = await watching
+  const top = seen.reduce((best, each) => (each.air > best.air ? each : best))
+  equal([seen.every(({ floor }) => floor === 29), top.air > 0.6, top.camera - seen[0].camera < top.air / 2, seen.some(({ landing }) => landing > 0), seen.at(-1).air], [true, true, true, true, 0])
   const low = async () => (await page.world()).scene.actors.find(({ self }) => self).low
   await page.press('Control', 'ControlLeft', 17)
   await pause(200)
@@ -1046,6 +1061,66 @@ await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', a
   if (speed[0] < 0.7 || speed[0] > 2.5 || speed[1]) throw new Error(JSON.stringify(speed))
   await lua('ClearPedTasksImmediately(PlayerPedId()) Wait(600)', { player: 2 })
   equal([(await two()).sway, await lua(`${other} GetEntitySpeed(ped)`)], [0, 0])
+  // O pulo e o andar agachado dele também se veem daqui.
+  const second = await open(2)
+  await second.press(' ', 'Space', 32)
+  const leap = []
+  for (const end = performance.now() + 1500; performance.now() < end; await pause(40)) leap.push(await two())
+  equal([leap.some(({ air }) => air > 0.5), leap.some(({ landing }) => landing > 0), leap.at(-1).air], [true, true, 0])
+  await second.press('Control', 'ControlLeft', 17)
+  await pause(300)
+  equal((await two()).low, true)
+  await second.press('Control', 'ControlLeft', 17)
+  second.close()
+})
+await test('dois players perto pisam no mesmo chão em todas as telas, e quem está noutro andar fica nele', async () => {
+  const put = async (one, two) => {
+    await lua(`SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, ${one}, false, false, false)`)
+    await lua(`SetEntityCoordsNoOffset(PlayerPedId(), 701.5, 500.0, ${two}, false, false, false)`, { player: 2 })
+    await pause(1200)
+    return [await lua('return GetEntityCoords(PlayerPedId()).z'), await lua('return GetEntityCoords(PlayerPedId()).z', { player: 2 })].map((z) => Math.round(z * 100) / 100)
+  }
+  // As alturas que os scripts do ecco deram aos dois no mesmo lugar.
+  equal(await put('11.5', '11.88'), [11.5, 11.5])
+  const second = await open(2)
+  for (const view of [page, second]) {
+    const { floor, actors } = (await view.world()).scene
+    const feet = actors.filter(({ type }) => type === 'ped').map(({ z, air }) => Math.abs(z - 1 - floor) < 0.03 && air === 0)
+    equal(feet, [true, true])
+  }
+  second.close()
+  equal(await put('11.9', '11.5'), [11.5, 11.5])
+  equal(await put('11.5', '15.0'), [11.5, 15])
+})
+await test('o que um script cria na altura do player cai no chão dele, e a tela do outro player concorda', async () => {
+  await lua('SetEntityCoordsNoOffset(PlayerPedId(), 701.5, 500.0, 11.88, false, false, false)', { player: 2 })
+  const bases = await lua(`
+    SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, 11.5, false, false, false)
+    for _, model in ipairs({ 'zentorno', 'polmav', 'a_m_y_business_01' }) do RequestModel(model) while not HasModelLoaded(model) do Wait(0) end end
+    local at = GetEntityCoords(PlayerPedId())
+    local function base(entity) local low = GetModelDimensions(GetEntityModel(entity)) return GetEntityCoords(entity).z + (IsEntityAPed(entity) and -1.0 or low.z) end
+    carros = {
+      CreateVehicle('zentorno', at.x + 3.0, at.y, at.z, 0.0, true, false),
+      CreateVehicle('zentorno', at.x + 6.0, at.y, at.z - 1.0, 0.0, true, false),
+      CreatePed(4, 'a_m_y_business_01', at.x, at.y + 3.0, at.z + 0.3, 0.0, true, false),
+      CreateVehicle('zentorno', at.x, at.y + 9.0, at.z, 0.0, true, false),
+      CreateVehicle('polmav', at.x + 12.0, at.y, at.z + 1.0, 0.0, true, false),
+    }
+    FreezeEntityPosition(carros[4], true)
+    local before = { base(carros[4]), base(carros[5]) }
+    Wait(1500)
+    local all = {} for i, entity in ipairs(carros) do all[i] = base(entity) end
+    return { all[1], all[2], all[3], all[4] - before[1], all[5] - before[2] }`)
+  equal(bases.map((z) => Math.round(z * 100) / 100), [10.5, 10.5, 10.5, 0, 0])
+  const second = await open(2)
+  const { floor, actors } = (await second.world()).scene
+  second.close()
+  const near = actors.filter(({ type, x, y }) => type === 'vehicle' && y < 505 && x < 708).map(({ z, box }) => Math.abs(z + box[2] - floor) < 0.03)
+  equal(near, [true, true])
+  // Quem entra no carro e sai volta ao mesmo chão.
+  const out = await lua(`SetPedIntoVehicle(PlayerPedId(), carros[1], -1) Wait(300) TaskLeaveVehicle(PlayerPedId(), carros[1], 16) Wait(1200)
+    local z = GetEntityCoords(PlayerPedId()).z for _, entity in ipairs(carros) do DeleteEntity(entity) end return z`)
+  equal(Math.round(out * 100) / 100, 11.5)
 })
 await test('trocar de roupa muda só a cor do boneco, e os scripts leem as peças que puseram', async () => {
   const wear = (pieces) => lua(`for slot, piece in pairs({ ${pieces} }) do SetPedComponentVariation(PlayerPedId(), slot, piece, 1, 0) end Wait(150)`)
