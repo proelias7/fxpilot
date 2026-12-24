@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { joaat } from '../src/geometry/meta.ts'
 import { boxYbn, ymap } from './meta.ts'
-import { boxYdr } from './ydr.ts'
+import { boxYdr, carYft } from './ydr.ts'
 import { ytd } from './ytd.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -47,6 +47,8 @@ writeFileSync(join(pack, 'fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\
 writeFileSync(join(pack, 'vehicles.meta'), '<CVehicleModelInfo__InitDataList><InitDatas><Item><modelName>carrinho</modelName><gameName>CARRINHO</gameName><type>VEHICLE_TYPE_CAR</type><vehicleClass>VC_SUPER</vehicleClass></Item></InitDatas></CVehicleModelInfo__InitDataList>')
 writeFileSync(join(pack, 'weapons.meta'), '<Item type="CWeaponInfo"><Name>WEAPON_PACOTE</Name><Group>GROUP_PISTOL</Group><ClipSize value="7" /></Item>')
 writeFileSync(join(pack, 'stream/caixote.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
+writeFileSync(join(pack, 'stream/carrinho.yft'), carYft([-1, -2, -0.5], [1, 2, 1], 0xffff, 0.4, { wheel_lf: [-1, 1.4, -0.5], wheel_rf: [1, 1.4, -0.5], wheel_lr: [-1, -1.4, -0.5], wheel_rr: [1, -1.4, -0.5] }))
+writeFileSync(join(pack, 'carvariations.meta'), '<CVehicleModelInfoVariation><variationData><Item><modelName>carrinho</modelName><colors><Item><indices content="char_array">27 0 0 0 0 0</indices></Item></colors></Item></variationData></CVehicleModelInfoVariation>')
 writeFileSync(join(pack, 'stream/tapume.ymap'), ymap([{ model: 'tapume', at: [4000, 4005, 10], reach: 200 }]))
 writeFileSync(join(pack, 'stream/tapume.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
 // No Windows o fxpilot só usa um navegador que a config aponte.
@@ -954,12 +956,26 @@ await test('o que uma resource traz só entra no jogo com ela iniciada, e sai qu
   equal((await known()).slice(1), [4, 7, true, 7])
   const loaded = await held()
   equal(['caixote', 'tapume'].map((name) => loaded.some((model) => model.startsWith(`${joaat(name)}-`))), [true, true])
+  // O veículo tem a forma do mod, nasce na cor do carvariations.meta e pousa nas rodas.
+  const spot = await lua(`
+    RequestModel('carrinho') while not HasModelLoaded('carrinho') do Wait(0) end
+    local c = GetEntityCoords(_G.Caixote)
+    _G.Carrinho = CreateVehicle('carrinho', c.x, c.y - 0.5, 14.0, 90.0, false, false) FreezeEntityPosition(_G.Carrinho, true) SetEntityCoordsNoOffset(_G.Carrinho, c.x, c.y - 0.5, 11.0)
+    Wait(300)
+    local v = GetEntityCoords(_G.Carrinho) local _, x, y = GetScreenCoordFromWorldCoord(v.x, v.y, v.z + 0.4) return { x, y }`)
+  const [car] = (await page.world()).scene.actors.filter(({ type }) => type === 'vehicle')
+  equal([car.shape.startsWith(`${joaat('carrinho')}-`), Math.round(car.base * 100), car.coats[0]], [true, -90, [105, 0, 0]])
+  await lua('SetVehicleCustomPrimaryColour(_G.Carrinho, 255, 0, 0) Wait(200)')
+  equal(await colors('pacote-carro', spot), ['vermelho'])
+  await lua('SetVehicleCustomPrimaryColour(_G.Carrinho, 0, 0, 255) Wait(200)')
+  equal(await colors('pacote-carro-azul', spot), ['azul'])
+  await lua('DeleteEntity(_G.Carrinho)')
   await call('server_command', { command: 'stop pacote' })
   await lua('Wait(500)')
   await out('pacote-parado-de-novo')
   await new Promise((done) => setTimeout(done, 3000))
   const left = await held()
-  equal(['caixote', 'tapume'].map((name) => left.some((model) => model.startsWith(`${joaat(name)}-`) && !model.endsWith('-0'))), [false, false])
+  equal(['caixote', 'tapume', 'carrinho'].map((name) => left.some((model) => model.startsWith(`${joaat(name)}-`) && !model.endsWith('-0'))), [false, false, false])
   // Um script também liga e desliga resources.
   await run({ do: 'lua', side: 'server', code: "StartResource('pacote') Wait(500)" })
   equal((await known()).slice(1), [4, 7, true, 7])
