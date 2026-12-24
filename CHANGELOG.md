@@ -15,6 +15,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 - Emulador: o mundo é desenhado umas 60 vezes por segundo, o dobro de antes. As interfaces dos scripts deixam de acompanhar monitores de 144 Hz ou mais, e o player que não está à vista não desenha o mundo e vai à metade dos quadros; os scripts dele seguem no mesmo ritmo.
 - Emulador: a memória dos scripts cresce em passos maiores. Crescendo de 64 em 64 KB, cada passo disparava uma limpeza geral do Node, e com 4 players elas ocupavam mais de um núcleo do processador o tempo todo.
 - Emulador: a entrada ficou mais rápida, na partida do servidor e na de cada player. O que vigia um loop sem `Wait` parava os scripts antes de cada instrução, e quase todo script ainda avisava o emulador a cada linha; agora a conferência é só nos saltos e nas chamadas, e todo loop infinito continua sendo pego, com o arquivo e a linha.
+- Emulador: a cópia do banco e os mapas das resources carregam ao mesmo tempo que os scripts, e a tela do player que pediu para entrar já vai abrindo enquanto o servidor sobe.
 - Emulador: a colisão dos mapas é lida do disco quando alguém chega perto e sai da memória onde ninguém passa (ficam uns 32 MB).
 - Emulador: as telas de todos os players ficam num processo só, com um navegador só, e cada uma tem a própria sessão. Antes cada player abria um navegador inteiro. `sim.devtools` passa a ser uma porta só, com uma página por player.
 - Emulador: o mapa abre mostrando uns 720 m de largura, os quarteirões em volta do player, e não aproxima além disso.

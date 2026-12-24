@@ -332,7 +332,7 @@ async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
 /// Põe o player no simulador, subindo-o se preciso.
 async fn sim_connect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
     app.set_mode(Env::Sim);
-    if let Err(e) = app.sup.start_sim().await {
+    if let Err(e) = app.sup.start_sim(Some(q.player)).await {
         return reply(Err(e));
     }
     reply(app.sup.sim.connect(q.player).await)

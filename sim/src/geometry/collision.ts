@@ -13,27 +13,40 @@ export interface Hit {
   readonly back: boolean
 }
 
+/** Os limites de uma lista de triângulos, e quantos são. */
+export interface Extent {
+  readonly min: Vec3
+  readonly max: Vec3
+  readonly count: number
+}
+
+/** `triangles`: 9 números por triângulo. */
+export function extentOf(triangles: Float32Array): Extent {
+  const min: Vec3 = [Infinity, Infinity, Infinity]
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0; i < triangles.length; i++) {
+    const axis = i % 3
+    const v = triangles[i]!
+    if (v < min[axis]!) min[axis] = v
+    if (v > max[axis]!) max[axis] = v
+  }
+  return { min, max, count: triangles.length / 9 }
+}
+
 /** A colisão de um arquivo de mapa. Só os limites ficam na memória; os triângulos são lidos quando alguém chega perto. */
 export class Piece {
-  readonly min: Vec3 = [Infinity, Infinity, Infinity]
-  readonly max: Vec3 = [-Infinity, -Infinity, -Infinity]
-  /** Quantos triângulos ela tem. */
-  readonly count: number
+  readonly min: Vec3
+  readonly max: Vec3
   /** Quando foi visitada pela última vez. */
   used = 0
   readonly #read: () => Float32Array
   #grid: Grid | undefined
 
-  /** `triangles`: 9 números por triângulo, em coordenadas do mundo, os mesmos que `read` devolve depois. */
-  constructor(triangles: Float32Array, read: () => Float32Array) {
-    this.count = triangles.length / 9
+  /** `read` lê os triângulos, em coordenadas do mundo. */
+  constructor({ min, max }: Extent, read: () => Float32Array) {
+    this.min = min
+    this.max = max
     this.#read = read
-    for (let i = 0; i < triangles.length; i++) {
-      const axis = i % 3
-      const v = triangles[i]!
-      if (v < this.min[axis]!) this.min[axis] = v
-      if (v > this.max[axis]!) this.max[axis] = v
-    }
   }
 
   /** Bytes que os triângulos ocupam agora; zero se não estão na memória. */
