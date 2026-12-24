@@ -8,7 +8,7 @@ use crate::proc::{NoWindow, tie};
 use crate::supervisor::port_open;
 use anyhow::{Context, Result, bail};
 use rmcp::schemars::{self, JsonSchema};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ static PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sim.pack"));
 const START: Duration = Duration::from_secs(280);
 
 /// Onde a tool age.
-#[derive(Deserialize, JsonSchema, Default, Clone, Copy, PartialEq, Debug)]
+#[derive(Deserialize, Serialize, JsonSchema, Default, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Env {
     /// O FiveM, o FXServer e o banco de verdade.
@@ -143,6 +143,11 @@ impl Simulator {
     /// Uma escolha dos botões da interface para a vista do player.
     pub async fn view(&self, player: Player, view: &Value) -> Result<Value> {
         self.bridge()?.sim("view", &json!({ "player": player.number(), "view": view })).await
+    }
+
+    /// O relatório de desempenho do emulador, o mesmo da tool `perf_check`; com `reset`, zera as medidas depois de ler.
+    pub async fn perf(&self, reset: bool) -> Result<Value> {
+        self.bridge()?.sim("perf", &json!({ "full": true, "reset": reset })).await
     }
 
     pub async fn connect(&self, player: Player) -> Result<Value> {

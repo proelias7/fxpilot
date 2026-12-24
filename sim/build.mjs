@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { PROFILE_FIXES } from './fixes-profile.mjs'
 import { countAtJumps } from './watchdog.mjs'
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
@@ -134,20 +135,31 @@ const FIXES = {
     ],
   ],
 }
+/** O texto de um arquivo do motor com as correções dele. */
+function fixed(code, path) {
+  for (const fixes of [FIXES, PROFILE_FIXES]) {
+    const file = Object.keys(fixes).find((name) => path.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
+    for (const [from, to] of fixes[file] ?? []) {
+      if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor: ${from.trim().split('\n')[0]}`)
+      code = code.replace(from, () => to)
+    }
+  }
+  return code
+}
 const fixes = {
   name: 'fxpilot-fixes',
   enforce: 'pre',
+  // O Lua do motor entra como texto, já pronto quando chega ao transform.
+  load(id) {
+    if (!id.replaceAll('\\', '/').includes('/sim/engine/src/') || !id.endsWith('.lua?raw')) return null
+    const path = id.slice(0, -'?raw'.length)
+    return `export default ${JSON.stringify(fixed(readFileSync(path, 'utf8').replaceAll('\r\n', '\n'), path))}`
+  },
   transform(code, id) {
     if (!id.replaceAll('\\', '/').includes('/sim/engine/src/')) return null
     // Quem usa o fxpilot não conhece o motor: nas mensagens e no banco, é o simulador. O crédito vai na licença.
     code = code.replaceAll('MariaDB-FiveRunner', 'MariaDB-fxpilot').replaceAll("'version_comment', 'FiveRunner'", "'version_comment', 'fxpilot'").replaceAll('FiveRunner', 'the emulator')
-    const file = Object.keys(FIXES).find((name) => id.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
-    if (file === undefined) return { code, map: null }
-    for (const [from, to] of FIXES[file]) {
-      if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor`)
-      code = code.replace(from, () => to)
-    }
-    return { code, map: null }
+    return { code: fixed(code, id), map: null }
   },
 }
 

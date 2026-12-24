@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-// Desenhos do fxpilot: a pessoa desenha por cima do jogo e digita um recado; o daemon local entrega isso a uma conversa
-// aberta, que pergunta por ele aqui e o envia como mensagem da pessoa. Com o fxmind 1.2.61 também instalado, os dois
-// perguntam pela mesma conversa e o daemon entrega cada desenho uma vez só.
+// Desenhos do fxpilot: a pessoa desenha por cima do jogo (ou seleciona linhas de um log) e digita um recado; o daemon
+// local entrega isso a uma conversa aberta, que pergunta por ele aqui e o envia como mensagem da pessoa. Com o fxmind
+// 1.2.61 também instalado, os dois perguntam pela mesma conversa e o daemon entrega cada desenho uma vez só.
 
 const TICK_MS = 1000
 export const SCAN_MS = 10_000
@@ -14,6 +14,8 @@ export const EMPTY_NOTE = 'Look at what I marked on the game screen.'
 
 type Daemon = { url: string; token: string; dirs: string[] }
 type Drawing = { id: string; player: number; note: string; path: string }
+/** O que o daemon mandou: um desenho, ou o texto já pronto de um trecho de log. */
+type Message = { id: string; text: string; image?: string }
 
 /** No estado da sessão, para sobreviver a um reload: o último prompt da pessoa e as imagens entregues. */
 const state = atom({ plugin: 'fxpilot', key: 'drawings' } as const, { activeAt: 0, paths: [] as readonly string[] })
@@ -64,6 +66,13 @@ function parseDrawing(value: unknown): Drawing | undefined {
   return { id: m.id, path: m.path, player: typeof m.player === 'number' ? m.player : 1, note: typeof m.note === 'string' ? m.note : '' }
 }
 
+function parseMessage(value: unknown): Message | undefined {
+  const m = value as { id?: unknown; kind?: unknown; text?: unknown } | null | undefined
+  if (m?.kind === 'log') return typeof m.id === 'string' && typeof m.text === 'string' && m.text !== '' ? { id: m.id, text: m.text } : undefined
+  const drawing = parseDrawing(value)
+  return drawing && { id: drawing.id, text: drawingPrompt(drawing), image: drawing.path }
+}
+
 async function homeDir($: EngineInterface): Promise<string> {
   return ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').replace(/\\/g, '/').replace(/\/+$/, '')
 }
@@ -91,31 +100,32 @@ async function post($: EngineInterface, daemon: Daemon, path: string, body: unkn
   })
 }
 
-/** O desenho entra como mensagem da pessoa, no turno em curso se houver; o daemon fica sabendo do resultado. */
-async function deliver($: EngineInterface, daemon: Daemon, drawing: Drawing) {
-  const path = norm(drawing.path)
-  await update($, state, s => ({ ...s, paths: [...s.paths.filter(p => p !== path), path] }))
+/** O desenho ou log entra como mensagem da pessoa, no turno em curso se houver; o daemon fica sabendo do resultado. */
+async function deliver($: EngineInterface, daemon: Daemon, message: Message) {
+  const path = message.image === undefined ? undefined : norm(message.image)
+  if (path !== undefined) await update($, state, s => ({ ...s, paths: [...s.paths.filter(p => p !== path), path] }))
   let delivered = false
   try {
-    const sent = await $.prompt.submit({ text: drawingPrompt(drawing), asUser: true, wait: false })
+    const sent = await $.prompt.submit({ text: message.text, asUser: true, wait: false })
     delivered = sent.drop === undefined
   } catch {
     delivered = false
   }
   if (!delivered) {
-    await update($, state, s => ({ ...s, paths: s.paths.filter(p => p !== path) }))
-    $.ui.toast('fxpilot: your drawing did not get into the chat. The agent can still read it with user_drawing.')
+    if (path !== undefined) await update($, state, s => ({ ...s, paths: s.paths.filter(p => p !== path) }))
+    const what = path === undefined ? 'message' : 'drawing'
+    $.ui.toast(`fxpilot: your ${what} did not get into the chat. The agent can still read it with user_drawing.`)
   }
-  await post($, daemon, '/agent/result', { id: drawing.id, delivered }, RESULT_TIMEOUT_MS).catch(() => undefined)
+  await post($, daemon, '/agent/result', { id: message.id, delivered }, RESULT_TIMEOUT_MS).catch(() => undefined)
 }
 
 async function poll($: EngineInterface, daemon: Daemon, body: unknown) {
   try {
     const res = await post($, daemon, '/agent/poll', body, POLL_TIMEOUT_MS)
     if (res.status !== 200) throw new Error(`status ${res.status}`)
-    const drawing = parseDrawing((JSON.parse(res.text) as { message?: unknown }).message)
+    const message = parseMessage((JSON.parse(res.text) as { message?: unknown }).message)
     // Sem await: o envio pode demorar, e as consultas continuam enquanto isso.
-    if (drawing) void deliver($, daemon, drawing).catch(() => undefined)
+    if (message) void deliver($, daemon, message).catch(() => undefined)
   } catch {
     failed.add(daemon.url)
   }
@@ -155,7 +165,7 @@ async function tick($: EngineInterface) {
       activeAt = now
       await update($, state, s => ({ ...s, activeAt: now }))
     }
-    const body = { session: await $.session.id(), title: (sessionTitle || folder).slice(0, TITLE_CHARS), active_at: activeAt }
+    const body = { session: await $.session.id(), title: (sessionTitle || folder).slice(0, TITLE_CHARS), active_at: activeAt, logs: true }
     await Promise.all(mine.map(d => poll($, d, body)))
   } catch {
     // Nunca chega à pessoa, nem ao log a cada segundo.

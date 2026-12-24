@@ -346,7 +346,7 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 | Group | Tools |
 |---|---|
-| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (emulator maps) |
+| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (emulator maps), `perf_check` (emulator) |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
 | Interface | `ui_open` |
@@ -358,7 +358,7 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 ## Emulator and Game modes
 
-fxpilot has two modes. The agent picks one by context and prefers Emulator; the window follows its choice, and you can switch at the top of the sidebar. Switching starts and stops nothing.
+fxpilot has two modes. The agent picks one by context and prefers Emulator; the window follows its choice, and you can switch at the top left. The buttons of the window are icons: point at one to see its name. Switching starts and stops nothing.
 
 | Mode | `env` | What runs | Use it for |
 |---|---|---|---|
@@ -389,6 +389,7 @@ What it does:
 - Draws what the game camera sees, from behind the player: the player and everyone around as low-poly stand-in figures, vehicles at their real size, objects with the real shape and textures of the models in your `stream` folders (those of the base game show as one see-through collision box, whatever number of pieces they have), the walls and floors of your maps, and what scripts draw: markers of every type, lines, boxes, texts and sprites, with the textures the scripts create and those of your `stream` folders (`.ytd`), live DUI pages (`CreateDui`) included, also over the texture of a streamed model (`AddReplaceTexture`). A texture of the base game shows as a frame with its name. `game_screenshot` returns that view, and the fxpilot window shows it live: WASD moves the player where the camera looks, dragging turns the camera, scrolling moves it closer. The ground is the drawn map of Los Santos, laid flat. It is only a background and says nothing about collision. Its tiles are downloaded from [gtav-map-tiles](https://github.com/VIRUXE/gtav-map-tiles) as you look at them and kept in `~/.fxpilot/map`; the artwork belongs to Rockstar Games. Offline, the ground is plain.
 - Does what the game itself does with your keys: **F** gets in and out of vehicles, **Space** jumps, or pulls the handbrake at the wheel, left **Ctrl** crouches, **E** is the horn and **H** the headlights. Scripts have the last word, as in the game: a disabled control, a locked door or a task given to the ped stops the key. Every default keyboard and mouse control of GTA V reaches `IsControlPressed` and the like.
 - Shows the map from above, too: **Map** has the player in the middle, **City** the whole map with every player, vehicle and blip, and **Camera** goes back. Clicking the map sets the waypoint, and clicking the waypoint removes it.
+- Puts up to four players on the stage. **Add player** in the sidebar creates one, drag the gaps between the views to resize them, and the arrows at the end of a player's bar, or its name in the sidebar, give it the whole preview and bring the others back.
 - Has the pause menu: **Esc** or **P** opens the map of the city, and again goes back to the player. As in the game, an interface with the focus gets the Esc first, and scripts can tell the menu is open (`IsPauseMenuActive`), open it, close it or keep it from opening.
 - Joins as the game does: with the window open, the loading screen of the server (`loadscreen` in a manifest) covers the view until the scripts shut it down, with its progress, its cursor and what `deferrals.handover` sent. Then come the character selection and the spawn.
 - Has the F8 console: **F8** opens a field over the view that runs a command as that player and shows the answer. The arrows bring back earlier commands, and **Esc** closes only the field.
@@ -398,6 +399,7 @@ What it does:
 - Keeps the state scripts set and read back: vehicle models, parts, damage and paint, weapons and ammo, ragdoll, scenarios, synchronized scenes, particles, relationship groups, the HUD. The server reads what each client did to its entities. The models are those of GTA V, plus the ones in the `vehicles.meta` and `weapons.meta` of your resources.
 - Lists the natives that do nothing in it, and return zero, in `logs` with `source: simulator`.
 - Checks coordinates. `coords_check` says whether a ped fits at a position, whether it is inside a wall, under the ground or in the air, and the nearest free spot. Where no resource brings a map it answers `unknown`, never free: the GTA base map is not read.
+- Reports performance problems. `perf_check` lists the resources with problems and where each one is (file, line, function and reason), plus the cost of every resource. Counts (`measured`) hold in the game; what depends on time (`suspect`) is to be confirmed with `resmon`: the milliseconds here are only for comparing resources, and before and after a change. In the window, the pulse icon in the log panel shows the same report, and a click on a file copies its path and line.
 - Skips waiting: while a call waits on the game (`Wait`, `go_to`, `wait_until`) and nothing else is going on, its clock runs as fast as the machine allows.
 - Keeps the database in memory, starting from a copy of the real one made at every start. The real database is only read; if it is stopped, fxpilot starts it for the copy and stops it again. The copy stays in `.sim/database.sql`, next to `fxpilot.toml`, and holds the same data as your database, so do not share it. To always start from the same data, point `sim.seed` at a `db_snapshot`. Your server folder is only read.
 - Creates the tables your scripts use and the real database lacks, in memory only, and says so in the server console. The structure comes from a `.sql` of the resources, from the `CREATE TABLE` of a script or, with neither, from a guess by the queries, adjusted to the values the scripts send. Tables with a definition are created at start; one that would be a guess only when a script first queries it, and `db_tables` shows it as `pending` until then. `db_tables` lists them, and `define` replaces a wrong guess. The real database still lacks them: run the SQL there yourself. `sim.create_tables = false` turns it off.
@@ -410,11 +412,17 @@ It needs Node 22 or newer. The optional `[sim]` section of `fxpilot.toml` is des
 
 ## Show the agent what you mean
 
-Two icons sit over the top left corner of the docked game. **Control** (gamepad) hands your keyboard and mouse to the game, until you press left Ctrl+Alt or switch windows, and **Draw** (pencil) freezes the game image so you can draw on top of it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard. In Emulator mode only **Draw** is there, over the view of each player: a click on the view already gives it your keyboard and mouse.
+**Draw** (in the top bar) freezes the preview so you can draw on top of any player in it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard. With several players in the preview, the agent gets the view you drew on, or the whole preview, with the name of each player, when you drew on more than one.
+
+In Game mode, **Control** (gamepad, over the top left corner of the docked game) hands your keyboard and mouse to the game, until you press left Ctrl+Alt or switch windows. The emulator does not need it: a click on a view already gives it your keyboard and mouse.
 
 ### Straight to the open conversation
 
-Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude Code](#claude-code-plugin-recommended) installed, the message goes to the most recently used open Claude Code conversation of the project, which receives it as a prompt. Otherwise (no plugin or no open conversation) the drawing stays pending and the agent reads it with `user_drawing`.
+Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude Code](#claude-code-plugin-recommended) installed, the message goes to the most recently used open Claude Code conversation of the project, which receives it as a prompt.
+
+If no conversation on this PC picks it up (you are talking to Claude in the cloud, or the plugin is not installed), fxpilot pastes the image and your message in the Claude desktop app window you used last and sends them. It takes the keyboard for a few seconds, never touches a draft you left in the chat, and tells you when it could not send. In that case the drawing stays pending and the agent reads it with `user_drawing`.
+
+Log lines work the same way: select them in the log panel, type in the balloon that opens next to them and press Enter. The agent gets the lines, which log they came from (server, client or NUI, player 1 or 2, simulator or real game) and your message. Ctrl+C still copies the selection.
 
 The plugin finds the daemon through `~/.fxpilot/daemons/<port>.json` (`%USERPROFILE%` on Windows), written when the daemon starts. It holds the local API token, so do not share it.
 

@@ -28,6 +28,9 @@ import { Loading } from './game/loading.ts'
 import { ServerNatives } from './game/server.ts'
 import { learnWeapons } from './game/weapons.ts'
 import { learnVehicles, ModelNames } from './models.ts'
+import { before } from './natives.ts'
+import { performanceReport, type Source } from './performance.ts'
+import { Profile } from './profile.ts'
 import { Body, describeWorld } from './world.ts'
 
 const FRAME = 1000 / 60
@@ -84,6 +87,7 @@ export interface Client {
   readonly log: Log
   readonly body: Body
   readonly loading: Loading
+  readonly profile: Profile
 }
 
 /** O que build.mjs acrescenta ao motor. */
@@ -145,6 +149,9 @@ export class Simulator {
   #models: ModelNames | undefined
   readonly #natives: ServerNatives
   readonly #clientLogs = new Map<string, Log>()
+  readonly #profile: Profile
+  /** O texto dos scripts citados no relatório de desempenho, relido depois de um tempo. */
+  readonly #sources = new Map<string, { at: number; found: ReturnType<Source> }>()
   /** O que o servidor espera de fora: respostas HTTP e o banco abrindo. */
   readonly #pending: Set<Promise<unknown>>
   readonly #waits = new Map<symbol, Pace>()
@@ -176,6 +183,7 @@ export class Simulator {
     this.#pending = parts.pending
     this.#files = parts.files
     this.#options = options
+    this.#profile = this.#watch(engine.server)
     this.#natives = new ServerNatives(engine.server, () => [...this.#clients.values()].map(({ manager, player }) => ({ manager, netId: player.netId })))
   }
 
@@ -343,7 +351,7 @@ export class Simulator {
     const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
     const playerOf = (netId: number | undefined) => (netId === undefined ? number : [...this.#clients.values()].find((other) => other.player.netId === netId)?.number)
     const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
-    const client: Client = { number, manager, player, log, body, loading: new Loading(manager, this.engine.server) }
+    const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
     // Esperando a entrada, o relógio pode correr; esperando a tela, não: quem já está no jogo o veria acelerar.
@@ -497,6 +505,47 @@ export class Simulator {
       for (const command of down ? input.keyDown(key) : input.keyUp(key)) console.commands.invoke(command, '')
     })
     this.#touch()
+  }
+
+  /** Passa a medir um processo, antes de as resources dele subirem. */
+  #watch(manager: ResourceManager): Profile {
+    const profile = new Profile(manager, () => this.#clients.size)
+    const names = manager.side === 'server' ? { client: ['TriggerClientEventInternal', 'TriggerLatentClientEventInternal'] } : { server: ['TriggerServerEventInternal', 'TriggerLatentServerEventInternal'] }
+    for (const [way, natives] of Object.entries({ ...names, local: ['TriggerEventInternal'] })) {
+      for (const native of natives) before(manager, native, (event: string) => profile.event(way as 'client' | 'server' | 'local', String(event)))
+    }
+    return profile
+  }
+
+  /** As resources com problema de desempenho, onde está cada um, e quanto cada uma custa. */
+  performance(only: string | undefined, reset: boolean) {
+    const clients = [...this.#clients.values()]
+    const report = performanceReport(
+      [{ reading: this.#profile.read() }, ...clients.map(({ number, profile }) => ({ reading: profile.read(), player: number }))],
+      (file) => this.#source(file),
+      only,
+    )
+    if (reset) for (const profile of [this.#profile, ...clients.map((client) => client.profile)]) profile.reset()
+    return report
+  }
+
+  /** Um arquivo `resource/caminho`, como os scripts o chamam, no disco. */
+  #source(file: string): ReturnType<Source> {
+    const known = this.#sources.get(file)
+    if (known !== undefined && performance.now() - known.at < 10_000) return known.found
+    const slash = file.indexOf('/')
+    const resource = this.engine.server.getResource(file.slice(0, slash))
+    let found: ReturnType<Source>
+    if (resource !== undefined) {
+      const path = join(this.#options.dir, normalizePath(resource.path), file.slice(slash + 1))
+      try {
+        found = { path, lines: readFileSync(path, 'utf8').split('\n') }
+      } catch {
+        found = undefined
+      }
+    }
+    this.#sources.set(file, { at: performance.now(), found })
+    return found
   }
 
   stop(): void {

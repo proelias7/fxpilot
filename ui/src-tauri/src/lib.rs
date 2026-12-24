@@ -1,6 +1,8 @@
 //! Backend da janela do fxpilot: entrega à interface o endereço do daemon e encaixa a janela do game.
 
+mod chat;
 mod screen;
+mod usage;
 
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
@@ -57,12 +59,14 @@ struct Original {
     rect: [i32; 4],
 }
 
-/// Jogador 1 (FiveM normal) ou 2 (segunda instância, `-cl2`), como a interface manda.
+/// Jogador 1 (FiveM normal) ou 2 (segunda instância, `-cl2`), como a interface manda. O 3 e o 4 só existem no emulador.
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(try_from = "u8")]
 enum Player {
     One,
     Two,
+    Three,
+    Four,
 }
 
 impl TryFrom<u8> for Player {
@@ -71,18 +75,22 @@ impl TryFrom<u8> for Player {
         match n {
             1 => Ok(Self::One),
             2 => Ok(Self::Two),
+            3 => Ok(Self::Three),
+            4 => Ok(Self::Four),
             _ => Err(format!("unknown player {n}")),
         }
     }
 }
 
 impl Player {
-    const ALL: [Player; 2] = [Player::One, Player::Two];
+    const ALL: [Player; 4] = [Player::One, Player::Two, Player::Three, Player::Four];
 
     fn state_file(self) -> PathBuf {
         std::env::temp_dir().join(match self {
             Self::One => "fxpilot-dock.json",
             Self::Two => "fxpilot-dock-2.json",
+            Self::Three => "fxpilot-dock-3.json",
+            Self::Four => "fxpilot-dock-4.json",
         })
     }
 }
@@ -107,6 +115,9 @@ unsafe fn is_second_client(window: HWND) -> bool {
 
 /// Janela do game do jogador. "grcWindow" é a classe da janela do GTA V / FiveM, igual nas duas instâncias.
 fn find_game(player: Player) -> Option<HWND> {
+    if !matches!(player, Player::One | Player::Two) {
+        return None;
+    }
     let mut last = None;
     // Limite: as janelas podem mudar durante a leitura.
     for _ in 0..50 {
@@ -120,11 +131,11 @@ fn find_game(player: Player) -> Option<HWND> {
 }
 
 /// Um estado por jogador.
-struct PerPlayer<T>([Mutex<Option<T>>; 2]);
+struct PerPlayer<T>([Mutex<Option<T>>; Player::ALL.len()]);
 
 impl<T> PerPlayer<T> {
     fn new() -> Self {
-        Self([Mutex::new(None), Mutex::new(None)])
+        Self(Player::ALL.map(|_| Mutex::new(None)))
     }
 
     fn of(&self, player: Player) -> &Mutex<Option<T>> {
@@ -385,7 +396,7 @@ fn restore(app: &AppHandle, player: Player) {
         }
     }
     // O game vai sair do palco: um desenho em andamento perde o lugar.
-    if app.state::<Drawing>().0.lock().unwrap().as_ref().is_some_and(|d| d.player == player) {
+    if app.state::<Drawing>().0.lock().unwrap().as_ref().is_some_and(|d| d.covers(player)) {
         close_drawing(app, DrawingEnded::default());
     }
     if let Some(o) = app.state::<Dock>().of(player).lock().unwrap().take() {
@@ -474,19 +485,18 @@ fn control_game(window: WebviewWindow, dock: State<Dock>, player: Player) -> Res
 /// Tamanho da janela dos ícones e distância até o canto do game, em pixels lógicos. A largura sobra para o
 /// lembrete de como sair do Control.
 const ACTIONS_SIZE: (f64, f64) = (230.0, 36.0);
-/// Na tela do emulador só há o Draw, e a sobra da largura tiraria dela os cliques. A página esconde o Control
-/// quando a janela é estreita assim (app.css).
-const SCREEN_ACTIONS_WIDTH: f64 = 36.0;
 const ACTIONS_MARGIN: f64 = 8.0;
 
 /// Jogadores cuja janela de ícones já pintou: antes disso ela apareceria vazia.
 #[derive(Default)]
-struct ActionsReady(Mutex<[bool; 2]>);
+struct ActionsReady(Mutex<[bool; Player::ALL.len()]>);
 
 fn actions_label(player: Player) -> &'static str {
     match player {
         Player::One => "actions-1",
         Player::Two => "actions-2",
+        Player::Three => "actions-3",
+        Player::Four => "actions-4",
     }
 }
 
@@ -494,7 +504,7 @@ fn actions_window(app: &AppHandle, player: Player) -> Option<HWND> {
     app.get_webview_window(actions_label(player))?.hwnd().ok().map(|h| HWND(h.0 as *mut _))
 }
 
-/// Cria a janela transparente com os ícones Control e Draw do jogador. O FiveM é uma janela à parte e cobre
+/// Cria a janela transparente com o ícone Control do jogador. O FiveM é uma janela à parte e cobre
 /// tudo o que a interface desenha embaixo dele, então os ícones também precisam ser uma, acima da dele.
 /// Mostrar e esconder é sempre pelo Win32: o `show` do Tauri daria o foco a ela.
 /// `async`: criar uma janela num comando síncrono trava no Windows.
@@ -542,10 +552,6 @@ fn on_stage(app: &AppHandle, player: Player) -> Option<HWND> {
     Some(HWND(window as *mut _))
 }
 
-fn is_emulated(app: &AppHandle, player: Player) -> bool {
-    app.state::<Screens>().0.lock().unwrap()[player as usize].is_some()
-}
-
 /// Mostra os ícones de tudo o que está no palco.
 fn show_actions(app: &AppHandle) {
     for player in Player::ALL {
@@ -578,14 +584,12 @@ fn place_actions(app: &AppHandle, player: Player, game: HWND, rect: &RECT) {
     let scale = main.scale_factor().unwrap_or(1.0);
     let px = |logical: f64| (logical * scale).round() as i32;
     let margin = px(ACTIONS_MARGIN);
-    let emulated = is_emulated(app, player);
-    let width = px(if emulated { SCREEN_ACTIONS_WIDTH } else { ACTIONS_SIZE.0 }).min(rect.right - rect.left - 2 * margin);
+    let width = px(ACTIONS_SIZE.0).min(rect.right - rect.left - 2 * margin);
     let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW;
     unsafe {
         let _ = SetWindowPos(actions, None, rect.left + margin, rect.top + margin, width, px(ACTIONS_SIZE.1), flags);
-        // Durante o Control eles já estão acima de tudo (`lock_actions`). A tela do emulador é filha da janela
-        // principal, dona dos ícones: eles já ficam acima dela.
-        if !emulated && GetWindowLongPtrW(game, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0 {
+        // Durante o Control eles já estão acima de tudo (`lock_actions`).
+        if GetWindowLongPtrW(game, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0 {
             raise_over(actions, game);
         }
     }
@@ -625,11 +629,48 @@ fn lock_actions(app: &AppHandle, player: Player, locked: bool) {
     show_actions(app);
 }
 
-/// Desenho em andamento por cima do game de um jogador. Um de cada vez.
+/// Desenho em andamento, por cima de todas as telas do palco. Um de cada vez.
 struct DrawingState {
-    player: Player,
-    /// Imagem do game ao abrir: largura e altura (u32 LE) seguidas dos pixels em RGBA.
+    /// As telas congeladas e onde cada uma está agora.
+    views: Vec<(Player, RECT)>,
+    /// Imagem do palco ao abrir: largura e altura (u32 LE) seguidas dos pixels em RGBA.
     frame: Vec<u8>,
+}
+
+impl DrawingState {
+    fn covers(&self, player: Player) -> bool {
+        self.views.iter().any(|(p, _)| *p == player)
+    }
+}
+
+/// O lugar da tela de um jogador na imagem do desenho.
+#[derive(Serialize, Clone)]
+struct DrawingView {
+    player: u8,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+/// As telas dos jogadores que estão no palco.
+fn views_on_stage(app: &AppHandle) -> Vec<(Player, RECT)> {
+    let rect = |player: Player| {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(on_stage(app, player)?, &mut r) }.ok()?;
+        Some((player, r))
+    };
+    Player::ALL.into_iter().filter_map(rect).collect()
+}
+
+/// O menor retângulo que cobre todas as telas; `None` sem nenhuma.
+fn around(views: &[(Player, RECT)]) -> Option<RECT> {
+    views.iter().map(|(_, r)| *r).reduce(|a, b| RECT {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    })
 }
 
 #[derive(Default)]
@@ -683,53 +724,70 @@ unsafe fn capture(rect: &RECT) -> Result<Vec<u8>, String> {
     Ok(frame)
 }
 
-/// Mantém a janela de desenho exatamente por cima do game do jogador que está sendo desenhado.
-fn place_drawing(window: &WebviewWindow, player: Player, rect: &Rect) {
-    if window.state::<Drawing>().0.lock().unwrap().as_ref().is_none_or(|d| d.player != player) {
-        return;
-    }
-    let Some(Ok(h)) = window.get_webview_window("draw").map(|w| w.hwnd()) else { return };
+/// Mantém a janela de desenho exatamente por cima das telas que ela congelou, quando a de um jogador anda. O lugar
+/// novo vem de quem a moveu: o game sai do lugar de forma assíncrona, e perguntar ao Windows daria o antigo.
+fn place_drawing(window: &WebviewWindow, player: Player, rect: &RECT) {
+    let area = {
+        let drawing = window.state::<Drawing>();
+        let mut state = drawing.0.lock().unwrap();
+        let Some(d) = state.as_mut() else { return };
+        let Some(view) = d.views.iter_mut().find(|(p, _)| *p == player) else { return };
+        view.1 = *rect;
+        around(&d.views)
+    };
+    let (Some(r), Some(Ok(h))) = (area, window.get_webview_window("draw").map(|w| w.hwnd())) else { return };
     unsafe {
-        let _ = SetWindowPos(HWND(h.0 as *mut _), Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE);
+        let _ = SetWindowPos(HWND(h.0 as *mut _), Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
     }
 }
 
 /// Leva junto com o game o que fica por cima dele.
 fn place_overlays(window: &WebviewWindow, player: Player, game: HWND, rect: &Rect) {
-    place_drawing(window, player, rect);
     let r = RECT { left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height };
+    place_drawing(window, player, &r);
     place_actions(window.app_handle(), player, game, &r);
 }
 
-/// Começa um desenho: congela a imagem do game e avisa a janela "draw", que aparece (`show_drawing`)
-/// depois de pintar essa imagem.
+/// Começa um desenho: congela a imagem de todas as telas do palco e avisa a janela "draw", que aparece
+/// (`show_drawing`) depois de pintar essa imagem.
 #[tauri::command]
-fn start_drawing(window: WebviewWindow, drawing: State<Drawing>, player: Player) -> Result<(), String> {
-    let game = on_stage(window.app_handle(), player).ok_or("the game is not docked")?;
+fn start_drawing(window: WebviewWindow, drawing: State<Drawing>) -> Result<(), String> {
+    let app = window.app_handle();
+    let views = views_on_stage(app);
+    let area = around(&views).ok_or("no player is on the preview yet")?;
     let mut state = drawing.0.lock().unwrap();
     if state.is_some() {
         return Err("a drawing is already open".into());
     }
     // Os ícones não podem sair na imagem. Dois quadros do DWM: o que já estava a caminho e um sem eles.
     for p in Player::ALL {
-        hide_actions(window.app_handle(), p);
+        hide_actions(app, p);
     }
-    let mut r = RECT::default();
     let frame = unsafe {
         let _ = DwmFlush();
         let _ = DwmFlush();
-        GetWindowRect(game, &mut r).map_err(|e| e.to_string()).and_then(|()| capture(&r))
+        capture(&area)
     };
     let frame = match frame {
         Ok(frame) => frame,
         Err(e) => {
             drop(state);
-            show_actions(window.app_handle());
+            show_actions(app);
             return Err(e);
         }
     };
-    *state = Some(DrawingState { player, frame });
-    window.app_handle().emit("draw-started", player as u8 + 1).map_err(|e| e.to_string())
+    let places: Vec<DrawingView> = views
+        .iter()
+        .map(|(p, r)| DrawingView {
+            player: *p as u8 + 1,
+            x: r.left - area.left,
+            y: r.top - area.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+        })
+        .collect();
+    *state = Some(DrawingState { views, frame });
+    app.emit("draw-started", places).map_err(|e| e.to_string())
 }
 
 /// A imagem congelada, em bytes crus (o JSON seria lento para uma tela inteira).
@@ -739,17 +797,14 @@ fn drawing_frame(drawing: State<Drawing>) -> Result<tauri::ipc::Response, String
     Ok(tauri::ipc::Response::new(std::mem::take(&mut state.as_mut().ok_or("no drawing open")?.frame)))
 }
 
-/// Mostra a janela de desenho sobre o game e dá o foco a ela, para os atalhos e o texto.
+/// Mostra a janela de desenho sobre o palco e dá o foco a ela, para os atalhos e o texto.
 #[tauri::command]
 fn show_drawing(window: WebviewWindow, drawing: State<Drawing>) -> Result<(), String> {
     let main = window.app_handle().get_webview_window("main").ok_or("main window not found")?;
-    let player = drawing.0.lock().unwrap().as_ref().ok_or("no drawing open")?.player;
-    let game = on_stage(window.app_handle(), player).ok_or("the game is not docked")?;
+    let r = drawing.0.lock().unwrap().as_ref().and_then(|d| around(&d.views)).ok_or("no drawing open")?;
     let owner = main.hwnd().map_err(|e| e.to_string())?.0 as isize;
     let draw = HWND(window.hwnd().map_err(|e| e.to_string())?.0 as *mut _);
     unsafe {
-        let mut r = RECT::default();
-        GetWindowRect(game, &mut r).map_err(|e| e.to_string())?;
         // Dono = a janela principal, e não o game: se o FiveM fechar, o Windows levaria esta janela junto.
         SetWindowLongPtrW(draw, GWLP_HWNDPARENT, owner);
         SetWindowPos(draw, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE).map_err(|e| e.to_string())?;
@@ -765,6 +820,8 @@ struct DrawingEnded {
     copied: bool,
     /// Conversa do Claude que recebeu o desenho na hora.
     sent_to: Option<String>,
+    /// Por que o desenho não entrou em nenhum chat.
+    problem: Option<String>,
 }
 
 /// Fecha a janela de desenho e avisa a interface se ele foi enviado e copiado.
@@ -784,8 +841,15 @@ fn close_drawing(app: &AppHandle, ended: DrawingEnded) {
 }
 
 #[tauri::command]
-fn end_drawing(app: AppHandle, sent: bool, copied: bool, sent_to: Option<String>) {
-    close_drawing(&app, DrawingEnded { sent, copied, sent_to });
+fn end_drawing(app: AppHandle, sent: bool, copied: bool, sent_to: Option<String>, problem: Option<String>) {
+    close_drawing(&app, DrawingEnded { sent, copied, sent_to, problem });
+}
+
+/// Cola o recado, em partes, no app do Claude (com `image`, antes dele a imagem copiada) e envia; devolve o título da
+/// janela que recebeu.
+#[tauri::command]
+async fn paste_in_chat(parts: Vec<String>, image: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || chat::send(&parts, image)).await.map_err(|e| e.to_string())?
 }
 
 /// Devolve a janela do game ao estilo, dono e posição originais.
@@ -796,7 +860,7 @@ fn undock_game(app: AppHandle, player: Player) {
 
 /// A tela do emulador que está no palco, de cada jogador.
 #[derive(Default)]
-struct Screens(Mutex<[Option<isize>; 2]>);
+struct Screens(Mutex<[Option<isize>; Player::ALL.len()]>);
 
 /// Encaixa a tela de um jogador simulado (`rect` a partir da área interna, em pixels físicos).
 #[tauri::command]
@@ -836,7 +900,7 @@ fn undock_screen(app: AppHandle, player: Player, screen: isize) {
     let last = app.state::<Screens>().0.lock().unwrap()[player as usize].take_if(|s| *s == screen).is_some();
     if last {
         // Um desenho em andamento perde o lugar.
-        if app.state::<Drawing>().0.lock().unwrap().as_ref().is_some_and(|d| d.player == player) {
+        if app.state::<Drawing>().0.lock().unwrap().as_ref().is_some_and(|d| d.covers(player)) {
             close_drawing(&app, DrawingEnded::default());
         }
         hide_actions(&app, player);
@@ -921,6 +985,7 @@ pub fn run() {
         .manage(Drawing::default())
         .manage(Screens::default())
         .manage(ActionsReady::default())
+        .manage(usage::LastUsage::default())
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -933,6 +998,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             daemon_info,
+            usage::usage,
             preview_game,
             dock_game,
             undock_game,
@@ -945,6 +1011,7 @@ pub fn run() {
             drawing_frame,
             show_drawing,
             end_drawing,
+            paste_in_chat,
             restart_app
         ])
         .on_window_event(|window, event| {
@@ -973,7 +1040,7 @@ pub fn run() {
                     restore(window.app_handle(), player);
                 }
                 undock_screens(window.app_handle());
-                for label in ["draw", actions_label(Player::One), actions_label(Player::Two)] {
+                for label in Player::ALL.map(actions_label).into_iter().chain(["draw"]) {
                     if let Some(overlay) = window.app_handle().get_webview_window(label) {
                         let _ = overlay.destroy();
                     }

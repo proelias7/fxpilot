@@ -6,8 +6,8 @@ export const inTauri = "__TAURI_INTERNALS__" in window;
 // A janela "draw" é a folha que fica por cima do game encaixado enquanto o usuário desenha.
 const windowLabel: string | undefined = inTauri ? (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label : undefined;
 export const isDrawWindow = windowLabel === "draw";
-/** As janelas "actions-1" e "actions-2" são os ícones por cima do game de cada jogador. */
-export const actionsPlayer: Player | null = windowLabel === "actions-1" ? 1 : windowLabel === "actions-2" ? 2 : null;
+/** As janelas "actions-1" a "actions-4" são o ícone por cima do game de cada jogador. */
+export const actionsPlayer = windowLabel?.startsWith("actions-") ? (Number(windowLabel.slice(8)) as Player) : null;
 
 type Info = { url: string; token: string };
 let info: Promise<Info> | undefined;
@@ -60,15 +60,20 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
 
 export type ProcState = { running: boolean; owned: boolean };
 export type ClientState = ProcState & { loaded?: boolean };
+/** `players`: quem está dentro do emulador. `max_players` falta em daemon de quando eram só dois. */
+export type SimState = ProcState & { players?: Player[]; max_players?: number };
 /** `client2` (segunda instância do FiveM) falta em daemon antigo. */
-export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] }; mode?: Mode };
+export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: SimState; mode?: Mode };
 /** Emulator: o emulador. Game: o banco, o servidor e o FiveM de verdade. */
 export type Mode = "emulator" | "game";
 export type Proc = Exclude<keyof Status, "mode">;
-export type Player = 1 | 2;
+/** No Game são dois; no emulador, até quatro. */
+export type Player = 1 | 2 | 3 | 4;
 export type Target = Proc | "all";
 export type Action = "start" | "stop" | "restart";
-export type Source = "server" | "client" | "nui" | "client2" | "nui2";
+/** O log do servidor, ou o do client e o das NUIs de um jogador; os do jogador 1 não levam número. */
+export type Source = "server" | "client" | "nui" | `${"client" | "nui"}${2 | 3 | 4}`;
+export const sourcePlayer = (source: Source) => (Number(source.match(/\d$/)?.[0]) || 1) as Player;
 /** De onde vem o log e para onde vai o comando: o servidor e o FiveM de verdade, ou o simulador. */
 export type Env = "game" | "sim";
 export type LogPage = { lines: string[]; cursor: number };
@@ -91,9 +96,38 @@ export const getSimScreen = (player: Player) => call<SimScreen | null>(`/sim/scr
 /** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8. */
 export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
 
+/** O que o fxpilot inteiro gasta: ele, o emulador e os navegadores das janelas. `cpu` é da máquina toda, em %. */
+export type Usage = { cpu: number | null; memory_mb: number };
+export const getUsage = () => invoke<Usage>("usage");
+/** Mostra o medidor na tela do jogador, com o FPS que ela mesma mede. Some sozinho se ninguém o renova. */
+export const setMeter = (player: Player, usage: Partial<Usage>) => call<unknown>(`/sim/view?player=${player}`, "POST", { meter: usage });
+
 /** Põe o jogador no servidor simulado, subindo-o se preciso. */
 export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
 export const leaveSim = (player: Player) => call<{ ok: boolean }>(`/sim/disconnect?player=${player}`, "POST");
+
+type Side = "client" | "server";
+/** Um problema de desempenho no emulador. `measured`: contado, igual no jogo; `suspect`: tirado do tempo do emulador. */
+export type PerfProblem = {
+  kind: "loop" | "native" | "nui" | "event" | "statebag" | "query" | "disk" | "hitch" | "heavy" | "memory" | "players";
+  severity: "high" | "medium" | "low";
+  certainty: "measured" | "suspect";
+  resource: string;
+  side: Side;
+  players?: Player[];
+  /** `resource/arquivo.lua`, a linha (falta em arquivo ofuscado), o texto dela e o caminho no disco. */
+  file?: string;
+  line?: number;
+  code?: string;
+  path?: string;
+  data: Record<string, number | string>;
+};
+export type PerfResource = { resource: string; side: Side; ms: number; peak_ms: number; memory_mb: number; threads: number; natives_per_tick: number; events_per_s: number; queries_per_s: number };
+export type Perf = { seconds: number; warming: number; problems: PerfProblem[]; resources: PerfResource[] };
+
+export const getPerf = () => call<Perf>("/sim/perf");
+/** Zera as medidas, para comparar antes e depois de uma mudança. */
+export const resetPerf = () => call<Perf>("/sim/perf/reset", "POST");
 
 export const setMode = (mode: Mode) => call<{ mode: Mode }>(`/mode/${mode}`, "POST");
 
@@ -101,7 +135,7 @@ export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST")
 
 /** Comando no console do servidor (`env`: de verdade ou simulado) ou, nas abas de client, no F8 do jogador. */
 export const sendCommand = (command: string, env: Env, source: Source) =>
-  call<{ output?: string }>(source === "server" ? `/command?env=${env}` : `/client-command?env=${env}&player=${source === "client2" ? 2 : 1}`, "POST", { command });
+  call<{ output?: string }>(source === "server" ? `/command?env=${env}` : `/client-command?env=${env}&player=${sourcePlayer(source)}`, "POST", { command });
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export const dockGame = (player: Player, rect: Rect) => invoke<void>("dock_game", { player, rect });
@@ -111,20 +145,31 @@ export const undockGame = (player: Player) => invoke<void>("undock_game", { play
 /** Encaixa a janela da tela simulada na área do palco; `focus` dá o teclado a ela. */
 export const dockScreen = (player: Player, screen: number, rect: Rect, focus: boolean) => invoke<void>("dock_screen", { player, screen, rect, focus });
 export const undockScreen = (player: Player, screen: number) => invoke<void>("undock_screen", { player, screen });
-/** Põe os ícones Control e Draw por cima do game encaixado; na tela do emulador, só o Draw. */
+/** Põe o ícone Control por cima do game encaixado. */
 export const openActions = (player: Player) => invoke<void>("open_actions", { player });
 export const actionsReady = (player: Player) => invoke<void>("actions_ready", { player });
 export const controlGame = (player: Player) => invoke<void>("control_game", { player });
 
 /** `sentTo`: conversa do Claude que recebeu o desenho na hora; null = nenhuma aberta. */
-export type DrawingEnded = { sent: boolean; copied: boolean; sentTo: string | null };
-export const startDrawing = (player: Player) => invoke<void>("start_drawing", { player });
-/** Imagem congelada do game: largura e altura (u32 LE) e os pixels em RGBA. */
+export type DrawingEnded = { sent: boolean; copied: boolean; sentTo: string | null; problem: string | null };
+/** O lugar da tela de um jogador na imagem do desenho, em pixels dela. */
+export type DrawingView = { player: Player; x: number; y: number; width: number; height: number };
+/** Congela todas as telas do palco numa imagem só, para desenhar por cima. */
+export const startDrawing = () => invoke<void>("start_drawing");
+/** Imagem congelada do palco: largura e altura (u32 LE) e os pixels em RGBA. */
 export const drawingFrame = () => invoke<ArrayBuffer>("drawing_frame");
 export const showDrawing = () => invoke<void>("show_drawing");
 export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", ended);
+/** Cola as partes do texto no app do Claude, antes delas a imagem copiada se `image`, e envia. Devolve o título da janela que recebeu. */
+export const pasteInChat = (parts: string[], image: boolean) => invoke<string>("paste_in_chat", { parts, image });
+/** Marca o desenho ou o trecho de log como visto, para não voltar no resultado de uma tool. */
+export const drawingDelivered = (id: string) => call<{ ok: boolean }>("/agent/result", "POST", { id, delivered: true });
 /** Entrega ao agente a imagem desenhada (JPEG em base64) e o recado. */
 export const sendDrawing = (player: Player, image: string, note: string) => call<{ ok: boolean; path: string; sent_to?: string | null }>(`/drawing?player=${player}`, "POST", { image, note });
+
+/** Entrega ao agente um trecho do log e o recado. `block`: o trecho com a origem dele, pronto para um chat. */
+export const sendLogExcerpt = (excerpt: { source: Source; env: Env; text: string; note: string }) =>
+  call<{ id: string; block: string; sent_to?: string | null }>("/log-excerpt", "POST", excerpt);
 
 export type UpdateState = "disabled" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "error";
 export type UpdateInfo = { current: string; latest: string | null; state: UpdateState; error: string | null; reason: string | null };
