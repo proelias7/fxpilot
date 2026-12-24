@@ -37,6 +37,58 @@ const FRAME_SCRIPT = `(() => {
   define('invokeNative', () => {})
   window.registerEpoxyHandler = () => {}
   define('sendEpoxyMessage', () => {})
+  // Um monitor de 200 Hz pede 200 quadros por segundo, e cem NUIs abertas gastariam nisso um quarto de um núcleo. A
+  // página raiz abre a vez de todas juntas, a cada __pace ms (root.js); o quadro em si continua sendo o do navegador.
+  const native = window.requestAnimationFrame.bind(window)
+  if (window === window.top) {
+    window.__pace = 29
+    const waiting = new Set()
+    let last = 0
+    let timer
+    const open = () => {
+      timer = undefined
+      native(() => { last = performance.now() })
+      const all = [...waiting]
+      waiting.clear()
+      for (const go of all) go()
+    }
+    window.__turn = (go) => {
+      waiting.add(go)
+      timer ??= setTimeout(open, last + window.__pace - performance.now())
+    }
+  }
+  let turn
+  try {
+    turn = window.top.__turn
+  } catch {
+    // Uma página que o navegador isolou fica com os quadros dele.
+  }
+  if (turn !== undefined) {
+    let asked = new Map()
+    let running = asked
+    let id = 0
+    const run = (now) => {
+      running = asked
+      asked = new Map()
+      for (const callback of running.values()) {
+        try {
+          callback(now)
+        } catch (error) {
+          reportError(error)
+        }
+      }
+    }
+    const go = () => native(run)
+    window.requestAnimationFrame = (callback) => {
+      if (asked.size === 0) turn(go)
+      asked.set(++id, callback)
+      return id
+    }
+    window.cancelAnimationFrame = (id) => {
+      asked.delete(id)
+      running.delete(id)
+    }
+  }
   const report = window.__fxpilot
   const tell = (message) => report?.(JSON.stringify(message))
   for (const type of ['keydown', 'keyup']) {
@@ -78,6 +130,8 @@ interface View {
 }
 
 export interface ScreenOptions {
+  /** De qual player é a tela: ela diz isso num canto. */
+  readonly player: number
   /** O fxpilot-ui, que sabe abrir a tela numa janela dele. */
   readonly app?: string | undefined
   readonly browser?: string | undefined
@@ -239,6 +293,7 @@ export class Screen {
       if (result.value === 'function') break
       await sleep(20)
     }
+    this.#tell({ type: 'player', number: this.#options.player })
     const nui = this.#client.manager.nui!
     const tell = (event: unknown) => {
       this.#simulator.touch()

@@ -18,8 +18,13 @@ const PAUSED = 0.6
 const TURN = 0.2
 /** Até onde o meio da vista vai ao arrastar: a ilha e Cayo Perico. */
 const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 }
-/** Entre um desenho do mundo e o próximo: as NUIs dividem o processo com ele. */
-const PACE = 30
+/**
+ * O mínimo, em ms, entre um quadro e o próximo (browser.ts): uns 60 por segundo com alguém olhando. Sem ninguém o mundo
+ * não é desenhado, e as NUIs vão a 30, que é o que as animações delas precisam para durar o mesmo tempo.
+ */
+const [SEEN, UNSEEN] = [12.5, 29]
+/** Com o mundo parado há este tanto de quadros, ele é lido menos vezes. */
+const STILL = 60
 
 const canvas = document.querySelector('canvas')
 const g = canvas.getContext('2d')
@@ -65,6 +70,7 @@ window.__sim = (events) => {
     if (event.type === 'create') create(event)
     else if (event.type === 'watch') watch(event.on)
     else if (event.type === 'view') change(event)
+    else if (event.type === 'player') document.body.dataset.player = event.number
     else if (frame === undefined) continue
     else if (event.type === 'destroy') {
       frame.element.remove()
@@ -143,8 +149,8 @@ function paint(shot) {
 async function watch(on) {
   if (watched === on) return
   watched = on
+  window.__pace = on ? SEEN : UNSEEN
   while (watched) {
-    const start = performance.now()
     if (!shooting) {
       try {
         await read(!onMap())
@@ -155,7 +161,7 @@ async function watch(on) {
         await wait(500)
       }
     }
-    await wait(PACE - (performance.now() - start))
+    if (repaints > STILL) await wait(20)
     await nextFrame()
   }
 }
@@ -217,6 +223,7 @@ resize()
 /** Prepara a tela para uma captura, e depois a devolve a quem está olhando. */
 window.__shoot = async (on) => {
   shooting = on
+  document.body.classList.toggle('shot', on)
   document.body.classList.toggle('bare', !on && !view.interfaces)
   if (!on) return
   await read(true)
