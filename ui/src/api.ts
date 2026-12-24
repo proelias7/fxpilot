@@ -4,7 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
 // A janela "draw" é a folha que fica por cima do game encaixado enquanto o usuário desenha.
-export const isDrawWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label === "draw";
+const windowLabel: string | undefined = inTauri ? (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label : undefined;
+export const isDrawWindow = windowLabel === "draw";
+/** As janelas "actions-1" e "actions-2" são os ícones por cima do game de cada jogador. */
+export const actionsPlayer: Player | null = windowLabel === "actions-1" ? 1 : windowLabel === "actions-2" ? 2 : null;
 
 type Info = { url: string; token: string };
 let info: Promise<Info> | undefined;
@@ -94,6 +97,9 @@ export const undockGame = (player: Player) => invoke<void>("undock_game", { play
 /** Encaixa a janela da tela simulada na área do palco; `focus` dá o teclado a ela. */
 export const dockScreen = (screen: number, rect: Rect, focus: boolean) => invoke<void>("dock_screen", { screen, rect, focus });
 export const undockScreen = (screen: number) => invoke<void>("undock_screen", { screen });
+/** Põe os ícones Control e Draw por cima do game encaixado. */
+export const openActions = (player: Player) => invoke<void>("open_actions", { player });
+export const actionsReady = (player: Player) => invoke<void>("actions_ready", { player });
 export const controlGame = (player: Player) => invoke<void>("control_game", { player });
 
 /** `sentTo`: conversa do Claude que recebeu o desenho na hora; null = nenhuma aberta. */
