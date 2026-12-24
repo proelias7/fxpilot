@@ -1,10 +1,11 @@
 import { ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 // Vão entre as telas, em px. A janela do game cobre o HTML embaixo dela: o ponteiro só pega a divisória no vão.
-const GAP = 7;
+const GAP = 8;
 // O menor lugar de um jogador, em px: na largura ainda cabem os botões da barra dele.
 const MIN = { cols: 264, rows: 120 };
-const BAR = 32;
+// O que a moldura do lugar tira da altura da tela: a barra e a folga embaixo.
+const BAR = 44;
 const KEY = "stageSizes";
 
 /** Quantas telas há em cada linha: [2, 2] são quatro em quadrado, e [3], três lado a lado. */

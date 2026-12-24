@@ -37,7 +37,13 @@ const ICONS = {
   draw: <path d="M3 13l.7-3L10.8 2.9a1.4 1.4 0 0 1 2 0l.3.3a1.4 1.4 0 0 1 0 2L6 12.3zM9.6 4.1l2.3 2.3" />,
   add: <path d="M8 3.5v9M3.5 8h9" />,
   remove: <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />,
-  warning: <path d="M8 2.5l6 10.7H2zM8 6.7v3M8 11.4h.01" />,
+  copy: <path d="M6.5 5.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM3.5 10.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1" />,
+  check: <path d="M3.5 8.5l3 3 6-7" />,
+  chevron: <path d="M4 6l4 4 4-4" />,
+  search: <path d="M7 2.8a4.2 4.2 0 1 0 0 8.4A4.2 4.2 0 1 0 7 2.8zM10.2 10.2l3 3" />,
+  error: <path d="M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 1 0 8 2.2zM8 5v3.6M8 11h.01" />,
+  follow: <path d="M8 2.5v7.5M4.8 7L8 10.2 11.2 7M3 13.5h10" />,
+  clear: <path d="M2.8 4.5h10.4M6 4.5V3a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.5M4.2 4.5l.6 8.2a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.2" />,
   detach: <path d="M9.5 2.5h4v4M13.5 2.5L8 8M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />,
 } satisfies Record<string, ReactNode>;
 

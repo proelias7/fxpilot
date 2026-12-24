@@ -358,7 +358,7 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 ## Emulator and Game modes
 
-fxpilot has two modes. The agent picks one by context and prefers Emulator; the window follows its choice, and you can switch at the top of the sidebar. The buttons of the window are icons: point at one to see its name. Switching starts and stops nothing.
+fxpilot has two modes. The agent picks one by context and prefers Emulator; the window follows its choice, and you can switch at the top left. The buttons of the window are icons: point at one to see its name. Switching starts and stops nothing.
 
 | Mode | `env` | What runs | Use it for |
 |---|---|---|---|
@@ -388,7 +388,7 @@ What it does:
 - Reads the collision of the maps your resources stream (`.ybn`, placed by `.ymap`): walls stop the ped, `go_to` walks around them, and ground height, raycasts and line of sight answer from it.
 - Draws what the game camera sees, from behind the player: the player and everyone around as low-poly stand-in figures, vehicles at their real size, objects as boxes, the walls and floors of your maps, and what scripts draw (markers, lines, boxes, 3D text). `game_screenshot` returns that view, and the fxpilot window shows it live: WASD moves the player where the camera looks, dragging turns the camera, scrolling moves it closer. The ground is the drawn map of Los Santos, laid flat. It is only a background and says nothing about collision. Its tiles are downloaded from [gtav-map-tiles](https://github.com/VIRUXE/gtav-map-tiles) as you look at them and kept in `~/.fxpilot/map`; the artwork belongs to Rockstar Games. Offline, the ground is plain.
 - Shows the map from above, too: **Map** has the player in the middle, **City** the whole map with every player, vehicle and blip, and **Camera** goes back. Clicking the map sets the waypoint, and clicking the waypoint removes it.
-- Puts up to four players on the stage. **Add player** in the sidebar creates one, drag the lines between the views to resize them, and the arrows at the end of a player's bar, or its name in the sidebar, give it the whole preview and bring the others back.
+- Puts up to four players on the stage. **Add player** in the sidebar creates one, drag the gaps between the views to resize them, and the arrows at the end of a player's bar, or its name in the sidebar, give it the whole preview and bring the others back.
 - Has the pause menu: **Esc** or **P** opens the map of the city, and again goes back to the player. As in the game, an interface with the focus gets the Esc first, and scripts can tell the menu is open (`IsPauseMenuActive`), open it, close it or keep it from opening.
 - Joins as the game does: with the window open, the loading screen of the server (`loadscreen` in a manifest) covers the view until the scripts shut it down, with its progress, its cursor and what `deferrals.handover` sent. Then come the character selection and the spawn.
 - Has the F8 console: **F8** opens a field over the view that runs a command as that player and shows the answer. The arrows bring back earlier commands, and **Esc** closes only the field.
@@ -409,7 +409,7 @@ It needs Node 22 or newer. The optional `[sim]` section of `fxpilot.toml` is des
 
 ## Show the agent what you mean
 
-**Draw** (pencil, in the sidebar) freezes the preview so you can draw on top of any player in it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard. With several players in the preview, the agent gets the view you drew on, or the whole preview, with the name of each player, when you drew on more than one.
+**Draw** (at the bottom of the sidebar) freezes the preview so you can draw on top of any player in it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard. With several players in the preview, the agent gets the view you drew on, or the whole preview, with the name of each player, when you drew on more than one.
 
 In Game mode, **Control** (gamepad, over the top left corner of the docked game) hands your keyboard and mouse to the game, until you press left Ctrl+Alt or switch windows. The emulator does not need it: a click on a view already gives it your keyboard and mouse.
 

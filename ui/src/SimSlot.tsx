@@ -12,6 +12,30 @@ function rectOf(area: HTMLElement): Rect {
   return { x: Math.round(left * k), y: Math.round(top * k), width: Math.round(width * k), height: Math.round(height * k) };
 }
 
+/** A posição do jogador: um clique copia "x, y, z, h", pronto para um vec4. */
+function Coords({ screen, onNotice }: { screen: SimScreen; onNotice: Props["onNotice"] }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const xyz = [screen.x, screen.y, screen.z].map((n) => n.toFixed(2)).join(", ");
+  const copy = () =>
+    navigator.clipboard.writeText(`${xyz}, ${screen.heading.toFixed(2)}`).then(
+      () => setCopied(true),
+      (e) => onNotice(`Could not copy the position: ${e.message ?? e}`, true),
+    );
+  return (
+    <button className="sim-coords" data-copied={copied || undefined} onClick={copy} aria-label={copied ? "Position copied" : "Copy position"} title={`Copy position (x, y, z, heading): ${xyz}, ${screen.heading.toFixed(2)}`}>
+      <span className="sim-xyz">
+        {xyz}, {screen.heading.toFixed(0)}°
+      </span>
+      <Icon name={copied ? "check" : "copy"} />
+    </button>
+  );
+}
+
 type Props = {
   player: Player;
   up: boolean;
@@ -114,12 +138,11 @@ export default function SimSlot({ player, up, entering, first, players, expanded
   }, [hosted, player, first]);
 
   const choose = (view: Partial<SimView> & { city?: true }) => void setSimView(player, view).catch((e) => onNotice(String(e.message ?? e), true));
-  const place = screen && `${[screen.x, screen.y, screen.z].map((n) => n.toFixed(2)).join(", ")}, ${screen.heading.toFixed(0)}°`;
   const { interfaces = true, follow = true } = screen?.view ?? {};
 
   return (
     <section className="slot sim-slot" aria-label={`Player ${player}`} data-player={player} data-docked={screen ? "" : undefined} data-playing={screen?.playing || undefined}>
-      <header className="bar" onDoubleClick={(e) => players.length > 1 && !(e.target as Element).closest("button, .sim-coords") && onExpand(expanded ? null : player)}>
+      <header className="bar" onDoubleClick={(e) => players.length > 1 && !(e.target as Element).closest("button") && onExpand(expanded ? null : player)}>
         <span className="slot-name" title={`Player ${player}`}>
           <Icon name="player" />
           {player}
@@ -132,35 +155,17 @@ export default function SimSlot({ player, up, entering, first, players, expanded
         )}
         {screen && !screen.loading && (
           <>
-            {hosted !== null && (
-              <span
-                className="sim-keys"
-                role="img"
-                data-on={screen.playing || undefined}
-                aria-label={screen.playing ? "Keyboard on" : "Keyboard off"}
-                title={screen.playing ? "Keyboard on: what you type goes to this player. F8 opens the console" : "Keyboard off: click the view to play"}
-              >
+            <Coords screen={screen} onNotice={onNotice} />
+            {screen.playing && (
+              <span className="sim-keys" role="img" aria-label="Keyboard on" title="Keyboard on: what you type goes to this player. F8 opens the console">
                 <Icon name="keyboard" />
-              </span>
-            )}
-            <span className="sim-coords" title={`Player position (x, y, z, heading): ${place}`}>
-              {place}
-            </span>
-            {!screen.map && (
-              <span
-                className="sim-unknown"
-                role="img"
-                aria-label="No collision here"
-                title="No collision here: no resource brings a readable map for this place, so walls and floors are unknown"
-              >
-                <Icon name="warning" />
               </span>
             )}
           </>
         )}
         <span className="sim-tools">
           {expanded && players.length > 1 && (
-            <span className="tools" role="group" aria-label="Player on screen">
+            <span className="seg" role="group" aria-label="Player on screen">
               {players.map((n) => (
                 <Tool key={n} label={`Player ${n}`} pressed={n === player} onClick={() => onExpand(n)}>
                   {n}
@@ -168,29 +173,33 @@ export default function SimSlot({ player, up, entering, first, players, expanded
               ))}
             </span>
           )}
-          <span className="tools" role="group" aria-label="View">
-            <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer" pressed={follow} disabled={!screen} onClick={() => choose({ follow: true })}>
-              <Icon name="camera" />
-            </Tool>
-            <Tool label="Map" hint="the player from above. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too" pressed={!follow} disabled={!screen} onClick={() => choose({ follow: false })}>
-              <Icon name="map" />
-            </Tool>
-            <Tool label="City" hint="the whole map" disabled={!screen} onClick={() => choose({ city: true })}>
-              <Icon name="globe" />
-            </Tool>
-          </span>
-          <span className="tools">
-            <Tool label="Interfaces" hint="show the script interfaces over the view" pressed={interfaces} disabled={!screen} onClick={() => choose({ interfaces: !interfaces })}>
-              <Icon name="layers" />
-            </Tool>
-          </span>
-          {players.length > 1 && (
-            <span className="tools">
-              <Tool label={expanded ? "Show all players" : `Expand player ${player}`} onClick={() => onExpand(expanded ? null : player)}>
-                <Icon name={expanded ? "shrink" : "expand"} />
+          {screen && (
+            <span className="seg" role="group" aria-label="View">
+              <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer" pressed={follow} onClick={() => choose({ follow: true })}>
+                <Icon name="camera" />
+              </Tool>
+              <Tool label="Map" hint="the player from above. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too" pressed={!follow} onClick={() => choose({ follow: false })}>
+                <Icon name="map" />
               </Tool>
             </span>
           )}
+          <span className="tools">
+            {screen && (
+              <>
+                <Tool label="City" hint="the whole map" onClick={() => choose({ city: true })}>
+                  <Icon name="globe" />
+                </Tool>
+                <Tool label="Interfaces" hint="show the script interfaces over the view" pressed={interfaces} onClick={() => choose({ interfaces: !interfaces })}>
+                  <Icon name="layers" />
+                </Tool>
+              </>
+            )}
+            {players.length > 1 && (
+              <Tool label={expanded ? "Show all players" : `Expand player ${player}`} onClick={() => onExpand(expanded ? null : player)}>
+                <Icon name={expanded ? "shrink" : "expand"} />
+              </Tool>
+            )}
+          </span>
         </span>
       </header>
       <div ref={areaRef} className="slot-area">

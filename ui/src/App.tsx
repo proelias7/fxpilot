@@ -20,30 +20,20 @@ const MODES: { id: Mode; label: string; icon: IconName; title: string }[] = [
   { id: "game", label: "Game", icon: "game", title: "The real database, server and FiveM" },
 ];
 
-const SOURCES: { id: Source; label: string; empty: string }[] = [
-  { id: "server", label: "Server", empty: "No lines yet. The full log shows up when fxpilot starts the server." },
-  { id: "client", label: "Client", empty: "No lines. This log comes from the FiveM log file; open the game to start." },
-  { id: "nui", label: "NUI", empty: "No console messages. They show up once the game is inside the server." },
+type Kind = "server" | "client" | "nui";
+
+const KINDS: { id: Kind; label: string }[] = [
+  { id: "server", label: "Server" },
+  { id: "client", label: "Client" },
+  { id: "nui", label: "NUI" },
 ];
 
-// Abas do jogador 2: só aparecem com ele aberto.
-const SOURCES_2: typeof SOURCES = [
-  { id: "client2", label: "Client 2", empty: "No lines. This log comes from the log file of the second FiveM." },
-  { id: "nui2", label: "NUI 2", empty: "No console messages. They show up once player 2 is inside the server." },
-];
+const kindOf = (source: Source): Kind => (source === "server" ? "server" : source.startsWith("nui") ? "nui" : "client");
 
-const playerSources = (n: Player): Source[] => (n === 1 ? ["client", "nui"] : [`client${n}`, `nui${n}`]);
-
-// No emulador, as mesmas abas mostram os logs dele, e cada jogador tem as suas.
-function simSource(id: Source): (typeof SOURCES)[number] {
-  if (id === "server") return { id, label: "Server", empty: "No lines yet from the emulated server." };
-  const n = sourcePlayer(id);
-  const nui = id.startsWith("nui");
-  return {
-    id,
-    label: `${nui ? "NUI" : "Client"}${n > 1 ? ` ${n}` : ""}`,
-    empty: nui ? `No console messages. They show up once player ${n} joins the emulator.` : `No lines. This log starts when player ${n} joins the emulator.`,
-  };
+function emptyLog(kind: Kind, player: Player, emulated: boolean) {
+  if (kind === "server") return emulated ? "No lines yet from the emulated server." : "No lines yet. The full log shows up when fxpilot starts the server.";
+  if (kind === "nui") return `No console messages. They show up once player ${player} is inside the server.`;
+  return emulated ? `No lines. This log starts when player ${player} joins the emulator.` : "No lines. This log comes from the FiveM log file; open the game to start.";
 }
 
 const sorted = (players: Iterable<Player>) => [...new Set(players)].sort((a, b) => a - b);
@@ -164,6 +154,8 @@ export default function App() {
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   const [source, setSource] = useState<Source>("server");
+  // No log do servidor, o jogador escolhido antes segue marcado para a volta.
+  const [lastLogPlayer, setLastLogPlayer] = useState<Player>(1);
   const [lines, setLines] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
   const [onlyErrors, setOnlyErrors] = useState(false);
@@ -251,7 +243,10 @@ export default function App() {
   useEffect(() => {
     setCommand("");
     // O Game não tem os jogadores 3 e 4.
-    if (env === "game") setSource((old) => (sourcePlayer(old) > 2 ? "server" : old));
+    if (env === "game") {
+      setSource((old) => (sourcePlayer(old) > 2 ? "server" : old));
+      setLastLogPlayer(1);
+    }
   }, [env]);
 
   // Logs da aba ativa, lidos de forma incremental pelo cursor.
@@ -344,6 +339,8 @@ export default function App() {
     }
   };
 
+  const runAll = (action: Action) => (emulated ? runSim : run)("all", action);
+
   const openEditor = async () => {
     setNotice(null);
     try {
@@ -391,17 +388,20 @@ export default function App() {
   const onStage = inStage.length ? inStage : ([1] as Player[]);
   const full = expanded !== null && onStage.length > 1 && onStage.includes(expanded) ? expanded : null;
   const free = ([2, 3, 4] as const).find((n) => n <= (status?.sim?.max_players ?? 2) && !roster.includes(n));
-  const sources = emulated
-    ? (["server", ...sorted([1, ...inside, sourcePlayer(source)]).flatMap(playerSources)] as Source[]).map(simSource)
-    : player2Up || SOURCES_2.some((x) => x.id === source)
-      ? [...SOURCES, ...SOURCES_2]
-      : SOURCES;
+  // De quem são os logs à vista: quem está dentro, mais o dono da aba aberta.
+  const kind = kindOf(source);
+  const logPlayer = kind === "server" ? lastLogPlayer : sourcePlayer(source);
+  const logPlayers = sorted([1, ...(emulated ? inside : player2Up ? [2 as Player] : []), logPlayer]);
+  const openLog = (next: Kind, player: Player) => {
+    setLastLogPlayer(player);
+    setSource(next === "server" ? "server" : player === 1 ? next : (`${next}${player}` as Source));
+  };
   const simUp = known?.sim?.running ?? false;
   const inSim = (player: Player) => !!known && inside.includes(player);
   const allUp = !!known && MAIN.every((id) => known[id].running);
   const anyUp = !!known && PROCS.some(({ id }) => known[id]?.running);
   const everyUp = emulated ? inSim(1) : allUp;
-  const isClientLog = source.startsWith("client");
+  const isClientLog = kind === "client";
 
   const commandName = `${env === "sim" ? "emulated " : ""}${source === "server" ? "server" : "client"} command`.replace(/^./, (c) => c.toUpperCase());
 
@@ -425,6 +425,45 @@ export default function App() {
 
   return (
     <div className="app" ref={appRef}>
+      {/* De quem é a janela toda: o modo à esquerda e, longe dele, o que age em tudo de uma vez. */}
+      <header className="topbar">
+        <Tool label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} expanded={sideOpen} onClick={toggleSide}>
+          <Icon name="sidebar" />
+        </Tool>
+        <div className="modes" role="group" aria-label="Mode">
+          {MODES.map((m) => {
+            // O que ficou rodando no outro modo não pode sumir de vista.
+            const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
+            return (
+              <button key={m.id} aria-pressed={mode === m.id} aria-label={left ? `${m.label}, still running` : m.label} disabled={!known} onClick={() => switchMode(m.id)} title={`${m.title}${left ? ". Still running" : ""}`}>
+                <Icon name={m.icon} />
+                {m.label}
+                {left && <span className="dot" />}
+              </button>
+            );
+          })}
+        </div>
+        <div className="tools" role="group" aria-label="Everything">
+          {busy ? (
+            <Tool label="Please wait" disabled onClick={() => {}}>
+              <span className="spinner" />
+            </Tool>
+          ) : everyUp ? (
+            <Tool label="Restart all" disabled={!known} onClick={() => runAll("restart")}>
+              <Icon name="restart" />
+            </Tool>
+          ) : (
+            <button className="btn primary small" disabled={!known} onClick={() => runAll("start")} title="Start all" aria-label="Start all">
+              <Icon name="start" />
+              Start
+            </button>
+          )}
+          <Tool label="Stop all" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => runAll("stop")}>
+            <Icon name="stop" />
+          </Tool>
+        </div>
+      </header>
+
       <UpdateBar status={status} />
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
@@ -434,9 +473,9 @@ export default function App() {
               Start it again
             </button>
           ) : (
-            <button className="link" onClick={() => setNotice(null)}>
-              Close
-            </button>
+            <Tool label="Close" onClick={() => setNotice(null)}>
+              <Icon name="remove" />
+            </Tool>
           )}
         </p>
       )}
@@ -449,33 +488,6 @@ export default function App() {
         style={logsOpen ? { flexBasis: `clamp(${SPLIT_MIN_PX}px, ${split}%, calc(100% - ${SPLIT_MIN_PX}px))` } : undefined}
       >
         <aside className="side" aria-label="Processes" data-collapsed={sideOpen ? undefined : ""}>
-          <header className="bar">
-            <Tool label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} expanded={sideOpen} onClick={toggleSide}>
-              <Icon name="sidebar" />
-            </Tool>
-            <div className="modes" role="group" aria-label="Mode">
-              {MODES.map((m) => {
-                // O que ficou rodando no outro modo não pode sumir de vista.
-                const left = m.id !== mode && (m.id === "game" ? anyUp : simUp);
-                return (
-                  <button key={m.id} aria-pressed={mode === m.id} aria-label={left ? `${m.label}, still running` : m.label} disabled={!known} onClick={() => switchMode(m.id)} title={`${m.label}: ${m.title}${left ? ". Still running" : ""}`}>
-                    <Icon name={m.icon} />
-                    {m.id === mode && sideOpen && m.label}
-                    {left && <span className="dot" />}
-                  </button>
-                );
-              })}
-            </div>
-            <Tool label="Draw" hint="freeze the preview and draw on any player, to show the agent what you mean" pressed={drawing} disabled={!inTauri || !(emulated ? inside.length : player1Up || player2Up)} onClick={toggleDraw}>
-              <Icon name="draw" />
-            </Tool>
-            <Tool label={busy ? "Please wait" : everyUp ? "Restart all" : "Start all"} disabled={busy !== null || !known} onClick={() => (emulated ? runSim : run)("all", everyUp ? "restart" : "start")}>
-              {busy ? <span className="spinner" /> : <Icon name={everyUp ? "restart" : "start"} />}
-            </Tool>
-            <Tool label="Stop all" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => (emulated ? runSim : run)("all", "stop")}>
-              <Icon name="stop" />
-            </Tool>
-          </header>
           <ul className="procs">
             {emulated ? (
               <>
@@ -497,7 +509,7 @@ export default function App() {
                 ))}
                 {free && (
                   <li>
-                    <button className="add" disabled={busy !== null || !known} onClick={() => runSim(free, "start")} title="Add player: a new account joins the emulator" aria-label="Add player">
+                    <button className="side-row" disabled={busy !== null || !known} onClick={() => runSim(free, "start")} title="Add player: a new account joins the emulator" aria-label="Add player">
                       <Icon name="add" />
                       {sideOpen && "Add player"}
                     </button>
@@ -524,6 +536,17 @@ export default function App() {
               })
             )}
           </ul>
+          <button
+            className="side-row draw"
+            aria-label="Draw"
+            aria-pressed={drawing}
+            title="Draw: freeze the preview and draw on any player, to show the agent what you mean"
+            disabled={!inTauri || !(emulated ? inside.length : player1Up || player2Up)}
+            onClick={toggleDraw}
+          >
+            <Icon name="draw" />
+            {sideOpen && "Draw"}
+          </button>
         </aside>
 
         <Stage
@@ -575,31 +598,43 @@ export default function App() {
 
       <section className="logs" aria-label="Logs" data-collapsed={logsOpen ? undefined : ""}>
         <div className="logs-bar">
-          <button className="collapse" onClick={toggleLogs} aria-expanded={logsOpen} aria-controls="log-body" title={logsOpen ? "Collapse logs" : "Expand logs"}>
-            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
-              <path d="M4 6l4 4 4-4" />
-            </svg>
-            <span className="sr-only">{logsOpen ? "Collapse logs" : "Expand logs"}</span>
-          </button>
-          <div className="tabs" role="tablist">
-            {sources.map((s) => (
-              <button key={s.id} role="tab" aria-selected={source === s.id} className="tab" onClick={() => setSource(s.id)}>
-                {s.label}
+          <Tool label={logsOpen ? "Collapse logs" : "Expand logs"} expanded={logsOpen} onClick={toggleLogs}>
+            <Icon name="chevron" />
+          </Tool>
+          <div className="tabs" role="tablist" aria-label="Log">
+            {KINDS.map((k) => (
+              <button key={k.id} role="tab" aria-selected={kind === k.id} className="tab" onClick={() => openLog(k.id, logPlayer)}>
+                {k.label}
               </button>
             ))}
           </div>
-          <input className="filter" type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
-          <label className="check">
-            <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
-            Errors only{errorCount > 0 && <span className="count">{errorCount}</span>}
+          {logPlayers.length > 1 && (
+            <div className="log-players" role="group" aria-label="Player of the log" data-idle={kind === "server" || undefined}>
+              {logPlayers.map((n) => (
+                <button key={n} data-player={n} aria-pressed={kind !== "server" && n === logPlayer} aria-label={`Player ${n}`} title={`${kind === "nui" ? "NUI" : "Client"} log of player ${n}`} onClick={() => openLog(kind === "server" ? "client" : kind, n)}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          )}
+          <label className="filter">
+            <Icon name="search" />
+            <input type="search" placeholder="Filter" aria-label="Filter lines" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </label>
-          <label className="check">
-            <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
-            Follow
-          </label>
-          <button className="link" onClick={() => setLines([])} disabled={!lines.length}>
-            Clear
-          </button>
+          <div className="tools">
+            <Tool label="Errors only" hint={errorCount ? `${errorCount} so far` : "none so far"} pressed={onlyErrors} onClick={() => setOnlyErrors(!onlyErrors)}>
+              <span className="errors" data-any={errorCount > 0 || undefined}>
+                <Icon name="error" />
+                {errorCount > 0 && errorCount}
+              </span>
+            </Tool>
+            <Tool label="Follow" hint="stay on the newest line" pressed={follow} onClick={() => setFollow(!follow)}>
+              <Icon name="follow" />
+            </Tool>
+            <Tool label="Clear" hint="empty this list" disabled={!lines.length} onClick={() => setLines([])}>
+              <Icon name="clear" />
+            </Tool>
+          </div>
         </div>
         <div
           id="log-body"
@@ -616,7 +651,7 @@ export default function App() {
           }}
         >
           {shown.length === 0 ? (
-            <p className="log-empty">{lines.length ? "No lines match the filter." : sources.find((s) => s.id === source)!.empty}</p>
+            <p className="log-empty">{lines.length ? "No lines match the filter." : emptyLog(kind, logPlayer, emulated)}</p>
           ) : (
             shown.map((line, i) => <Line key={i} raw={line} />)
           )}

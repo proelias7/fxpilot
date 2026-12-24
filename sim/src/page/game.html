@@ -23,6 +23,12 @@
   body[data-player="2"] { --who: #c39bff }
   body[data-player="3"] { --who: #4fd1c5 }
   body[data-player="4"] { --who: #ff8fc7 }
+  /* Os cantos da tela, da cor do cartão em que a janela do fxpilot a encaixa (--panel em ui/src/app.css). */
+  body:not(.shot)::after {
+    --r: calc(var(--ratio, 1) * 9px);
+    content: ""; position: fixed; z-index: 2147483647; inset: 0; pointer-events: none;
+    border-radius: var(--r); box-shadow: 0 0 0 var(--r) #131821;
+  }
   /* O console do F8. */
   #console {
     --px: calc(var(--ratio, 1) * 1px);

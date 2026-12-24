@@ -1,6 +1,7 @@
-/* Mesmo design system da página do fxpilot (docs/index.html): fundo tinta, linhas brancas finas,
-   um só acento laranja, Nunito e Geist Mono. Cara de editor: painéis encostados, separados por uma linha,
-   e barras de ícones com o nome na dica. Verde e vermelho só para estado. */
+/* Mesmo design system da página do fxpilot (docs/index.html): fundo tinta, linhas brancas finas, cartões
+   arredondados e botões em pílula,
+   um só acento laranja, Nunito e Geist Mono. Cada painel é um cartão, com um vão entre eles, e os botões são
+   ícones com o nome na dica. O laranja fica para o que age e para o modo em uso; verde e vermelho, só para estado. */
 :root {
   --ground: #0d0f14;
   --panel: #131821;
@@ -23,7 +24,8 @@
   --warning: #f0d28f;
   --error-ground: rgba(255, 123, 138, 0.12);
   --radius: 14px;
-  --bar: 32px; /* altura das barras no topo dos painéis */
+  --gap: 8px; /* entre os painéis e em volta deles */
+  --bar: 36px; /* altura das barras no topo dos painéis */
 
   --ui: "Nunito", "Segoe UI", system-ui, sans-serif;
   --mono: "Geist Mono", "Cascadia Mono", Consolas, monospace;
@@ -69,12 +71,30 @@ input {
   display: flex;
   flex-direction: column;
   height: 100%;
+  padding: 0 var(--gap) var(--gap);
+}
+
+/* Barra da janela: o modo e, na outra ponta, o que age em tudo. */
+.topbar {
+  display: flex;
+  align-items: center;
+  flex: 0 0 48px;
+  gap: 10px;
+  padding: 0 4px;
+  user-select: none;
+}
+
+.topbar > .tools {
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
 }
 
 /* Área de cima: estados na lateral esquerda, preview do game à direita. Os logs ficam embaixo. */
 .workspace {
   display: flex;
   flex: 0 0 auto; /* a altura vem da divisória (App.tsx) */
+  gap: var(--gap);
   min-height: 0;
 }
 
@@ -83,91 +103,77 @@ input {
   flex: 1 1 auto;
 }
 
-/* Divisória arrastável entre o preview e o console: uma linha, com folga em volta para o ponteiro. A janela do game
-   cobre o que passar para dentro do palco, então a folga é da própria divisória. */
+/* Divisória arrastável entre o preview e o console: o próprio vão, com uma alça que cresce ao passar o ponteiro. */
 .splitter {
   display: grid;
-  align-items: center;
-  flex: 0 0 7px;
+  place-items: center;
+  flex: 0 0 var(--gap);
   cursor: row-resize;
   touch-action: none;
   user-select: none;
 }
 
-.splitter::before {
+.splitter::before,
+.divider::before {
   content: "";
-  height: 1px;
+  border-radius: 999px;
   background: var(--line-2);
-  transition: height 150ms, background-color 150ms;
+  transition: width 150ms, height 150ms, background-color 150ms;
 }
 
-.splitter:hover::before,
-.splitter:active::before,
-.splitter:focus-visible::before {
+.splitter::before,
+.divider[aria-orientation="horizontal"]::before {
+  width: 36px;
   height: 3px;
+}
+
+:is(.splitter, .divider):is(:hover, :active, :focus-visible)::before {
   background: var(--accent);
 }
 
-.splitter:focus-visible {
+:is(.splitter, .divider[aria-orientation="horizontal"]):is(:hover, :active, :focus-visible)::before {
+  width: 96px;
+}
+
+:is(.splitter, .divider):focus-visible {
   outline: none;
+}
+
+/* Os painéis: lateral, cada tela do palco e o console. */
+.side,
+.slot,
+.logs {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
 }
 
 .side {
   display: flex;
   flex-direction: column;
-  flex: 0 0 236px;
+  flex: 0 0 184px;
   min-height: 0;
-  background: var(--panel);
-  border-right: 1px solid var(--line-2);
+  padding: 6px;
 }
 
-/* Recolhida: uma coluna de ícones, com o estado de cada processo e os botões de todos. */
+/* Recolhida: uma coluna de ícones, com o estado de cada processo. */
 .side[data-collapsed] {
-  flex-basis: 33px;
-  overflow: hidden auto; /* com o preview baixo, a coluna toda rola */
-  scrollbar-width: none;
+  flex-basis: 46px;
 }
 
-.side[data-collapsed] .procs {
-  flex: none;
-  overflow: visible;
-}
-
-.side[data-collapsed] .bar,
-.side[data-collapsed] .modes {
-  flex: none;
-  flex-direction: column;
-  gap: 4px;
-  height: auto;
-}
-
-.side[data-collapsed] .bar {
-  padding: 4px;
-}
-
-.side[data-collapsed] .modes button {
-  width: 24px;
-  padding: 0 4px;
-}
-
-.side[data-collapsed] :is(.proc, .add) {
-  padding: 0 8px;
-}
-
-.side[data-collapsed] .proc > .tool,
-.side[data-collapsed] .proc-name {
+.side[data-collapsed] :is(.proc > .tool, .proc-name) {
   display: none;
 }
 
-/* Barra no topo de cada painel; lado a lado, formam uma linha só. */
+/* Barra no topo de cada painel. */
 .bar {
   display: flex;
   align-items: center;
   flex: none;
+  gap: 4px;
   height: var(--bar);
-  padding: 0 4px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line-2);
+  padding: 0 6px 0 10px;
   user-select: none;
 }
 
@@ -182,16 +188,17 @@ input {
   display: grid;
   place-items: center;
   flex: none;
-  width: 24px;
-  height: 24px;
+  min-width: 26px;
+  height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 999px;
   background: none;
   color: var(--muted);
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  transition: background-color 150ms, color 150ms;
 }
 
 .tool:hover:not(:disabled) {
@@ -205,20 +212,35 @@ input {
 
 .tool[aria-pressed="true"],
 .tool[aria-pressed="true"]:hover:not(:disabled) {
-  background: rgba(247, 129, 53, 0.14);
-  color: var(--accent-hi);
+  background: var(--line-2);
+  color: var(--text);
+}
+
+.tool[aria-expanded] .icon {
+  transition: rotate 150ms;
 }
 
 .tools {
   display: flex;
-  gap: 1px;
+  gap: 2px;
 }
 
-/* Emulator ou Game: o que está em uso tem nome, o outro só o ícone. */
-.modes {
+/* Escolha de um só: Emulator ou Game, Camera ou Map. */
+.modes,
+.seg {
   display: flex;
-  flex: 1;
   gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+}
+
+.seg {
+  border-color: var(--line);
+}
+
+.seg .tool {
+  height: 22px;
 }
 
 .modes button {
@@ -226,32 +248,27 @@ input {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
-  padding: 0 5px;
+  height: 28px;
+  padding: 0 14px 0 11px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 999px;
   background: none;
   color: var(--muted);
-  font-size: 13px;
   font-weight: 700;
   cursor: pointer;
+  transition: background-color 150ms, color 150ms;
 }
 
 .modes button:hover:not(:disabled) {
-  background: var(--line);
   color: var(--text);
 }
 
 .modes button[aria-pressed="true"] {
-  padding-right: 8px;
-  background: none;
+  background: rgba(247, 129, 53, 0.14);
   color: var(--accent-hi);
 }
 
 .modes .dot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -262,20 +279,41 @@ input {
   flex: 1;
   min-height: 0;
   margin: 0;
-  padding: 4px 0;
-  overflow: auto;
+  padding: 0;
+  overflow: hidden auto;
+  scrollbar-width: none;
   list-style: none;
 }
 
-.proc {
+.proc,
+.side-row {
   display: flex;
   align-items: center;
-  height: 30px;
-  padding: 0 4px 0 9px;
+  height: 32px;
+  padding: 0 3px 0 8px;
+  border-radius: 9px;
 }
 
-.proc:hover {
-  background: rgba(255, 255, 255, 0.04);
+.proc:hover,
+.side-row:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.proc > .tool {
+  min-width: 22px;
+}
+
+/* Rodando, os botões da linha só aparecem quando ela está em uso: à vista fica o que falta iniciar. */
+.proc[data-up] > .tool {
+  opacity: 0;
+}
+
+.proc[data-up]:is(:hover, :focus-within) > .tool {
+  opacity: 1;
+}
+
+.proc[data-up]:is(:hover, :focus-within) > .tool:disabled {
+  opacity: 0.45;
 }
 
 .proc-id {
@@ -298,26 +336,43 @@ button.proc-id {
 
 /* No preview inteiro: a linha fica marcada com a cor dele. */
 .proc:has(> .proc-id[aria-pressed="true"]) {
-  background: color-mix(in srgb, var(--who) 14%, transparent);
-  box-shadow: inset 2px 0 0 var(--who);
+  background: color-mix(in srgb, var(--who) 16%, transparent);
 }
 
-.add {
-  display: flex;
-  align-items: center;
+/* Linha da lateral que é um botão: Add player e Draw. */
+.side-row {
+  flex: none;
   gap: 9px;
   width: 100%;
-  height: 30px;
-  padding: 0 9px;
   border: 0;
   background: none;
   color: var(--muted);
+  font-weight: 600;
   cursor: pointer;
 }
 
-.add:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.04);
+.side-row:hover:not(:disabled) {
   color: var(--text);
+}
+
+/* No pé da lateral, separado dos processos. */
+.draw {
+  position: relative;
+  margin-top: 13px;
+}
+
+.draw::before {
+  content: "";
+  position: absolute;
+  inset: -7px 2px auto;
+  height: 1px;
+  background: var(--line);
+}
+
+.draw[aria-pressed="true"],
+.draw[aria-pressed="true"]:hover {
+  background: rgba(247, 129, 53, 0.14);
+  color: var(--accent-hi);
 }
 
 .proc[data-up] .proc-id {
@@ -418,7 +473,7 @@ button.proc-id {
   height: 32px;
   padding: 0 14px;
   border: 1px solid var(--line-2);
-  border-radius: 7px;
+  border-radius: 999px;
   background: transparent;
   font-weight: 600;
   cursor: pointer;
@@ -463,15 +518,16 @@ button:disabled {
   color: var(--text);
 }
 
+/* Avisos: um cartão entre a barra da janela e os painéis. A janela encaixada cobriria um aviso por cima do palco. */
 .notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 0;
-  padding: 6px 10px;
+  margin: 0 0 var(--gap);
+  padding: 5px 6px 5px 14px;
+  border-radius: var(--radius);
   background: var(--raised);
-  border-bottom: 1px solid var(--line);
 }
 
 .notice[data-error] {
@@ -484,7 +540,6 @@ button:disabled {
   position: relative;
   flex: 1;
   min-width: 0;
-  background: var(--ground);
 }
 
 .cell {
@@ -494,6 +549,8 @@ button:disabled {
 
 .divider {
   position: absolute;
+  display: grid;
+  place-items: center;
   cursor: col-resize;
   touch-action: none;
 }
@@ -502,59 +559,13 @@ button:disabled {
   cursor: row-resize;
 }
 
-.divider::before {
-  content: "";
-  position: absolute;
-  inset: 0 3px;
-  background: var(--line-2);
-  transition: inset 150ms, background-color 150ms;
+.divider[aria-orientation="vertical"]::before {
+  width: 3px;
+  height: 36px;
 }
 
-.divider[aria-orientation="horizontal"]::before {
-  inset: 3px 0;
-}
-
-.divider:is(:hover, :active, :focus-visible)::before {
-  inset: 0 2px;
-  background: var(--accent);
-}
-
-.divider[aria-orientation="horizontal"]:is(:hover, :active, :focus-visible)::before {
-  inset: 2px 0;
-}
-
-.divider:focus-visible {
-  outline: none;
-}
-
-/* O game encaixa em 16:9, centralizado na área do lugar. */
-.slot {
-  flex-grow: calc(100 - var(--first, 50));
-}
-
-.slot-split {
-  position: relative;
-  flex: 0 0 7px;
-  background: var(--ground);
-  cursor: col-resize;
-  touch-action: none;
-}
-
-.slot-split::before {
-  content: "";
-  position: absolute;
-  inset: 0 3px;
-  background: var(--line-2);
-  transition: inset 150ms, background-color 150ms;
-}
-
-.slot-split:is(:hover, :active, :focus-visible)::before {
-  inset: 0 2px;
-  background: var(--accent);
-}
-
-.slot-split:focus-visible {
-  outline: none;
+.divider[aria-orientation="vertical"]:is(:hover, :active, :focus-visible)::before {
+  height: 96px;
 }
 
 /* O game encaixa em 16:9, centralizado na área do lugar. */
@@ -564,18 +575,7 @@ button:disabled {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  border: 1px solid transparent;
-  background: #090b0f;
-  overflow: hidden;
-}
-
-/* A barra vai até a borda, em linha com a da lateral. */
-.slot > .bar {
-  margin: -1px -1px 0;
-}
-
-.slot[data-docked] {
-  border-color: var(--brand);
+  transition: border-color 150ms;
 }
 
 .slot-name {
@@ -583,35 +583,32 @@ button:disabled {
   align-items: center;
   gap: 4px;
   flex: none;
-  padding: 0 6px;
+  padding-right: 4px;
   color: var(--who);
   font-weight: 700;
 }
 
+/* A folga em volta deixa ver os cantos do cartão, que a janela encaixada não respeita. */
 .slot-area {
   flex: 1;
   min-height: 0;
   display: grid;
   place-items: center;
+  margin: 6px;
   overflow: auto;
+}
+
+.bar + .slot-area {
+  margin-top: 0;
 }
 
 .sim-slot {
   container-type: inline-size;
 }
 
-.sim-slot[data-docked] {
-  border-color: transparent;
-}
-
 /* O teclado está com ele. */
 .sim-slot[data-playing] {
   border-color: var(--who);
-}
-
-.sim-slot[data-playing] .bar {
-  background: color-mix(in srgb, var(--who) 14%, var(--panel));
-  border-bottom-color: var(--who);
 }
 
 .sim-loading {
@@ -629,52 +626,69 @@ button:disabled {
 }
 
 .sim-coords {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
-  padding: 0 6px;
-  overflow: hidden;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
   color: var(--muted);
+  cursor: pointer;
+  transition: background-color 150ms, color 150ms;
+}
+
+.sim-coords:hover {
+  background: var(--line);
+  color: var(--text);
+}
+
+.sim-coords .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.sim-coords[data-copied] .icon {
+  color: var(--up);
+}
+
+.sim-xyz {
+  overflow: hidden;
   font: 11px/16px var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
-  user-select: text;
-}
-
-.sim-keys,
-.sim-unknown {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 24px;
-  height: 24px;
 }
 
 .sim-keys {
-  color: var(--down);
-}
-
-.sim-keys[data-on] {
+  display: grid;
+  flex: none;
   color: var(--who);
-}
-
-.sim-unknown {
-  color: var(--accent);
 }
 
 .sim-tools {
   display: flex;
+  align-items: center;
   flex: none;
+  gap: 6px;
   margin-left: auto;
 }
 
-/* Uma linha entre os grupos de botões. */
-.sim-tools > .tools + .tools {
-  margin-left: 5px;
-  padding-left: 5px;
-  border-left: 1px solid var(--line-2);
+/* Num lugar estreito a posição some, e fica só o botão que a copia. */
+@container (max-width: 440px) {
+  .sim-xyz {
+    display: none;
+  }
 }
 
-/* Lado a lado numa janela estreita, os botões vêm antes do resto. */
-@container (max-width: 480px) {
+@container (max-width: 300px) {
+  .sim-keys {
+    display: none;
+  }
+}
+
+@container (max-width: 250px) {
   .sim-coords {
     display: none;
   }
@@ -986,21 +1000,17 @@ html[data-view] #root {
   text-wrap: pretty;
 }
 
-
-
 /* Logs */
 .logs {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  background: var(--panel);
-  overflow: hidden;
 }
 
 .logs[data-collapsed] {
   flex: 0 0 auto;
-  border-top: 1px solid var(--line-2);
+  margin-top: var(--gap);
 }
 
 .logs[data-collapsed] .logs-bar {
@@ -1011,35 +1021,8 @@ html[data-view] #root {
   display: none;
 }
 
-/* Botão de recolher: seta que gira quando os logs estão fechados. */
-.collapse {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  margin-left: -4px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: none;
-  color: var(--muted);
-  cursor: pointer;
-  transition: color 150ms, background-color 150ms;
-}
-
-.collapse:hover {
-  color: var(--text);
-  background: var(--raised);
-}
-
-.collapse svg {
-  width: 14px;
-  height: 14px;
-  transition: transform 150ms;
-}
-
-.logs[data-collapsed] .collapse svg {
-  transform: rotate(-90deg);
+.logs[data-collapsed] .tool[aria-expanded] .icon {
+  rotate: 180deg;
 }
 
 .sr-only {
@@ -1054,26 +1037,28 @@ html[data-view] #root {
 .logs-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  padding: 0 10px;
+  flex: none;
+  gap: 8px;
+  height: 40px;
+  padding: 0 7px;
   border-bottom: 1px solid var(--line);
 }
 
 .tabs {
   display: flex;
+  gap: 2px;
 }
 
-/* De quem é o console, quando o servidor de verdade e o simulador rodam juntos. */
 .tab {
-  height: 32px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 11px;
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-radius: 999px;
   background: none;
   color: var(--muted);
+  font-weight: 600;
   cursor: pointer;
-  transition: color 150ms;
+  transition: background-color 150ms, color 150ms;
 }
 
 .tab:hover {
@@ -1081,47 +1066,99 @@ html[data-view] #root {
 }
 
 .tab[aria-selected="true"] {
-  border-bottom-color: var(--accent);
+  background: var(--line-2);
   color: var(--text);
-  font-weight: 600;
+}
+
+/* De qual jogador são o Client e a NUI à vista. */
+.log-players {
+  display: flex;
+  gap: 2px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line-2);
+}
+
+.log-players button {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--who);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 150ms, opacity 150ms;
+}
+
+.log-players button:hover {
+  background: var(--line);
+}
+
+.log-players button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--who) 20%, transparent);
+}
+
+.log-players[data-idle] button:not(:hover, :focus-visible) {
+  opacity: 0.55;
 }
 
 .filter {
-  flex: 1;
-  min-width: 90px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--line-2);
-  border-radius: 5px;
-  background: var(--ground);
-}
-
-.filter::placeholder {
-  color: var(--muted);
-}
-
-.check {
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex: 0 1 240px;
+  gap: 6px;
+  min-width: 70px;
+  height: 26px;
+  margin-left: auto;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--ground);
   color: var(--muted);
-  white-space: nowrap;
-  cursor: pointer;
 }
 
-.count {
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--error-ground);
-  color: var(--error);
-  font-size: 12px;
+.filter:focus-within {
+  border-color: var(--accent);
+}
+
+.filter input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+}
+
+.filter input::placeholder {
+  color: var(--muted);
+}
+
+.errors {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
   font-variant-numeric: tabular-nums;
 }
+
+.errors[data-any] {
+  padding-right: 8px;
+  color: var(--error);
+}
+
+.tool[aria-pressed="true"]:has(.errors[data-any]),
+.tool[aria-pressed="true"]:has(.errors[data-any]):hover:not(:disabled) {
+  background: var(--error-ground);
+}
+
 
 .log {
   flex: 1;
   overflow: auto;
-  padding: 6px 10px 8px;
+  padding: 8px 14px;
   font: 12px/1.55 var(--mono);
   font-variant-numeric: tabular-nums;
 }
@@ -1161,7 +1198,7 @@ html[data-view] #root {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
+  padding: 0 14px;
   border-top: 1px solid var(--line);
   color: var(--accent);
   font: 12px/1.5 var(--mono);
@@ -1190,16 +1227,16 @@ html[data-view] #root {
   font-family: var(--ui);
 }
 
-/* Aviso de atualização: faixa no topo, com o acento laranja só na borda e no botão. */
+/* Aviso de atualização: um cartão no topo, com o acento laranja só na borda e no botão. */
 .update {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 0;
-  padding: 6px 10px 6px 12px;
+  margin: 0 0 var(--gap);
+  padding: 6px 8px 6px 14px;
+  border: 1px solid rgba(247, 129, 53, 0.35);
+  border-radius: var(--radius);
   background: var(--raised);
-  border-bottom: 1px solid var(--line);
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .update > svg {
@@ -1211,8 +1248,8 @@ html[data-view] #root {
 
 .update[data-error] {
   background: var(--error-ground);
+  border-color: transparent;
   color: var(--error);
-  box-shadow: inset 3px 0 0 var(--error);
 }
 
 .update[data-error] > svg {
@@ -1232,9 +1269,16 @@ html[data-view] #root {
 }
 
 .btn.small {
-  height: 26px;
-  padding: 0 12px;
-  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.btn.small:has(> .icon) {
+  padding-left: 10px;
 }
 
 .spinner {
