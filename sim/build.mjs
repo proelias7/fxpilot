@@ -58,6 +58,21 @@ const FIXES = {
     const entries`,
     ],
   ],
+  // A memória dos scripts crescia de 64 em 64 KB, e a cada passo o V8, que a conta inteira de novo, fazia uma limpeza
+  // geral: com 4 players eram 9 por segundo e dois núcleos ocupados. Agora ela cresce um oitavo do que já tem.
+  'core/lua/runtime.ts': [
+    [
+      `emscripten_notify_memory_growth: (): void => this.#refreshViews(),`,
+      `emscripten_notify_memory_growth: (): void => {
+          try {
+            this.#memory.grow(Math.max(16, this.#memory.buffer.byteLength >>> 19))
+          } catch {
+            // No limite do WebAssembly: fica só o que o módulo pediu.
+          }
+          this.#refreshViews()
+        },`,
+    ],
+  ],
   // As resources do player só começam com a loading screen já à vista: elas ocupam o emulador inteiro por segundos.
   'core/engine/session.ts': [
     [

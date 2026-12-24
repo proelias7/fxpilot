@@ -134,10 +134,15 @@ impl Bridge {
     pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
         // Entrar carrega todas as resources no client: num servidor grande passa do prazo comum.
         let timeout = if route == "connect" { Duration::from_secs(90) } else { TIMEOUT };
-        self.send(&format!("sim/{route}"), body, timeout).await.map_err(|e| match e.downcast_ref::<reqwest::Error>() {
+        self.send(&format!("sim/{route}"), body, timeout).await.map_err(|e| self.refused(route, e))
+    }
+
+    /// Por que o emulador não atendeu: ele está parado, ou respondeu com um erro.
+    fn refused(&self, route: &str, e: anyhow::Error) -> anyhow::Error {
+        match e.downcast_ref::<reqwest::Error>() {
             Some(cause) if cause.is_connect() => anyhow!("{}", self.stopped()),
             _ => e.context(format!("emulador ({route})")),
-        })
+        }
     }
 
     async fn send(&self, path: &str, body: &Value, timeout: Duration) -> Result<Value> {
@@ -162,6 +167,8 @@ impl Bridge {
         self.ensure_current().await?;
         match self.post(route, body).await {
             Ok(v) => Ok(v),
+            // No emulador não há o que reinstalar.
+            Err(e) if self.cfg.simulated => Err(self.refused(route, e)),
             Err(_) => {
                 self.install().await?;
                 self.post(route, body).await
