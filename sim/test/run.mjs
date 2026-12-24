@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createSocket } from 'node:dgram'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -179,6 +180,116 @@ await test('information_schema com mais de 500 colunas', async () => {
   await call('db_query', { sql: `CREATE TABLE larga (${columns})` })
   const sql = "SELECT COLUMN_NAME, ORDINAL_POSITION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'larga' AND ORDINAL_POSITION > 599"
   equal((await call('db_query', { sql })).rows, [{ COLUMN_NAME: 'c599', ORDINAL_POSITION: 600 }])
+})
+// Uma tabela do Lua não tem ordem de chaves.
+const sorted = (value) => JSON.parse(JSON.stringify(value), (_key, each) => (each?.constructor === Object ? Object.fromEntries(Object.entries(each).sort()) : each))
+const sql = async (text) => sorted((await call('db_query', { sql: text })).rows)
+const faltando = (code) => lua(`return exports.faltando:${code}`, { side: 'server' })
+const tables = () => call('db_tables')
+const entry = async (name) => (await tables()).missing.find(({ table }) => table === name)
+const fails = async (name, args, part) => {
+  const error = await call(name, args).then(() => 'não falhou', (error) => error.message)
+  if (!error.includes(part)) throw new Error(error)
+}
+const created = async () => (await call('env_status')).sim.start.created.sort()
+await test('na partida, só o que tem definição é criado; o palpite fica pendente', async () => {
+  equal(await created(), ['adiada', 'loja', 'loja_log'])
+  const before = await entry('skins_timed_grants')
+  equal([before.status, before.origin, before.guess, before.used_by[0].resource, before.used_by[0].file, before.queries.length, 'rows' in before], ['pending', 'guess', true, 'faltando', 'server.lua', 4, false])
+  if (!before.create.includes('`skin_ref` VARCHAR(255)')) throw new Error(before.create)
+  await fails('db_query', { sql: 'SELECT * FROM users' }, "doesn't exist")
+  equal((await call('logs', { source: 'simulator', contains: 'skins_timed_grants' })).lines, [])
+})
+await test('FOREIGN KEY para tabela sem definição sai, sem inventar a referenciada', async () => {
+  const { create, emulator } = await call('db_tables', { table: 'loja_log' })
+  equal([create.includes('FOREIGN'), emulator.origin, emulator.problems, await entry('sem_definicao')], [false, 'sql', undefined, undefined])
+})
+await test('CREATE TABLE de um script que não rodou vale depois da partida', async () => {
+  const adiada = await entry('adiada')
+  equal([adiada.status, adiada.origin, adiada.source, adiada.guess], ['created', 'script', 'faltando/server.lua', false])
+  equal(await faltando('adiada()'), [])
+})
+await test('tabela sem definição é criada por palpite, com os tipos do que o script manda', async () => {
+  equal(await faltando("dar(7, 'abc', 1700000000)"), 1)
+  equal(sorted(await faltando('vencidas(1800000000)')), [{ id: 1, skin_ref: 'abc', uid: 7 }])
+  equal((await call('db_tables', { table: 'skins_timed_grants' })).columns.map(({ name, type }) => [name, type.replace(/\(.*/, '')]), [['id', 'bigint'], ['uid', 'bigint'], ['skin_ref', 'varchar'], ['expires_at', 'bigint']])
+  await faltando('tirar(99)')
+  const after = await entry('skins_timed_grants')
+  equal([after.status, after.origin, after.queries.length], ['created', 'guess', 4])
+  equal(await created(), ['adiada', 'loja', 'loja_log', 'skins_timed_grants'])
+})
+await test('resource em JavaScript: a tabela que falta é criada na consulta', async () => {
+  equal((await entry('do_js')).status, 'pending')
+  equal(sorted(await lua('local p = promise.new() exports.faltando:js(function(rows) p:resolve(rows) end) return Citizen.Await(p)', { side: 'server' })), [{ n: 7, nome: 'a' }])
+  equal([(await entry('do_js')).status, (await entry('do_js')).origin], ['created', 'guess'])
+})
+await test('define aceita uma tabela pendente', async () => {
+  equal((await entry('users')).status, 'pending')
+  const users = await call('db_tables', { define: 'CREATE TABLE users (identifier VARCHAR(60) PRIMARY KEY, money INT)' })
+  equal([users.emulator.origin, (await entry('users')).status], ['agent', 'created'])
+})
+await test('a definição de um .sql vale, sem mudar as tabelas da cópia do banco', async () => {
+  equal(sorted(await faltando('loja()')), [{ dono: 1, item: 'pão', preco: 10 }])
+  const loja = await entry('loja')
+  equal([loja.origin, loja.source, loja.guess, loja.problems], ['sql', 'faltando/sql/01_loja.sql', false, undefined])
+  equal(await sql('SELECT COUNT(*) AS n, MIN(saldo) > 0 AS com_saldo FROM contas'), [{ com_saldo: 1, n: 1 }])
+})
+await test('nome montado em pedaços é criado quando a consulta falha', async () => {
+  equal(await entry('montada'), undefined)
+  equal(await faltando('montada()'), [])
+  equal((await entry('montada')).origin, 'guess')
+})
+await test('o script que cria a própria tabela é quem a cria', async () => {
+  equal(await sql('SELECT n FROM propria'), [{ n: 'inicial' }])
+  equal(await entry('propria'), undefined)
+})
+await test('coluna nova numa query posterior entra no palpite', async () => {
+  equal(await faltando("apelido('zé')"), 'zé')
+  // O id pedido depois de já haver linhas: elas são numeradas.
+  equal(await faltando('semid()'), 'y')
+})
+await test('consulta do agente a tabela que falta continua dando erro', async () => {
+  await fails('db_query', { sql: 'SELECT * FROM nao_existe' }, "doesn't exist")
+  equal(await entry('nao_existe'), undefined)
+})
+await test('define troca a estrutura, guarda as linhas e não toca na cópia do banco', async () => {
+  const define = 'CREATE TABLE skins_timed_grants (id BIGINT AUTO_INCREMENT PRIMARY KEY, uid BIGINT, skin_ref VARCHAR(64), expires_at BIGINT, nota VARCHAR(10) DEFAULT "ok")'
+  const changed = await call('db_tables', { define })
+  equal([changed.rows, changed.emulator.origin, changed.emulator.guess], [1, 'agent', false])
+  equal(await sql('SELECT uid, skin_ref, nota FROM skins_timed_grants'), [{ nota: 'ok', skin_ref: 'abc', uid: 7 }])
+  await fails('db_tables', { define: 'CREATE TABLE skins_timed_grants (uid BIGINT, UNIQUE KEY (nada))' }, 'nada')
+  await fails('db_tables', { define: 'CREATE TABLE skins_timed_grants (skin_ref INT)' }, 'abc')
+  equal(await sql('SELECT uid, skin_ref, nota FROM skins_timed_grants'), [{ nota: 'ok', skin_ref: 'abc', uid: 7 }])
+  await fails('db_tables', { define: 'CREATE TABLE contas (id INT)' }, 'db_query')
+  equal(await sql('SELECT COUNT(*) AS n FROM contas'), [{ n: 1 }])
+})
+await test('tabela que falta numa transação: falha inteira, e a próxima funciona', async () => {
+  equal(await faltando('transacao()'), false)
+  equal(await sql('SELECT COUNT(*) AS n FROM skins_timed_grants WHERE uid = 99'), [{ n: 0 }])
+  equal(await faltando('transacao()'), true)
+  equal(await sql('SELECT n FROM emtransacao'), [{ n: 5 }])
+})
+await test('com o .sql escrito e um restart, a tabela de palpite vazia é refeita', async () => {
+  equal(await faltando('palpite()'), [])
+  equal((await entry('so_palpite')).origin, 'guess')
+  writeFileSync(join(dir, 'server/resources/[demo]/faltando/sql/04_palpite.sql'), 'CREATE TABLE so_palpite (chave VARCHAR(10) PRIMARY KEY, valor INT);\n')
+  await call('server_command', { command: 'restart faltando' })
+  const remade = await entry('so_palpite')
+  equal([remade.origin, remade.source, remade.guess], ['sql', 'faltando/sql/04_palpite.sql', false])
+})
+await test('tabela apagada some da lista e volta quando o script a usa', async () => {
+  await call('db_query', { sql: 'DROP TABLE montada' })
+  equal(await entry('montada'), undefined)
+  equal(await faltando('montada()'), [])
+  equal((await entry('montada')).status, 'created')
+})
+await test('o console do servidor diz o que foi criado', async () => {
+  const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
+  const server = (await (await fetch('http://127.0.0.1:30925/logs/server?env=sim&raw=1', { headers })).json()).lines
+  const notes = (await call('logs', { source: 'simulator', contains: 'skins_timed_grants', limit: 100 })).lines
+  for (const lines of [server, notes]) {
+    if (!lines.some((line) => line.includes('skins_timed_grants') && line.includes('não existe no banco real') && line.includes('faltando'))) throw new Error(JSON.stringify(lines.slice(-20)))
+  }
 })
 await test('GetFrameTime anda', async () => equal(await lua('Wait(0) local t = GetFrameTime() return t > 0 and t <= 0.1'), true))
 await test('Escape chega à NUI com foco', async () => {
@@ -649,6 +760,32 @@ await test('fechada a janela, o emulador para sozinho', async () => {
   closing.abort()
   for (let i = 0; i < 40 && (await running()); i++) await pause(500)
   equal(await running(), false)
+})
+
+await test('com create_tables = false nada é criado nem listado como pendente', async () => {
+  // O emulador sozinho, sem o daemon, que leu a config com a opção ligada.
+  const bridge = Object.fromEntries(['fxmanifest.lua', 'shared.lua', 'server.lua', 'client.lua', 'ui.html'].map((name) => [name, readFileSync(join(here, '../../bridge/agent_bridge', name), 'utf8')]))
+  const settings = { dir: join(dir, 'server'), cfg: 'server.cfg', args: ['+exec', 'server.cfg'], only: [], http: false, seed: join(dir, 'snapshots/base.sql'), createTables: false, identifiers: [], map: false, bridge, token: 'teste', listen: '127.0.0.1:30940', devtools: ['127.0.0.1:13982'], daemon: '127.0.0.1:30925', work: join(dir, '.sim') }
+  const sim = spawn(process.execPath, [join(here, '../dist/fxpilot-sim.js')], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const rcon = createSocket('udp4')
+  try {
+    sim.stdin.write(`${JSON.stringify(settings)}\n`)
+    const [ready] = await once(sim.stdout, 'data')
+    equal(JSON.parse(String(ready)).created, [])
+    const ask = async (route, body = {}) =>
+      (await fetch(`http://127.0.0.1:30940/sim/${route}`, { method: 'POST', headers: { 'x-agent-token': 'teste' }, body: JSON.stringify(body) })).json()
+    const { missing, next } = await ask('db_tables')
+    equal([missing, next.includes('desligado')], [[], true])
+    if (!(await ask('db_query', { sql: 'SELECT * FROM loja' })).error?.includes("doesn't exist")) throw new Error('loja foi criada')
+    const reply = once(rcon, 'message')
+    rcon.send(Buffer.concat([Buffer.alloc(4, 0xff), Buffer.from('rcon teste montada')]), 30940, '127.0.0.1')
+    const [answer] = await reply
+    if (!String(answer).includes("doesn't exist")) throw new Error(String(answer))
+  } finally {
+    rcon.close()
+    sim.stdin.end()
+    await once(sim, 'exit')
+  }
 })
 
 child.kill()

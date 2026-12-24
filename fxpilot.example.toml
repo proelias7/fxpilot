@@ -56,6 +56,7 @@ listen = "127.0.0.1:30125"
 # devtools = "127.0.0.1:13182"    # player 1; o player 2 usa a porta seguinte
 # resources = ["vrp", "painel"]   # só estas e as dependências delas; vazio = as do cfg do servidor
 # seed = "nome"                   # snapshot (db_snapshot) fixo; sem ele, uma cópia nova do banco real a cada início
+# create_tables = true            # cria só no emulador as tabelas que os scripts usam e o banco não tem (db_tables)
 # identifiers = ["license:...", "steam:..."]   # quem é o player 1; sem isso, quem entrou por último no servidor de verdade. O player 2 é sempre uma conta nova
 # http = false                    # true deixa os scripts fazerem pedidos HTTP de verdade (webhooks, APIs)
 # map = true                      # lê a colisão dos mapas das resources

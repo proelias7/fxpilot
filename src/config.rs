@@ -133,6 +133,8 @@ pub struct Sim {
     pub http: bool,
     /// Snapshot (db_snapshot) fixo para o banco simulado. Sem ele, uma cópia nova do banco real a cada início.
     pub seed: Option<String>,
+    /// Cria, só na memória do emulador, as tabelas que os scripts usam e o banco não tem.
+    pub create_tables: bool,
     /// Identificadores dos players simulados (license:..., steam:...). Sem eles, os de quem entrou no servidor de
     /// verdade pelo fxpilot (`identity_file`).
     pub identifiers: Vec<String>,
@@ -152,6 +154,7 @@ impl Default for Sim {
             resources: Vec::new(),
             http: false,
             seed: None,
+            create_tables: true,
             identifiers: Vec::new(),
             map: true,
             node: "node".into(),
