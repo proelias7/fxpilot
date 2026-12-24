@@ -2,22 +2,25 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { closeLeftover, Screen, UNWATCHED } from './browser.ts'
+import { Screen, UNWATCHED } from './browser.ts'
 import { type Assets, type Client, Simulator, type SimulatorOptions } from './simulator.ts'
+import { Browser, closeLeftover } from './window.ts'
 import { Wire } from './wire.ts'
 
 /** O que o fxpilot manda pela entrada padrão, numa linha de JSON. */
 interface Settings extends Omit<SimulatorOptions, 'port'> {
   /** IP e porta do servidor simulado. */
   readonly listen: string
-  /** Porta de DevTools de cada player, a partir do 1. */
-  readonly devtools: readonly number[]
-  /** O fxpilot-ui, que abre a tela de um player numa janela; sem ele, um navegador sem janela. */
+  /** Porta do DevTools das telas: uma página por player, no mesmo navegador. */
+  readonly devtools: number
+  /** Quantos players cabem. */
+  readonly players: number
+  /** O fxpilot-ui, que abre as telas em janelas; sem ele, um navegador sem janela. */
   readonly app?: string
   readonly browser?: string
   /** Endereço do daemon do fxpilot, de onde vem o mapa desenhado. */
   readonly daemon: string
-  /** Pasta para os perfis do navegador. */
+  /** Pasta para o perfil do navegador. */
   readonly work: string
 }
 
@@ -45,8 +48,15 @@ const [host, port] = settings.listen.split(':') as [string, string]
 const [cfxlua, quickjs, sqlite] = await Promise.all([module('cfxlua.wasm'), module('quickjs.wasm'), module('sqlite3.wasm')])
 const assets: Assets = { cfxlua, quickjs, sqlite }
 // Porta de outro programa: o erro fica para quem conectar nela.
-await Promise.allSettled(settings.devtools.map(closeLeftover))
+await closeLeftover(settings.devtools).catch(() => {})
 const simulator = await Simulator.start({ ...settings, port: Number(port) }, assets)
+const browser = new Browser({
+  app: settings.app,
+  browser: settings.browser,
+  port: settings.devtools,
+  profile: join(settings.work, 'browser'),
+  warn: (text) => simulator.notes.push({ channel: 'screen', text }),
+})
 const screens = new Map<number, Screen>()
 /** Quando a janela do fxpilot perguntou por cada player, mesmo antes de ele ter uma tela. */
 const asked = new Map<number, number>()
@@ -54,17 +64,13 @@ const asked = new Map<number, number>()
 const joining = new Map<number, Promise<unknown>>()
 
 async function enter(player: number): Promise<unknown> {
-  const devtools = settings.devtools[player - 1]
-  if (devtools === undefined) throw new Error(`player inválido: ${player}`)
+  if (!(player >= 1 && player <= settings.players)) throw new Error(`player inválido: ${player}`)
   if (simulator.clients.has(player) && screens.has(player)) return { ok: true, already: true }
   const started = performance.now()
   const opening: Promise<Screen>[] = []
   const open = (client: Client) => {
-    const screen = Screen.open(simulator, client, devtools, {
+    const screen = Screen.open(simulator, client, browser, {
       player,
-      app: settings.app,
-      browser: settings.browser,
-      profile: join(settings.work, `browser-${player}`),
       map: { url: `http://${settings.daemon}`, token: settings.token },
       onLost: () => {
         simulator.notes.push({ channel: 'screen', text: `the screen of player ${player} closed, so the player left` })

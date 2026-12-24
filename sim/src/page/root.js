@@ -9,9 +9,8 @@ import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
 /** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/window.ts. */
 const WIDTH = 1920
 const HEIGHT = 1080
-/** Pixels por metro numa tela de 1920: ao entrar, a vista tem uns 100 m de largura. */
-const START = 20
-const CLOSEST = 80
+/** Pixels por metro do mapa numa tela de 1920, ao abrir e no mais perto que ele chega: uns 720 m de largura, os quarteirões em volta. */
+const CLOSEST = WIDTH / 720
 /** A do mapa do menu de pausa: uns 3 km de largura. */
 const PAUSED = 0.6
 /** Graus que a câmera gira por pixel arrastado. */
@@ -44,7 +43,7 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 const view = { interfaces: true, follow: true }
 /** O ponto no meio do mapa; sem um, ele acompanha o player. */
 let center
-let zoom = START
+let zoom = CLOSEST
 /** Pixels da tela por pixel de CSS na janela do fxpilot, para os textos do mundo. */
 let ratio = 1
 let world
@@ -180,7 +179,7 @@ async function read(camera) {
   world.plan = plan = world.plan ?? plan
   if (world.paused === paused) return
   center = undefined
-  zoom = world.paused ? PAUSED : START
+  zoom = world.paused ? PAUSED : CLOSEST
   // Fechar o menu volta para o player, mesmo que antes dele se visse o mapa.
   if (!world.paused && !view.follow) change({ follow: true })
 }
@@ -232,8 +231,7 @@ function change({ interfaces, follow, city, ratio: scale, console: opened }) {
   if (follow !== undefined) {
     view.follow = follow
     center = undefined
-    // Voltando da cidade inteira, o player seria só um ponto.
-    if (zoom < 2) zoom = START
+    zoom = CLOSEST
   }
   if (city) {
     view.follow = false

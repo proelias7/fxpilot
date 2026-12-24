@@ -187,10 +187,9 @@ impl Config {
         std::fs::read_to_string(self.identity_file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
-    /// Porta de DevTools do player no simulador.
-    pub fn sim_port(&self, player: Player) -> u16 {
-        let first: u16 = self.sim.devtools.rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or(13182);
-        first + u16::from(player.number()) - 1
+    /// Porta de DevTools do simulador: a página de cada player é achada nela por `nui_root`.
+    pub fn sim_devtools_port(&self) -> u16 {
+        self.sim.devtools.rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or(13182)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -206,8 +205,7 @@ impl Config {
     /// IPv4 e o segundo, achando a porta ocupada, com o IPv6.
     pub fn devtools(&self, player: Player) -> String {
         if self.simulated {
-            let host = self.sim.devtools.rsplit_once(':').map_or("127.0.0.1", |(host, _)| host);
-            return format!("{host}:{}", self.sim_port(player));
+            return self.sim.devtools.clone();
         }
         match player {
             Player::One => self.client.devtools.clone(),
@@ -217,6 +215,15 @@ impl Config {
                 format!("[::1]:{port}")
             }),
         }
+    }
+
+    /// A página raiz da NUI do player. O navegador do simulador não tem o esquema nui:// e mostra a de todos os
+    /// players, cada uma com o número no endereço (sim/src/browser.ts).
+    pub fn nui_root(&self, player: Player) -> String {
+        if self.simulated {
+            return format!("https://cfx-nui-game/ui/root.html?player={}", player.number());
+        }
+        "nui://game/ui/root.html".into()
     }
 
     /// Linhas do cfg do servidor na ordem em que o FXServer as lê, seguindo cada `exec`

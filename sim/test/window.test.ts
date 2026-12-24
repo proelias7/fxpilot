@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { findBrowser, openShell } from '../src/window.ts'
+import { Browser, findBrowser } from '../src/window.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'fxpilot-window-'))
 const edge = join(dir, 'Microsoft/Edge/Application/msedge.exe')
@@ -22,5 +22,6 @@ test('no Windows o Edge instalado não é aberto, só o que a config aponta', (t
 })
 
 test('a janela que não abre dá erro, e não outro navegador', async () => {
-  await rejects(openShell(join(dir, 'fxpilot-ui.exe'), undefined, 13999, dir, () => {}), /não abriu dentro do fxpilot .*ENOENT/)
+  const browser = new Browser({ app: join(dir, 'fxpilot-ui.exe'), port: 13999, profile: join(dir, 'browser'), warn: () => {} })
+  await rejects(browser.open(1), /não abriu dentro do fxpilot .*ENOENT/)
 })

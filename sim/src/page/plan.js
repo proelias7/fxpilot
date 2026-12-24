@@ -182,12 +182,12 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
   }
 
   const placed = []
-  const label = (text, x, y, color, size = 12) => {
+  const label = (text, x, y, color) => {
     if (!text) return
-    g.font = `600 ${size * ratio}px ${UI}`
+    g.font = `600 ${12 * ratio}px ${UI}`
     const half = g.measureText(text).width / 2
     // Nome em cima de nome (o jogador e o veículo dele): o segundo sobe uma linha.
-    const line = (size + 3) * ratio
+    const line = 15 * ratio
     for (let i = 0; i < placed.length; i++) {
       const other = placed[i]
       if (Math.abs(other.x - x) >= other.half + half || Math.abs(other.y - y) >= line) continue
@@ -211,7 +211,6 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
   }
   // Vista de longe, a cidade inteira cabe na tela: só o essencial tem nome.
   const far = scale < 0.4 * ratio
-  const close = scale >= 4 * ratio
   const inView = (x, y, margin) => x > -margin && y > -margin && x < width + margin && y < height + margin
 
   for (const { x, y, radius, color } of world.blips) {
@@ -228,7 +227,7 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
     g.globalAlpha = 1
   }
 
-  const { markers, lines, areas, labels } = world.drawn
+  const { markers, lines, areas } = world.drawn
   for (const { points, color } of areas) {
     g.beginPath()
     for (let i = 0; i < points.length; i += 3) g.lineTo(X(points[i]), Y(points[i + 1]))
@@ -303,9 +302,8 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
     }
     g.restore()
     if (far && !entity.player) continue
-    const what = entity.type === 'ped' ? entity.name : close ? [entity.model, entity.plate].filter(Boolean).join(' · ') : ''
-    const color = entity.self ? COLORS.player : entity.type === 'object' ? '#d9ccba' : '#fff'
-    label([entity.dead ? '✕' : '', what, what || entity.type === 'vehicle' ? height : ''].filter(Boolean).join(' '), x, y - top - 5 * ratio, color, entity.type === 'object' ? 10 : 12)
+    const what = entity.type === 'ped' ? entity.name : ''
+    label([entity.dead ? '✕' : '', what, what || entity.type === 'vehicle' ? height : ''].filter(Boolean).join(' '), x, y - top - 5 * ratio, entity.self ? COLORS.player : '#fff')
   }
 
   for (const blip of world.blips) {
@@ -319,14 +317,6 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
     g.stroke()
     g.fill()
     if (!far) label(blip.name, x, y - 10 * ratio, blip.color)
-  }
-
-  if (close) {
-    for (const { x, y, z, text, color } of labels) {
-      if (!inView(X(x), Y(y), 100 * ratio) || Math.abs(z - world.z) > 6) continue
-      const rows = text.split('\n')
-      rows.forEach((row, i) => label(row, X(x), Y(y) + (i - rows.length + 1) * 15 * ratio, rgba(color)))
-    }
   }
 }
 

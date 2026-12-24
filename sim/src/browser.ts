@@ -1,7 +1,3 @@
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
-
 import type { NuiFrame, NuiResponse } from '../engine/src/core/engine/index.ts'
 import figure from './page/figure.js?raw'
 import page from './page/game.html?raw'
@@ -14,10 +10,8 @@ import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
-import { openShell, SCREEN as SIZE, type Shell } from './window.ts'
+import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
 
-/** A página raiz da NUI. No FiveM é nui://game/ui/root.html, esquema que só o navegador dele tem. */
-export const ROOT = 'https://cfx-nui-game/ui/root.html'
 /** Metros à volta do player cujas paredes a página desenha. */
 const RADIUS = 200
 /** Sem a janela do fxpilot perguntando pela tela por este tempo, a página para de desenhar o mundo. */
@@ -143,10 +137,6 @@ interface View {
 export interface ScreenOptions {
   /** De qual player é a tela: ela diz isso num canto. */
   readonly player: number
-  /** O fxpilot-ui, que sabe abrir a tela numa janela dele. */
-  readonly app?: string | undefined
-  readonly browser?: string | undefined
-  readonly profile: string
   /** De onde vêm os quadros do mapa desenhado: o endereço do daemon e a chave dele. */
   readonly map: { readonly url: string; readonly token: string }
   /** A tela fechou sem ninguém pedir. */
@@ -155,56 +145,12 @@ export interface ScreenOptions {
 
 type Params = Record<string, unknown>
 
-/** Fecha o navegador que um simulador encerrado à força deixou na porta; o de qualquer outro programa fica. */
-export async function closeLeftover(port: number): Promise<void> {
-  const ask = async (path: string) => (await fetch(`http://127.0.0.1:${port}/json/${path}`, { signal: AbortSignal.timeout(2000) })).json()
-  let targets
-  try {
-    targets = (await ask('list')) as { url: string }[]
-  } catch {
-    return
-  }
-  if (!targets.some(({ url }) => url === ROOT)) throw new Error(`a porta ${port} (sim.devtools) já é de outro programa`)
-  const { webSocketDebuggerUrl } = (await ask('version')) as { webSocketDebuggerUrl: string }
-  const socket = new WebSocket(webSocketDebuggerUrl)
-  await new Promise<void>((resolve) => {
-    socket.addEventListener('open', () => socket.send(JSON.stringify({ id: 1, method: 'Browser.close' })), { once: true })
-    socket.addEventListener('close', () => resolve(), { once: true })
-    socket.addEventListener('error', () => resolve(), { once: true })
-    setTimeout(resolve, 5000)
-  })
-  for (let i = 0; i < 40; i++) {
-    await sleep(50)
-    try {
-      await ask('version')
-    } catch {
-      return
-    }
-  }
-}
-
-/**
- * Uma pasta nova para o perfil do navegador: um cache velho serviria a NUI de antes da edição. As de antes são
- * apagadas sem esperar, porque o navegador que as usava pode levar segundos para as soltar.
- */
-function freshProfile(path: string): string {
-  const [parent, name] = [dirname(path), basename(path)]
-  mkdirSync(parent, { recursive: true })
-  for (const old of readdirSync(parent)) {
-    if (old !== name && !old.startsWith(`${name}-`)) continue
-    // O que não sair agora sai na próxima vez.
-    void rm(join(parent, old), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {})
-  }
-  return mkdtempSync(`${path}-`)
-}
-
 /**
  * A tela de um client: as NUIs dele num Chromium de verdade, sobre o mundo em volta do player. No Windows ela é uma
  * janela que o fxpilot põe no palco, e quem testa usa a mesma página que o agente alcança pelo DevTools.
  */
 export class Screen {
-  readonly #shell: Shell
-  readonly #port: number
+  readonly #page: Page
   readonly #socket: WebSocket
   readonly #client: Client
   readonly #simulator: Simulator
@@ -230,15 +176,14 @@ export class Screen {
   /** Teclas do jogo que estão seguradas. */
   readonly #held = new Set<string>()
 
-  private constructor(shell: Shell, port: number, socket: WebSocket, simulator: Simulator, client: Client, options: ScreenOptions) {
-    this.#shell = shell
-    this.#port = port
+  private constructor(page: Page, socket: WebSocket, simulator: Simulator, client: Client, options: ScreenOptions) {
+    this.#page = page
     this.#socket = socket
     this.#simulator = simulator
     this.#client = client
     this.#options = options
     this.#bridge = new Promise((resolve) => (this.#bridgeLoaded = resolve))
-    shell.onFocus = (focused) => {
+    page.onFocus = (focused) => {
       this.#playing = focused
       // Sem o teclado ninguém solta as teclas: o player não fica andando sozinho.
       if (!focused) this.#release()
@@ -261,34 +206,23 @@ export class Screen {
     await Promise.race([this.#bridge, sleep(10_000)])
   }
 
-  static async open(simulator: Simulator, client: Client, port: number, options: ScreenOptions): Promise<Screen> {
-    await closeLeftover(port)
-    const profile = freshProfile(options.profile)
-    const shell = await openShell(options.app, options.browser, port, profile, (text) => simulator.notes.push({ channel: 'screen', text }))
-    const child = shell.process
-    let failure: string | undefined
-    child.once('error', (error) => (failure = error.message))
-    child.once('exit', (code) => (failure ??= `saiu com código ${code}`))
-    let url: string | undefined
-    for (let i = 0; i < 300 && url === undefined && failure === undefined; i++) {
-      await sleep(50)
-      try {
-        const targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { type: string; webSocketDebuggerUrl: string }[]
-        url = targets.find(({ type }) => type === 'page')?.webSocketDebuggerUrl
-      } catch {
-        // A porta ainda não abriu.
-      }
+  static async open(simulator: Simulator, client: Client, browser: Browser, options: ScreenOptions): Promise<Screen> {
+    const page = await browser.open(options.player)
+    try {
+      return await Screen.#join(page, simulator, client, options)
+    } catch (error) {
+      await page.close()
+      throw error
     }
-    if (url === undefined) {
-      child.kill()
-      throw new Error(`a tela do emulador não abriu (${child.spawnfile}): ${failure ?? `sem DevTools na porta ${port} em 15 s`}`)
-    }
-    const socket = new WebSocket(url)
+  }
+
+  static async #join(page: Page, simulator: Simulator, client: Client, options: ScreenOptions): Promise<Screen> {
+    const socket = new WebSocket(page.socket)
     await new Promise<void>((resolve, reject) => {
       socket.addEventListener('open', () => resolve(), { once: true })
       socket.addEventListener('error', () => reject(new Error('não conectei na tela do emulador')), { once: true })
     })
-    const screen = new Screen(shell, port, socket, simulator, client, options)
+    const screen = new Screen(page, socket, simulator, client, options)
     socket.addEventListener('message', ({ data }) => screen.#receive(JSON.parse(String(data))))
     socket.addEventListener('close', () => screen.#closed())
     await screen.#start()
@@ -303,9 +237,10 @@ export class Screen {
     await this.#call('Page.addScriptToEvaluateOnNewDocument', { source: FRAME_SCRIPT })
     // Para as páginas a tela está sempre em uso, como a do jogo: o foco nos campos não depende de a janela ter o teclado.
     await this.#call('Emulation.setFocusEmulationEnabled', { enabled: true })
-    if (this.#shell.window === undefined) await this.#call('Emulation.setDeviceMetricsOverride', { ...SIZE, deviceScaleFactor: 1, mobile: false })
+    if (this.#page.window === undefined) await this.#call('Emulation.setDeviceMetricsOverride', { ...SIZE, deviceScaleFactor: 1, mobile: false })
     await this.#intercept()
-    await this.#call('Page.navigate', { url: ROOT })
+    // O fxpilot acha a página de cada player pelo número no endereço (Config::nui_root).
+    await this.#call('Page.navigate', { url: `${ROOT}?player=${this.#options.player}` })
     for (let i = 0; i < 200; i++) {
       const { result } = (await this.#call('Runtime.evaluate', { expression: 'typeof __sim' })) as { result: { value: string } }
       if (result.value === 'function') break
@@ -357,7 +292,7 @@ export class Screen {
       this.#watched = undefined
       this.#tell({ type: 'watch', on: false })
     }, UNWATCHED)
-    return { window: this.#shell.window ?? null, playing: this.#playing, loading: this.#client.loading.open, view: { ...this.#view, follow: this.#view.follow && !this.#client.body.pause.open } }
+    return { window: this.#page.window ?? null, playing: this.#playing, loading: this.#client.loading.open, view: { ...this.#view, follow: this.#view.follow && !this.#client.body.pause.open } }
   }
 
   /** Uma escolha dos botões da janela do fxpilot. */
@@ -436,9 +371,7 @@ export class Screen {
     this.#closing = true
     clearTimeout(this.#watched)
     this.#socket.close()
-    // Sem janela, o processo aberto pode ser só um lançador: quem fecha o navegador inteiro é ele mesmo.
-    if (this.#shell.window === undefined) await closeLeftover(this.#port).catch(() => {})
-    this.#shell.process.kill()
+    await this.#page.close()
   }
 
   #closed(): void {
