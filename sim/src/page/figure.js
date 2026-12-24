@@ -1,5 +1,5 @@
 // O boneco no lugar dos peds: um corpo low poly, de poucas faces lisas, sem cabelo nem barba, com o rosto pintado, a mesma pele e
-// a mesma roupa em todos. Só a cor dela muda: a de um player é a dele até trocar de roupa. As medidas são as dos ossos em sim/src/scene.ts.
+// a mesma roupa em todos. Só a cor dela muda: a de um player é a dele até trocar de roupa. As medidas são as dos ossos em sim/src/skeleton.ts.
 import { heldBy, SIDES } from './weapon.js'
 
 const SKIN = [226, 178, 140]
@@ -111,18 +111,65 @@ function stride({ walked, sway }) {
   }
 }
 
+/** Os ossos da pose de um clipe, na ordem em que ela os traz (POSED, em sim/src/skeleton.ts). O L e o R são os lados do ped. */
+const BONE = Object.fromEntries(
+  ('root pelvis thighL calfL footL thighR calfR footR spineRoot spine0 spine1 spine2 spine3 ' +
+    'clavicleL armL forearmL handL clavicleR armR forearmR handR neck head').split(' ').map((name, i) => [name, i]),
+)
+/** Os que seguem o passo do ped, e não o clipe, quando este só move da cintura para cima. */
+const LEGS = new Set(['root', 'pelvis', 'thighL', 'calfL', 'footL', 'thighR', 'calfR', 'footR', 'spineRoot'].map((name) => BONE[name]))
+
+/** Leva um ponto do ped em pé para onde o osso `bone` o põe na pose. */
+function carried({ parts }, bone, [a, b, h]) {
+  const [x, y, z, w, da, db, dh] = parts.slice(bone * 7, bone * 7 + 7)
+  // Duas vezes o produto vetorial do giro com o ponto.
+  const [ta, tb, th] = [2 * (y * h - z * b), 2 * (z * a - x * h), 2 * (x * b - y * a)]
+  return [a + w * ta + y * th - z * tb + da, b + w * tb + z * ta - x * th + db, h + w * th + x * tb - y * ta + dh]
+}
+
+/** O que o jeito de o ped estar faz com o tronco inteiro: quem agacha ou vai numa moto leva junto a parte de cima de um clipe. */
+function leaning(actor) {
+  if (actor.riding) return ([a, b, h]) => [a, b + Math.max(0, h) * 0.3, h]
+  if (!actor.low || actor.dead) return (point) => point
+  const [sin, cos] = [Math.sin(0.38), Math.cos(0.38)]
+  return ([a, b, h]) => [a, b * cos + (h + 0.05) * sin, -0.33 + (h + 0.05) * cos - b * sin]
+}
+
+/**
+ * Leva os pontos de um anel de `bones` para onde eles ficam: num clipe, com os ossos dele, a média de dois numa junta;
+ * sem clipe, ou nas pernas de um só da parte de cima, com `swing`.
+ */
+function moverOf(actor, swing) {
+  const { pose } = actor
+  if (pose === undefined) return () => swing
+  const lean = pose.whole ? (point) => point : leaning(actor)
+  return (bones) => {
+    if (!pose.whole && bones.every((bone) => LEGS.has(bone))) return swing
+    return (point) => {
+      const places = bones.map((bone) => (!pose.whole && LEGS.has(bone) ? swing(point) : lean(carried(pose, bone, point))))
+      const to = [0, 1, 2].map((axis) => places.reduce((sum, place) => sum + place[axis], 0) / places.length)
+      if (pose.weight === 1) return to
+      const from = swing(point)
+      return to.map((value, axis) => from[axis] + (value - from[axis]) * pose.weight)
+    }
+  }
+}
+
 /**
  * As partes do corpo. Cada uma é uma fila de anéis [direita, frente, cima, meia largura, meia profundidade], medidos da
- * origem do ped, com o contorno `sides` (OUTLINES). `over` é uma parte por cima de outra, e `colors`, a cor de cada trecho entre dois anéis.
+ * origem do ped, com o contorno `sides` (OUTLINES). `bones` são os ossos que levam cada anel, `over` é uma parte por cima de
+ * outra, e `colors`, a cor de cada trecho entre dois anéis.
  */
 function bodyParts(actor) {
   const { female } = actor
   const cloth = clothColor(actor)
   const [shirt, trousers, shoes] = [SHADES.shirt, SHADES.trousers, SHADES.shoes].map((shade) => cloth.map((n) => n * shade))
   const parts = []
-  const add = (sides, rings, colors, over = 0) => parts.push({ sides, rings, colors: Array.isArray(colors[0]) ? colors : [colors], over })
+  const add = (sides, rings, colors, bones, over = 0) =>
+    parts.push({ sides, rings, colors: Array.isArray(colors[0]) ? colors : [colors], bones: bones.split(' ').map((ring) => ring.split('+').map((name) => BONE[name])), over })
 
   for (const side of [-1, 1]) {
+    const of = side < 0 ? 'L' : 'R'
     const thigh = female ? 0.088 : 0.084
     add(6, [
       [side * 0.078, 0, -0.03, thigh * 0.86, 0.09],
@@ -130,12 +177,12 @@ function bodyParts(actor) {
       [side * 0.102, 0.015, -0.48, 0.058, 0.062],
       [side * 0.106, -0.01, -0.63, 0.057, 0.066],
       [side * 0.11, -0.02, -0.91, 0.04, 0.046],
-    ], trousers)
+    ], trousers, `pelvis+thigh${of} thigh${of} thigh${of}+calf${of} calf${of} calf${of}`)
     add(6, [
       [side * 0.112, -0.085, -0.935, 0.036, 0.04],
       [side * 0.114, 0.03, -0.925, 0.046, 0.055],
       [side * 0.122, 0.15, -0.957, 0.04, 0.026],
-    ], shoes)
+    ], shoes, `foot${of} foot${of} foot${of}`)
     const shoulder = female ? 0.191 : 0.206
     add(6, [
       [side * (shoulder - 0.1), 0, 0.424, 0.036, 0.062],
@@ -144,27 +191,27 @@ function bodyParts(actor) {
       [side * (shoulder + 0.03), -0.01, 0.15, 0.041, 0.045],
       [side * (shoulder + 0.045), 0.02, 0.03, 0.039, 0.043],
       [side * (shoulder + 0.058), 0.05, -0.09, 0.026, 0.03],
-    ], [shirt, shirt, SKIN, SKIN, SKIN])
+    ], [shirt, shirt, SKIN, SKIN, SKIN], `clavicle${of} clavicle${of}+arm${of} arm${of} arm${of}+forearm${of} forearm${of} forearm${of}+hand${of}`)
     add(4, [
       [side * (shoulder + 0.058), 0.05, -0.085, 0.024, 0.036],
       [side * (shoulder + 0.062), 0.06, -0.14, 0.028, 0.048],
       [side * (shoulder + 0.058), 0.07, -0.19, 0.018, 0.034],
-    ], SKIN)
+    ], SKIN, `hand${of} hand${of} hand${of}`)
   }
   const [waist, chest] = female ? [0.118, 0.148] : [0.142, 0.178]
   add(8, [
     [0, 0, 0.09, waist + 0.006, 0.1],
     [0, 0, -0.03, female ? 0.178 : 0.17, 0.116],
     [0, 0, -0.11, female ? 0.13 : 0.12, 0.09],
-  ], trousers)
+  ], trousers, 'spine0+pelvis pelvis pelvis')
   add(8, [
     [0, 0, 0.07, waist + 0.012, 0.106],
     [0, 0, 0.16, waist, 0.1],
     [0, female ? 0.026 : 0.008, 0.31, chest, female ? 0.132 : 0.124],
     [0, 0, 0.405, chest - 0.012, 0.1],
     [0, -0.004, 0.485, 0.076, 0.066],
-  ], shirt)
-  add(6, [[0, -0.004, 0.45, 0.058, 0.06], [0, 0.004, 0.57, 0.053, 0.056]], SKIN)
+  ], shirt, 'spine0+pelvis spine1 spine2 spine3 spine3')
+  add(6, [[0, -0.004, 0.45, 0.058, 0.06], [0, 0.004, 0.57, 0.053, 0.056]], SKIN, 'spine3+neck head')
 
   add('head', [
     [0, 0.034, 0.538, 0.036, 0.042],
@@ -173,9 +220,9 @@ function bodyParts(actor) {
     [0, 0.002, 0.725, 0.086, 0.106],
     [0, -0.006, 0.785, 0.07, 0.088],
     [0, -0.01, 0.82, 0.034, 0.046],
-  ], SKIN)
+  ], SKIN, 'head head head head head head')
   // Dá um perfil ao rosto.
-  add(4, [[0, 0.098, 0.684, 0.005, 0.006], [0, 0.111, 0.647, 0.011, 0.013], [0, 0.1, 0.634, 0.008, 0.006]], SKIN, 0.06)
+  add(4, [[0, 0.098, 0.684, 0.005, 0.006], [0, 0.111, 0.647, 0.011, 0.013], [0, 0.1, 0.634, 0.008, 0.006]], SKIN, 'head head head', 0.06)
   return parts
 }
 
@@ -221,7 +268,7 @@ const unit = (p) => {
 const outline = (sides) => Array.from({ length: sides }, (_, k) => [Math.cos(Math.PI / 2 + ((k + 0.5) / sides) * 2 * Math.PI), Math.sin(Math.PI / 2 + ((k + 0.5) / sides) * 2 * Math.PI)])
 const OUTLINES = { 4: outline(4), 6: outline(6), 8: outline(8), head: [[-0.56, 0.94], [-0.97, 0.36], [-0.97, -0.42], [-0.5, -0.94], [0.5, -0.94], [0.97, -0.42], [0.97, 0.36], [0.56, 0.94]] }
 
-/** Os cantos de cada anel de uma parte, no ped: o anel fica atravessado ao caminho entre o de antes e o de depois. */
+/** Os cantos de cada anel de uma parte, com o ped como `swing` o põe: o anel fica atravessado ao caminho entre o de antes e o de depois. */
 function corners({ sides, rings }, swing) {
   const centres = rings.map(([a, b, h]) => swing([a, b, h]))
   return centres.map((centre, i) => {
@@ -239,7 +286,9 @@ function corners({ sides, rings }, swing) {
  */
 export function drawFigure(g, actor, spot, put, nearest) {
   const { swing, held } = poseOf(actor)
-  const at = (point) => spot(swing(point))
+  const mover = moverOf(actor, swing)
+  // O que ele segura vai com a mão do clipe.
+  const hand = actor.pose === undefined ? (point) => point : moverOf({ ...actor, pose: { ...actor.pose, weight: 1 } }, swing)([BONE.handR])
   const faces = []
   /** Uma face lisa, se está virada para a câmera. `inside` é um ponto dentro do corpo, que diz qual lado é o de fora. */
   const face = (points, inside, color, over) => {
@@ -252,7 +301,8 @@ export function drawFigure(g, actor, spot, put, nearest) {
     faces.push({ points, far: Math.hypot(...middle) - over, color: `rgb(${color.map((n) => Math.round(Math.min(255, n * light))).join(',')})` })
   }
   for (const part of bodyParts(actor)) {
-    const rings = corners(part, swing).map((ring) => ring.map(spot))
+    // Num clipe os ossos levam cada canto do ped em pé: o braço que gira leva junto o lado dele.
+    const rings = actor.pose === undefined ? corners(part, swing).map((ring) => ring.map(spot)) : corners(part, (point) => point).map((ring, i) => ring.map((point) => spot(mover(part.bones[i])(point))))
     const centres = rings.map((ring) => [0, 1, 2].map((n) => ring.reduce((sum, p) => sum + p[n], 0) / ring.length))
     const color = (i) => part.colors[Math.min(i, part.colors.length - 1)]
     for (let i = 0; i + 1 < rings.length; i++) {
@@ -266,10 +316,12 @@ export function drawFigure(g, actor, spot, put, nearest) {
     face(rings.at(-1), centres.at(-2), color(rings.length - 2), part.over)
   }
 
+  const head = mover([BONE.head])
+  const at = (point) => spot(head(point))
   for (const { points, color, over } of FACE) face(points.map(at), at([0, 0, 0.67]), color, over)
 
   for (const { corners, color } of held?.boxes ?? []) {
-    const seen = corners.map(spot)
+    const seen = corners.map((point) => spot(hand(point)))
     const inside = [0, 1, 2].map((n) => seen.reduce((sum, p) => sum + p[n], 0) / seen.length)
     for (const side of SIDES) face(side.map((i) => seen[i]), inside, color, 0.02)
   }
@@ -286,7 +338,7 @@ export function drawFigure(g, actor, spot, put, nearest) {
     g.fill()
     g.stroke()
   }
-  if (held?.flash !== undefined) drawFlash(g, held.flash, spot, put, nearest)
+  if (held?.flash !== undefined) drawFlash(g, held.flash, (point) => spot(hand(point)), put, nearest)
 }
 
 /** O clarão na ponta do cano: uma estrela que se alonga para onde o tiro vai. */

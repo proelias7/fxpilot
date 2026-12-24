@@ -3,7 +3,13 @@ import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
 import { apply, fromEuler, type Matrix } from '../../engine/src/core/engine/world/rotation.ts'
 import { callerOf, contextSetterOf } from '../natives.ts'
 
-/** Como uma entidade fica presa a outra: o osso, e de quanto ela está dele e girada, nos eixos da outra. */
+/** Onde fica um osso, a partir da origem da entidade, e para onde os eixos dele estão virados nela. */
+export interface Joint {
+  readonly at: readonly [number, number, number]
+  readonly turn: Matrix
+}
+
+/** Como uma entidade fica presa a outra: o osso, e de quanto ela está dele e girada, nos eixos dele. */
 interface Hold {
   readonly bone: number
   readonly offset: readonly [number, number, number]
@@ -18,14 +24,14 @@ function after(outer: Matrix, inner: Matrix): Matrix {
 
 /**
  * O que está preso a outra entidade gira com ela, com o giro que o script deu, e fica no osso pedido. O motor só guarda a
- * distância na hora em que prende. `boneOf` diz onde fica um osso, a partir da origem da entidade.
+ * distância na hora em que prende.
  */
 export class Attachments {
   readonly #world: NonNullable<ResourceManager['world']>
-  readonly #boneOf: (entity: ClientEntity, bone: number) => readonly [number, number, number]
+  readonly #boneOf: (entity: ClientEntity, bone: number) => Joint
   readonly #holds = new Map<ClientEntity, Hold>()
 
-  constructor(client: ResourceManager, boneOf: (entity: ClientEntity, bone: number) => readonly [number, number, number]) {
+  constructor(client: ResourceManager, boneOf: (entity: ClientEntity, bone: number) => Joint) {
     this.#world = client.world!
     this.#boneOf = boneOf
     const attach = callerOf(client, 'AttachEntityToEntity')
@@ -60,8 +66,9 @@ export class Attachments {
     settled.add(entity)
     this.#settle(parent, settled)
     const bone = this.#boneOf(parent, hold.bone)
-    const [dx, dy, dz] = apply(parent.rotation, bone[0] + hold.offset[0], bone[1] + hold.offset[1], bone[2] + hold.offset[2])
-    entity.rotation = after(parent.rotation, hold.turn)
+    const [ox, oy, oz] = apply(bone.turn, ...hold.offset)
+    const [dx, dy, dz] = apply(parent.rotation, bone.at[0] + ox, bone.at[1] + oy, bone.at[2] + oz)
+    entity.rotation = after(parent.rotation, after(bone.turn, hold.turn))
     const [x, y, z] = [parent.x + dx, parent.y + dy, parent.z + dz].map(Math.fround) as [number, number, number]
     if (x !== entity.x || y !== entity.y || z !== entity.z) entity.moveTo(x, y, z)
   }

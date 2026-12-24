@@ -1,0 +1,107 @@
+import { readFileSync } from 'node:fs'
+
+import { reader } from './aside.ts'
+import { type Clip, lengthsOf } from './geometry/clips.ts'
+import { joaat } from './geometry/meta.ts'
+import { Rsc } from './geometry/rsc.ts'
+import { props } from './props.ts'
+import { attempt } from './shapes.ts'
+import { POSED } from './skeleton.ts'
+
+/** Quanto os clipes guardados ocupam, em bytes: passou disso, saem os que ninguém toca há mais tempo. */
+const ROOM = 16 << 20
+
+const sizeOf = (clip: Clip | undefined): number => clip?.layers.reduce((sum, { tracks }) => sum + tracks.reduce((all, { values }) => all + values.byteLength, 0), 0) ?? 0
+
+/**
+ * As animações que as resources trazem (.ycd). De cada dict que um script pede só fica quanto dura cada clipe; os
+ * movimentos de um são lidos quando alguém o toca, noutra thread, e valem para todos os players.
+ */
+class Clips {
+  /** Quanto dura cada clipe dos dicts já lidos, em segundos; undefined se o arquivo não dá para ler. */
+  readonly #lengths = new Map<string, ReadonlyMap<number, number> | undefined>()
+  readonly #asked = new Set<string>()
+  /** Os tocados por último ficam no fim. Um que ainda está sendo lido, ou que não existe, é undefined. */
+  readonly #clips = new Map<string, Clip | undefined>()
+  #room = 0
+  /** Muda quando os arquivos mudam: o que ainda estava sendo lido não vale mais. */
+  #turn = 0
+
+  /** Os arquivos ou as resources mudaram. */
+  forget(): void {
+    this.#turn++
+    this.#lengths.clear()
+    this.#asked.clear()
+    this.#clips.clear()
+    this.#room = 0
+  }
+
+  /** Um script pediu o dict: ele é aberto sem parar o jogo. */
+  request(dict: string): void {
+    const file = props.clipsOf(dict)
+    if (file === undefined || this.#lengths.has(dict) || this.#asked.has(dict)) return
+    const turn = this.#turn
+    this.#asked.add(dict)
+    const done = (lengths: ReadonlyMap<number, number> | undefined) => {
+      if (turn !== this.#turn) return
+      this.#asked.delete(dict)
+      this.#lengths.set(dict, lengths)
+    }
+    reader.read('lengths', file).then(done, () => done(undefined))
+  }
+
+  /** Se um dict já pedido abriu. O do jogo base, que ninguém lê, abre na hora. */
+  ready(dict: string): boolean {
+    return !this.#asked.has(dict)
+  }
+
+  /** Quanto dura um clipe, em ms; undefined se ele é do jogo base ou se o arquivo dele não dá para ler. */
+  lengthOf(dict: string, name: string): number | undefined {
+    if (!this.#lengths.has(dict)) {
+      const file = props.clipsOf(dict)
+      if (file === undefined) return undefined
+      // Quem não esperou o dict abrir recebe a resposta certa mesmo assim.
+      this.#asked.delete(dict)
+      this.#lengths.set(dict, attempt(() => lengthsOf(new Rsc(readFileSync(file)))))
+    }
+    const seconds = this.#lengths.get(dict)?.get(joaat(name))
+    return seconds === undefined || seconds === 0 ? undefined : seconds * 1000
+  }
+
+  /** Os movimentos de um clipe; undefined enquanto ele não chega, ou se não dá para ler. */
+  of(dict: string, name: string): Clip | undefined {
+    const file = props.clipsOf(dict)
+    if (file === undefined) return undefined
+    const key = `${dict}/${name}`
+    if (this.#clips.has(key)) {
+      const clip = this.#clips.get(key)
+      this.#clips.delete(key)
+      this.#clips.set(key, clip)
+      return clip
+    }
+    const turn = this.#turn
+    this.#clips.set(key, undefined)
+    // Na frente dos modelos dos mapas: o ped já está tocando.
+    reader.read('clip', { file, name, bones: POSED }, true).then(
+      (clip) => {
+        if (turn === this.#turn) this.#keep(key, clip)
+      },
+      () => {},
+    )
+    return undefined
+  }
+
+  #keep(key: string, clip: Clip | undefined): void {
+    // Um que saiu enquanto era lido pode ter sido pedido de novo.
+    this.#room += sizeOf(clip) - sizeOf(this.#clips.get(key))
+    this.#clips.delete(key)
+    this.#clips.set(key, clip)
+    for (const [old, dropped] of this.#clips) {
+      if (this.#room <= ROOM || old === key) break
+      this.#clips.delete(old)
+      this.#room -= sizeOf(dropped)
+    }
+  }
+}
+
+export const clips = new Clips()

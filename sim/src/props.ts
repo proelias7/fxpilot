@@ -8,7 +8,7 @@ import { Rsc } from './geometry/rsc.ts'
 import type { Box } from './models.ts'
 import { attempt, type Modelled, modelIn, type PaintOrder, type ShapeOrder, timeOf } from './shapes.ts'
 
-type Extension = 'ydr' | 'ydd' | 'yft' | 'ytd'
+type Extension = 'ydr' | 'ydd' | 'yft' | 'ytd' | 'ycd'
 type Files = Readonly<Record<Extension | 'close', Map<number, string>>>
 
 /** O lado maior de uma imagem que um script põe direto na tela, que é de 1920. */
@@ -31,7 +31,7 @@ const NONE: Dictionaries = { of: new Map(), parents: new Map() }
 /** Em quantos .ytd, um atrás do outro, se procura a textura de um veículo. */
 const CHAIN = 8
 
-const filesFrom = (of: (extension: keyof Files) => Map<number, string>): Files => ({ ydr: of('ydr'), ydd: of('ydd'), yft: of('yft'), close: of('close'), ytd: of('ytd') })
+const filesFrom = (of: (extension: keyof Files) => Map<number, string>): Files => ({ ydr: of('ydr'), ydd: of('ydd'), yft: of('yft'), close: of('close'), ytd: of('ytd'), ycd: of('ycd') })
 
 /**
  * Os modelos que as resources trazem para os scripts criarem. De cada um só fica a caixa: a forma e as texturas são lidas
@@ -112,6 +112,11 @@ export class Props {
     if (from === 'model') return { ...this.#modelled(Number(name), true), texture }
     const dicts = this.#dictsOf(Number(name))
     return dicts.length === 0 ? undefined : { dicts, sharp: from === 'car', texture }
+  }
+
+  /** O arquivo das animações `dict`, se uma resource o traz. */
+  clipsOf(dict: string): string | undefined {
+    return this.#index.files.ycd.get(joaat(dict))
   }
 
   /** Se uma resource traz o .ytd `dict`. */
@@ -195,7 +200,7 @@ function* streamed(folder: string): Generator<[file: string, name: string, exten
   for (const entry of attempt(() => readdirSync(folder, { withFileTypes: true })) ?? []) {
     const file = join(folder, entry.name)
     if (entry.isDirectory()) yield* streamed(file)
-    const match = /^(.+)\.(ydr|ydd|yft|ytd|ytyp)$/i.exec(entry.name)
+    const match = /^(.+)\.(ydr|ydd|yft|ytd|ycd|ytyp)$/i.exec(entry.name)
     if (match !== null) yield [file, match[1]!, match[2]!.toLowerCase() as Extension | 'ytyp']
   }
 }

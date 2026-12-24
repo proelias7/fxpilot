@@ -2,12 +2,13 @@ import type { ResourceManager } from '../engine/src/core/engine/index.ts'
 import { type Camera, DEFAULT_FOV } from '../engine/src/core/engine/world/cameras.ts'
 import type { ClientEntity, ClientWorld } from '../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/world/entity.ts'
-import { apply, fromEuler, headingOf, IDENTITY, toEuler } from '../engine/src/core/engine/world/rotation.ts'
+import { apply, fromEuler, fromQuaternion, headingOf, IDENTITY, toEuler } from '../engine/src/core/engine/world/rotation.ts'
 import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
-import { Attachments } from './game/attachments.ts'
+import { clips } from './clips.ts'
+import { Attachments, type Joint } from './game/attachments.ts'
 import { crouched } from './game/peds.ts'
-import { playing } from './game/anims.ts'
+import { playing as playingOf } from './game/anims.ts'
 import type { Motion, Posture } from './game/motion.ts'
 import { placeOfPart, placeOfSeat } from './game/vehicles.ts'
 import { fallen } from './game/wounds.ts'
@@ -16,6 +17,7 @@ import { vehicleBase, vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
 import { props } from './props.ts'
 import { type Outfits, outfitOf } from './outfits.ts'
+import { boneIn, isBone, type Playing, type Pose, poseOf } from './skeleton.ts'
 
 type Vec = readonly [number, number, number]
 
@@ -41,19 +43,12 @@ const DEGREES = 180 / Math.PI
 /** Leva um ângulo para entre -180 e 180. */
 const wrap = (degrees: number) => ((((degrees + 180) % 360) + 360) % 360) - 180
 
-/**
- * Onde ficam os ossos de um ped em pé, a partir da origem dele (direita, frente, cima). O boneco da janela
- * usa as mesmas medidas (sim/src/page/figure.js), então a câmera que segue um osso enquadra a parte certa.
- */
-const BONES: Record<number, Vec> = {
-  31086: [0, 0.02, 0.66], 12844: [0, 0.02, 0.66], 65068: [0, 0.1, 0.66], 39317: [0, 0, 0.52],
-  24818: [0, 0, 0.36], 24817: [0, 0, 0.22], 24816: [0, 0, 0.1], 23553: [0, 0, 0.03], 57597: [0, 0, 0], 11816: [0, 0, 0],
-  10706: [0.08, 0, 0.44], 64729: [-0.08, 0, 0.44], 40269: [0.2, 0, 0.42], 45509: [-0.2, 0, 0.42],
-  28252: [0.25, -0.01, 0.16], 61163: [-0.25, -0.01, 0.16], 57005: [0.27, 0.05, -0.08], 18905: [-0.27, 0.05, -0.08],
-  28422: [0.275, 0.07, -0.15], 6286: [0.275, 0.07, -0.15], 60309: [-0.275, 0.07, -0.15], 36029: [-0.275, 0.07, -0.15],
-  51826: [0.1, 0, -0.08], 58271: [-0.1, 0, -0.08], 36864: [0.11, 0, -0.48], 63931: [-0.11, 0, -0.48],
-  52301: [0.11, -0.02, -0.9], 14201: [-0.11, -0.02, -0.9], 20781: [0.12, 0.12, -0.96], 2108: [-0.12, 0.12, -0.96],
-}
+/** As flags de TaskPlayAnim que mudam o desenho: repetir, e só da cintura para cima. */
+const [LOOPING, UPPER] = [1, 16]
+/** Quanto um clipe leva para entrar e para sair, em ms. */
+const BLEND = 150
+/** GetPedBoneIndex dá o osso mais isto: é como se sabe que o script não passou o número dele direto. */
+const INDEXED = 0x10000
 
 /** As cores de pintura do jogo, com os dados de https://github.com/DurtyFree/gta-v-data-dumps. */
 const rgbOf = (index: number) => [0, 2, 4].map((at) => Number.parseInt((colours[index] ?? colours[0]!).slice(at, at + 2), 16))
@@ -90,6 +85,8 @@ export class Scene {
   readonly #attachments: Attachments
   readonly #outfits: Outfits
   readonly #links = new Map<Camera, Link>()
+  /** A pose de quem toca um clipe, neste frame, e a última inteira de quem parou em `stopped`. */
+  readonly #poses = new WeakMap<ClientEntity, { at: number; pose: Pose; full: Pose; stopped: number | undefined }>()
   readonly #game: Camera = { handle: 0, script: '', x: 0, y: 0, z: 0, rotation: IDENTITY, fov: DEFAULT_FOV }
   /** Para onde a câmera do jogo olha, em graus do mundo; sem valor, ela recomeça atrás do player. */
   #heading: number | undefined
@@ -109,7 +106,7 @@ export class Scene {
     this.#map = map
     this.#motion = motion
     this.#playerOf = playerOf
-    this.#attachments = new Attachments(client, boneOf)
+    this.#attachments = new Attachments(client, (entity, bone) => this.#joint(entity, bone))
     this.#outfits = outfits
     this.#natives(client)
   }
@@ -318,6 +315,43 @@ export class Scene {
     }
   }
 
+  /** O corpo de um ped nos clipes que ele toca, se dá para os ler. O caído, o morto e quem dirige um carro não os mostram. */
+  #pose(entity: ClientEntity): Pose | undefined {
+    const now = this.#client.time()
+    const last = this.#poses.get(entity)
+    if (last?.at === now) return last.pose
+    if (fallen(entity, now)) {
+      this.#poses.delete(entity)
+      return undefined
+    }
+    const playing: Playing[] = []
+    for (const { dict, name, at, flags, rate } of Object.values(playingOf(entity, now))) {
+      const clip = clips.of(dict, name)
+      if (clip === undefined) continue
+      const seconds = (at / 1000) * rate
+      const looped = (flags & LOOPING) !== 0 && clip.seconds > 0
+      playing.push({ clip, seconds: looped ? seconds % clip.seconds : seconds, upper: (flags & UPPER) !== 0 || entity.vehicle !== undefined, weight: Math.min(1, (at + 1) / BLEND) })
+    }
+    let pose = poseOf(playing)
+    // Quem para de tocar volta aos poucos ao que fazia.
+    const stopped = pose === undefined ? last?.stopped ?? now : undefined
+    const left = stopped === undefined ? 0 : 1 - (now - stopped) / BLEND
+    if (pose === undefined && last !== undefined && left > 0) pose = { ...last.full, weight: Math.round(last.full.weight * left * 100) / 100 }
+    if (pose === undefined) this.#poses.delete(entity)
+    else this.#poses.set(entity, { at: now, pose, full: stopped === undefined ? pose : last!.full, stopped })
+    return pose
+  }
+
+  /** Onde está um osso de um ped, com o clipe que ele toca, ou uma parte de um veículo. */
+  #joint(entity: ClientEntity, bone: number): Joint {
+    const type = entityTypeOf(entity.type)
+    if (type === EntityType.vehicle) return { at: placeOfPart(entity, bone), turn: IDENTITY }
+    if (type !== EntityType.ped) return { at: [0, 0, 0], turn: IDENTITY }
+    const { at, turn } = boneIn(this.#pose(entity), bone % INDEXED)
+    // Muito script prende direto no 11816, sem GetPedBoneIndex: no jogo isso não é osso nenhum, e valem os eixos do ped.
+    return { at, turn: bone >= INDEXED ? fromQuaternion(...turn) : IDENTITY }
+  }
+
   #ped(entity: ClientEntity) {
     /** De qual player emulado é o ped: a roupa dele tem a cor do player até ele a trocar. */
     const owner = entity === this.#world.playerPed || entity.type === NetObjType.player ? this.#playerOf(entity.owner) : undefined
@@ -329,7 +363,8 @@ export class Scene {
       air: Math.round(this.#motion.air(entity) * 1000) / 1000,
       landing: Math.round(this.#motion.landing(entity) * 100) / 100,
       low: crouched(entity),
-      ...playing(entity, this.#client.time()),
+      ...playingOf(entity, this.#client.time()),
+      pose: this.#pose(entity),
       ...this.armed(entity),
       female: entity.model === FEMALE,
       player: owner?.number,
@@ -364,7 +399,7 @@ export class Scene {
     const near = (handle: number, bone: number, x: number, y: number, z: number, relative: boolean) => () => {
       const entity = this.#world.byHandle(handle)
       if (entity === undefined) return undefined
-      const at = bone === 0 ? ([0, 0, 0] as const) : boneOf(entity, bone)
+      const at = bone === 0 ? ([0, 0, 0] as const) : this.#joint(entity, bone).at
       const { rotation, vehicle } = entity
       // Os ossos de quem está num carro estão no banco dele.
       const [sx, sy, sz] = bone === 0 || vehicle === undefined ? [0, 0, 0] : placeOfSeat(vehicle, entity.seat)
@@ -408,6 +443,7 @@ export class Scene {
     const bone = (handle: number, id: number, x = 0, y = 0, z = 0) => {
       return vector(near(handle, id, x, y, z, true)() ?? [0, 0, 0])
     }
+    set('GetPedBoneIndex', 'int', 'Ped ped, int bone', (handle: number, id: number) => (this.#world.byHandle(handle) === undefined || !isBone(id) ? -1 : INDEXED + id))
     set('GetPedBoneCoords', 'Vector3', 'Ped ped, int bone, float x, float y, float z', bone)
     set('GetWorldPositionOfEntityBone', 'Vector3', 'Entity entity, int bone', (handle: number, id: number) => bone(handle, id))
     set('GetEntityBonePosition_2', 'Vector3', 'Entity entity, int bone', (handle: number, id: number) => bone(handle, id))
@@ -415,9 +451,3 @@ export class Scene {
 }
 
 const hidden = (entity: ClientEntity): boolean => !entity.visible || entity.alpha === 0
-
-function boneOf(entity: ClientEntity, bone: number): Vec {
-  const type = entityTypeOf(entity.type)
-  if (type === EntityType.vehicle) return placeOfPart(entity, bone)
-  return (type === EntityType.ped ? BONES[bone] : undefined) ?? [0, 0, 0]
-}
