@@ -358,9 +358,9 @@ const api = (path, body) =>
     body: body && JSON.stringify(body),
   })
 /** A página de um player pelo DevTools, como o Windows a entrega a quem usa a janela: mouse e teclado de verdade. */
-async function open(port = 13982) {
-  const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
-  const socket = new WebSocket(pages.find(({ type }) => type === 'page').webSocketDebuggerUrl)
+async function open(player = 1) {
+  const pages = await (await fetch('http://127.0.0.1:13982/json')).json()
+  const socket = new WebSocket(pages.find(({ url }) => url === `https://cfx-nui-game/ui/root.html?player=${player}`).webSocketDebuggerUrl)
   await once(socket, 'open')
   const calls = new Map()
   let id = 0
@@ -769,7 +769,7 @@ await test('quem olha vê a loading screen do servidor, com o progresso dela, at
   for (const end = performance.now() + 25_000; performance.now() < end; await pause(100)) {
     const screen = await look()
     if (screen === null) continue
-    two ??= await open(13983).catch(() => undefined)
+    two ??= await open(2).catch(() => undefined)
     const shown = await two?.evaluate(`(() => { const f = document.querySelector('iframe[name="loadingScreen"]'); return f?.contentDocument?.body && { text: f.contentDocument.body.innerText, over: document.elementFromPoint(960, 540) === f } })()`)
     if (shown) seen.push({ ...shown, joined, loading: screen.loading, at: performance.now() })
     else if (joined) break
@@ -836,6 +836,13 @@ await test('até 4 players no emulador, cada um com a sua conta, cor, tela e log
   const before = await licenses()
   equal([Object.keys(before).toSorted(), new Set(Object.values(before)).size], [['Agente', 'Agente 2', 'Agente 3', 'Agente 4'], 4])
 
+  // As telas dividem um navegador, e o que uma guarda as outras não veem.
+  const pages = await Promise.all([1, 2, 3, 4].map(open))
+  const note = "new URLSearchParams(location.search).get('player')"
+  for (const it of pages) await it.evaluate(`localStorage.setItem('quem', ${note}), document.cookie = 'quem=' + ${note}`)
+  equal(await Promise.all(pages.map((it) => it.evaluate("localStorage.getItem('quem') + document.cookie"))), ['1quem=1', '2quem=2', '3quem=3', '4quem=4'])
+  for (const it of pages) it.close()
+
   // Lado a lado na câmera do 1.
   await run(
     ...[2, 3, 4].map((player) => ({ do: 'lua', player, code: `SetEntityCoords(PlayerPedId(), ${497 + player}.0, 503.0, 30.0)` })),
@@ -893,7 +900,7 @@ await test('fechada a janela, o emulador para sozinho', async () => {
 await test('com create_tables = false nada é criado nem listado como pendente', async () => {
   // O emulador sozinho, sem o daemon, que leu a config com a opção ligada.
   const bridge = Object.fromEntries(['fxmanifest.lua', 'shared.lua', 'server.lua', 'client.lua', 'ui.html'].map((name) => [name, readFileSync(join(here, '../../bridge/agent_bridge', name), 'utf8')]))
-  const settings = { dir: join(dir, 'server'), cfg: 'server.cfg', args: ['+exec', 'server.cfg'], only: [], http: false, seed: join(dir, 'snapshots/base.sql'), createTables: false, identifiers: [], map: false, bridge, token: 'teste', listen: '127.0.0.1:30940', devtools: ['127.0.0.1:13982'], daemon: '127.0.0.1:30925', work: join(dir, '.sim') }
+  const settings = { dir: join(dir, 'server'), cfg: 'server.cfg', args: ['+exec', 'server.cfg'], only: [], http: false, seed: join(dir, 'snapshots/base.sql'), createTables: false, identifiers: [], map: false, bridge, token: 'teste', listen: '127.0.0.1:30940', devtools: 13982, players: 4, daemon: '127.0.0.1:30925', work: join(dir, '.sim') }
   const sim = spawn(process.execPath, [join(here, '../dist/fxpilot-sim.js')], { stdio: ['pipe', 'pipe', 'inherit'] })
   const rcon = createSocket('udp4')
   try {

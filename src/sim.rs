@@ -170,7 +170,8 @@ impl Simulator {
             "bridge": bridge,
             "token": cfg.token()?,
             "listen": cfg.sim.listen,
-            "devtools": Player::ALL.map(|p| cfg.sim_port(p)),
+            "devtools": cfg.sim_devtools_port(),
+            "players": Player::ALL.len(),
             // A janela em que a interface mostra o player. No Windows, sem ela, só o navegador que a config apontar.
             "app": if cfg!(windows) { crate::ui::find(cfg).ok() } else { None },
             "browser": cfg.sim.browser,

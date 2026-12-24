@@ -53,7 +53,7 @@ listen = "127.0.0.1:30125"
 # Emulador (modo Emulator, o padrão das tools): roda as resources sem FiveM, FXServer nem MariaDB. Tudo aqui é opcional.
 # [sim]
 # listen = "127.0.0.1:30140"      # servidor emulado
-# devtools = "127.0.0.1:13182"    # player 1; os players 2 a 4 usam as três portas seguintes
+# devtools = "127.0.0.1:13182"    # as telas de todos os players
 # resources = ["vrp", "painel"]   # só estas e as dependências delas; vazio = as do cfg do servidor
 # seed = "nome"                   # snapshot (db_snapshot) fixo; sem ele, uma cópia nova do banco real a cada início
 # create_tables = true            # cria só no emulador as tabelas que os scripts usam e o banco não tem (db_tables)
