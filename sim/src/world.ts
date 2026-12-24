@@ -124,13 +124,13 @@ export class Body {
   /** Duração do último frame. */
   #seconds = 1 / 60
 
-  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, postureOf: PostureOf, texture: (dict: string, name: string) => Mask | undefined) {
+  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, texture: (dict: string, name: string) => Mask | undefined) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
-    this.#postureOf = postureOf
-    this.#motion = new Motion(this.#world, postureOf)
-    this.scene = new Scene(client, map, this.#motion, playerOf, postureOf)
+    this.#postureOf = (netId) => playerOf(netId)?.posture
+    this.#motion = new Motion(this.#world, this.#postureOf)
+    this.scene = new Scene(client, map, this.#motion, playerOf)
     this.drawn = new Drawn(client, this.scene)
     missing(client)
     this.#controlsOf()
