@@ -409,10 +409,11 @@ await test('natives que guardam estado o devolvem, e o que não faz nada fica no
       return { DecorSetInt(PlayerPedId(), 'fx_nivel', 7), DecorGetInt(PlayerPedId(), 'fx_nivel'), GetPlayerWantedLevel(PlayerId()) }`),
     [1, 7, 3],
   )
-  await lua('SetPlayerWantedLevel(PlayerId(), 0, false) SetPlayerWantedLevelNow(PlayerId(), false) SetVisualSettingFloat("a", 1.0)')
+  await lua('SetPlayerWantedLevel(PlayerId(), 0, false) SetPlayerWantedLevelNow(PlayerId(), false) SetVisualSettingFloat("a", 1.0) ClearAreaOfPeds(10.5, 20.5, 30.5, 5.0, 0)')
   const { lines } = await call('logs', { source: 'simulator', contains: 'SetVisualSettingFloat' })
   equal([lines.length, lines[0].includes('FiveRunner')], [1, false])
   equal((await call('logs', { source: 'client', contains: 'SetVisualSettingFloat' })).lines, [])
+  equal((await call('logs', { source: 'simulator', contains: 'ClearAreaOfPeds' })).lines, [])
 })
 await test('a garagem sabe que carro é cada um, e onde fica cada parte dele', async () => {
   const [a, b, ...rest] = await lua(`

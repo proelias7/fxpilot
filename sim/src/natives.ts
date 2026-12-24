@@ -57,11 +57,15 @@ export function before(manager: ResourceManager, name: string, run: (...args: ne
   })
 }
 
-/** Natives que só mudam o que se vê ou se ouve no jogo: aqui não há o que fazer, e o log não precisa dizer. */
+/**
+ * Natives que só mudam o que se vê ou se ouve no jogo: aqui não há o que fazer, e o log não precisa dizer. O catálogo dá
+ * como int os floats delas, e o motor avisaria do que está certo: um long passa sem aviso.
+ */
 export function quiet(manager: ResourceManager, names: string): void {
   for (const name of names.trim().split(/\s+/)) {
-    known(manager, name)
-    manager.natives.mock(name, () => undefined)
+    const native = known(manager, name)
+    const params = native.params.map((param) => (param.type === 'int' ? { ...param, type: 'long' as const } : param))
+    manager.natives.register({ ...native, params, impl: () => undefined })
   }
 }
 
