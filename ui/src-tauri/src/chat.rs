@@ -14,7 +14,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_EditControlTypeId, UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_RETURN, VK_V,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
+    VK_RETURN, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
@@ -161,13 +162,21 @@ fn deliver(chat: Chat, text: &str) -> Outcome<String> {
     let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(failed)?;
     // O Chromium só monta a árvore de acessibilidade depois do primeiro pedido.
     let find = || composers(&automation, chat.window).ok().filter(|c| !c.is_empty());
-    wait(Duration::from_secs(4), find).ok_or("no chat is open in the Claude app")?;
+    wait(Duration::from_secs(10), find).ok_or("no chat is open in the Claude app")?;
 
     let in_front = || unsafe { GetForegroundWindow() } == chat.window;
-    unsafe {
-        let _ = SetForegroundWindow(chat.window);
-    }
-    wait(Duration::from_secs(2), || in_front().then_some(())).ok_or("could not bring the Claude app to the front")?;
+    let bring = || {
+        let _ = unsafe { SetForegroundWindow(chat.window) };
+        wait(Duration::from_secs(1), || in_front().then_some(()))
+    };
+    // O Windows só deixa trocar a janela da frente quem recebeu a última entrada. Se o foco já voltou ao jogo, um
+    // evento de mouse vazio (não move nem clica) cumpre essa regra.
+    bring()
+        .or_else(|| {
+            unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32) };
+            bring()
+        })
+        .ok_or("could not bring the Claude app to the front")?;
     // O app devolve o foco ao último campo usado; com dois chats abertos, é ele que diz qual é o certo.
     let focused = |c: &IUIAutomationElement| unsafe { c.CurrentHasKeyboardFocus() }.is_ok_and(|f| f.as_bool());
     let composer = wait(Duration::from_secs(1), || composers(&automation, chat.window).ok()?.into_iter().find(focused));
@@ -243,8 +252,9 @@ mod tests {
             Chat { window, title: title.to_string() }
         };
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let start = Instant::now();
         let draft = deliver(window("fxpilot chat draft"), "não pode sair");
-        println!("rascunho: {draft:?}");
+        println!("rascunho: {draft:?} em {:?}", start.elapsed());
         let start = Instant::now();
         let sent = deliver(window("fxpilot chat test"), "coloque isso nas estatísticas\nlinha 2 \u{1f3a8}");
         println!("envio: {sent:?} em {:?}", start.elapsed());
