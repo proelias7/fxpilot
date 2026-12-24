@@ -1799,9 +1799,22 @@ button.tab[data-server]:not([aria-selected="true"]):hover {
   text-overflow: ellipsis;
 }
 
+.perf-table .perf-total > * {
+  font-weight: 700;
+}
+
+.perf-note {
+  margin: 10px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 /* A barra compara com a mais cara. */
 .perf-table td[data-column="ms"] {
   min-width: 92px;
+}
+
+.perf-table tr:not(.perf-total) td[data-column="ms"] {
   background: linear-gradient(color-mix(in srgb, var(--warning) 22%, transparent) 0 0) 12px 50% / calc((100% - 12px) * var(--part) / 100) 70% no-repeat;
 }
 
@@ -1815,6 +1828,8 @@ button.tab[data-server]:not([aria-selected="true"]):hover {
     margin-top: 4px;
   }
 
+  .perf-table [data-column="inclusive_ms"],
+  .perf-table [data-column="threads"],
   .perf-table [data-column="natives_per_tick"],
   .perf-table [data-column="events_per_s"],
   .perf-table [data-column="peak_ms"] {
@@ -1824,6 +1839,7 @@ button.tab[data-server]:not([aria-selected="true"]):hover {
 
 /* Na lateral estreita, o nome da resource vale mais que as outras colunas. */
 @container (max-width: 400px) {
+  .perf-table [data-column="share"],
   .perf-table [data-column="memory_mb"],
   .perf-table [data-column="queries_per_s"] {
     display: none;
