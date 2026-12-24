@@ -930,14 +930,20 @@ await test('o minimapa: aparece no canto, e os scripts o escondem, movem, afasta
   const radar = async () => (await pause(120), (await page.world()).radar)
   const first = await radar()
   const [hidden, rendering] = await lua('return { IsRadarHidden(), IsMinimapRendering() }')
-  equal([hidden, rendering, first.at.x < 0.01, first.at.y + first.at.h > 0.98, first.tilted, first.north], [false, 1, true, true, false, 1])
+  equal([hidden, rendering, first.tilted, first.centered, first.north], [false, 1, false, false, 1])
+  // O lugar medido numa captura do FiveM, com a margem da zona segura.
+  const places = ({ x, y, w, h }) => [x, x + w, y, y + h].map((value) => Math.round(value * 100) / 100)
+  equal([places(first.at), Math.round((await lua('return GetSafeZoneSize()')) * 100)], [[0.02, 0.16, 0.81, 0.97], 97])
+  equal(await lua('local w, h = GetActiveScreenResolution() return { w, h }'), [1920, 1080])
   /** A cor média de uma faixa do canto, de 0 a 1 na altura do minimapa, com ele e sem ele. */
   const color = async (top) =>
     page.evaluate(`(async () => {
       const image = await createImageBitmap(await (await fetch('data:image/jpeg;base64,${(await call('game_screenshot')).data}')).blob())
-      const g = new OffscreenCanvas(1, 1).getContext('2d')
-      g.drawImage(image, image.width * 0.03, image.height * (0.82 + 0.17 * ${top}), 8, 4, 0, 0, 1, 1)
-      return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+      const [width, height] = [Math.round(image.width * 0.13), 4]
+      const g = new OffscreenCanvas(width, height).getContext('2d')
+      g.drawImage(image, -Math.round(image.width * 0.02), -Math.round(image.height * (0.81 + 0.15 * ${top})))
+      const { data } = g.getImageData(0, 0, width, height)
+      return [0, 1, 2].map((channel) => data.filter((_, i) => i % 4 === channel).reduce((sum, value) => sum + value / width / height, 0))
     })()`)
   const far = (a, b) => Math.hypot(...a.map((value, i) => value - b[i])) > 20
   const shown = [await color(0.2), await color(0.8)]
@@ -957,7 +963,7 @@ await test('o minimapa: aparece no canto, e os scripts o escondem, movem, afasta
   equal(await radar(), undefined)
   await lua("Block = false SetMinimapComponentPosition('minimap', 'R', 'T', -0.01, 0.02, 0.15, 0.2) SetRadarZoom(1000) SetBlipAlpha(GetNorthRadarBlip(), 0) LockMinimapAngle(90)")
   const moved = await radar()
-  equal([moved.at.x > 0.8, moved.at.y < 0.05, moved.width > first.width, moved.north, moved.heading], [true, true, true, 0, 90])
+  equal([moved.at.x > 0.8, moved.at.y < 0.06, moved.width > first.width, moved.north, moved.heading], [true, true, true, 0, 90])
   await lua("SetBigmapActive(true, false)")
   const big = await radar()
   equal([big.at.w > 0.3, big.width > moved.width, await lua('return IsBigmapActive()')], [true, true, 1])

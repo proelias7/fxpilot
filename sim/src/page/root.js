@@ -206,7 +206,7 @@ function paint(shot) {
   if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text, arrived)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   // O mapa inteiro na tela já mostra o que ele mostraria.
-  if (filmed && world.radar && (shot || view.interfaces)) drawRadar(g, world.radar, tile, arrived)
+  if (filmed && world.radar && (shot || view.interfaces)) drawRadar(g, world.radar, tile, arrived, shot)
   if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height }, arrived)
   settleDuis()
   if (shot) drawStatus(g, world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
