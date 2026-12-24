@@ -4,6 +4,7 @@
 import { paintGround } from './ground.js'
 import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
 import { shapesSettled } from './props.js'
+import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
 import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
 
@@ -197,6 +198,8 @@ function paint(shot) {
   forgetWanted()
   if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text, () => version++)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
+  // O mapa inteiro na tela já mostra o que ele mostraria.
+  if (filmed && world.radar && (shot || view.interfaces)) drawRadar(g, world.radar, tile, () => version++)
   if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height })
   if (shot) drawStatus(g, world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
   // A câmera é do script: o mouse não a gira.
