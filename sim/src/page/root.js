@@ -6,9 +6,10 @@ import { paintGround } from './ground.js'
 import { moves } from './markers.js'
 import { picturesSettled } from './pictures.js'
 import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
-import { shapesSettled } from './props.js'
+import { load, shapesSettled } from './props.js'
 import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
+import { plainPieces } from './built.js'
 import { cityTile, forgetWanted, tilesSettled } from './tiles.js'
 
 /** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/window.ts. */
@@ -63,7 +64,9 @@ let zoom = CLOSEST
 /** Pixels da tela por pixel de CSS na janela do fxpilot, para os textos do mundo. */
 let ratio = 1
 let world
+/** As paredes e o chão dos mapas em volta do player: do que a câmera não mostra com o modelo ou, no mapa, de tudo. */
 let plan
+let planning = false
 /** O mundo como veio, para não desenhar de novo o que não mudou. */
 let last = ''
 let painted = ''
@@ -241,16 +244,30 @@ async function uncover() {
 
 const tile = (x, y, z) => cityTile(x, y, z, arrived)
 
+/** Pede as paredes de onde o player está. */
+async function ask({ x, y, feet, built }, whole) {
+  planning = true
+  try {
+    const data = await load(`plan.json?x=${x}&y=${y}&feet=${feet}${whole ? '&whole' : ''}`)
+    plan = { ...(data === undefined ? { at: [x, y, feet], walls: [], floors: [] } : JSON.parse(new TextDecoder().decode(data))), built, whole }
+    if (world.built === built) world.plan = plan
+    arrived()
+  } catch (error) {
+    console.debug(error)
+  } finally {
+    planning = false
+  }
+}
+
 /** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
 async function read(camera) {
-  // As de um mapa que mudou não servem mais.
-  const known = plan && plan.built === world.built ? `&known=${plan.at.join()}` : ''
   const paused = world?.paused ?? false
-  last = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${known}${camera ? '' : '&above'}`)).text()
+  last = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${camera ? '' : '&above'}`)).text()
   world = JSON.parse(last)
-  // As paredes só vêm de novo quando o player se afasta delas.
-  if (world.plan) world.plan.built = world.built
-  world.plan = plan = world.plan ?? plan
+  const whole = !camera
+  // As de um mapa que mudou não servem mais, e as da câmera não são todas; de resto, vale a última até a próxima chegar.
+  world.plan = plan?.built === world.built && plan.whole === whole ? plan : undefined
+  if (world.built > 0 && !planning && !(world.plan && Math.hypot(world.x - plan.at[0], world.y - plan.at[1]) < 40 && Math.abs(world.feet - plan.at[2]) < 0.4)) void ask(world, whole)
   if (world.paused === paused) return
   center = undefined
   zoom = world.paused ? PAUSED : CLOSEST
@@ -319,10 +336,14 @@ async function watch(on) {
 }
 
 /** Uma escolha dos botões da janela. */
-function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent, fps }) {
+function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent, fps, textures }) {
   if (fps > 0) {
     limit = fps
     return setPace()
+  }
+  if (textures !== undefined) {
+    plainPieces(!textures)
+    return arrived()
   }
   if (spent) return void measure(spent)
   if (opened) __console(true)

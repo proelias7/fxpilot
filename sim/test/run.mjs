@@ -639,8 +639,6 @@ await test('a planta traz veículos no tamanho deles e o que os scripts desenham
   const [on, x, y] = await lua('SetGameplayCamRelativeHeading(0.0) local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }')
   equal([on, Math.round(x * 100), y > 0.5 && y < 0.7], [1, 50, true])
   equal(await lua("local a, b = GetModelDimensions(GetHashKey('adder')) return b.y > a.y"), true)
-  // Quem já tem as paredes daqui não as recebe de novo.
-  equal([!!world.plan, 'plan' in (await page.evaluate(`fetch('world.json?known=${world.plan.at.join()}').then((r) => r.json())`))], [true, false])
 })
 await test('sprites, markers com textura e textos chegam à tela como o script pediu', async () => {
   const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
@@ -812,6 +810,11 @@ await test('as construções de um mapa aparecem com o modelo, escondem o que es
     return out`)
   equal(await colors('predio', ...points), ['azul', 'vermelho', 'azul', 'azul', 'azul', 'verde'])
   equal(await lua('return GetEntityCoords(PlayerPedId()).z'), 11)
+  // Sem as texturas fica a forma, que esconde do mesmo jeito; os objetos dos scripts continuam com as deles.
+  await page.evaluate(`__sim([{ type: 'view', textures: false }])`)
+  equal(await colors('predio-sem-textura', ...points), ['mundo', 'vermelho', 'mundo', 'mundo', 'mundo', 'mundo'])
+  await page.evaluate(`__sim([{ type: 'view', textures: true }])`)
+  equal(await colors('predio-com-textura', ...points), ['azul', 'vermelho', 'azul', 'azul', 'azul', 'verde'])
   // A parede muda de lugar no arquivo: aparece o que estava atrás dela.
   writeFileSync(mapFile, mapa([3015, 3005, 10]))
   await call('server_command', { command: 'refresh' })

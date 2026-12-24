@@ -39,14 +39,11 @@ export class Piece {
   readonly max: Vec3
   /** Quando foi visitada pela última vez. */
   used = 0
-  /** A câmera mostra os modelos de verdade no lugar dela. */
-  readonly dressed: boolean
-  readonly #read: () => Float32Array
+  readonly #read: () => Float32Array<ArrayBuffer>
   #grid: Grid | undefined
 
   /** `read` lê os triângulos, em coordenadas do mundo. */
-  constructor({ min, max }: Extent, read: () => Float32Array, dressed = false) {
-    this.dressed = dressed
+  constructor({ min, max }: Extent, read: () => Float32Array<ArrayBuffer>) {
     this.min = min
     this.max = max
     this.#read = read
@@ -59,7 +56,13 @@ export class Piece {
 
   load(): void {
     this.used = performance.now()
-    this.#grid ??= new Grid(this.#read(), this.min, this.max)
+    this.#grid ??= new Grid(cellsOf(this.#read(), this.min, this.max), this.min)
+  }
+
+  /** Recebe o que outra thread leu; se alguém já precisou da colisão antes, vale a que está aqui. */
+  adopt(cells: Cells): void {
+    this.used = performance.now()
+    this.#grid ??= new Grid(cells, this.min)
   }
 
   drop(): void {
@@ -77,65 +80,73 @@ export class Piece {
   }
 }
 
-/** Triângulos numa grade 2D. */
+/** Triângulos numa grade 2D: em que lista de `items` estão os de cada célula. Passa de uma thread à outra. */
+export interface Cells {
+  readonly triangles: Float32Array<ArrayBuffer>
+  readonly columns: number
+  readonly rows: number
+  /** Onde começa a lista de cada célula em `items`, com um fim a mais. */
+  readonly starts: Uint32Array<ArrayBuffer>
+  readonly items: Uint32Array<ArrayBuffer>
+}
+
+const cellOf = (value: number, min: number, count: number) => Math.max(0, Math.min(count - 1, Math.floor((value - min) / CELL)))
+
+export function cellsOf(triangles: Float32Array<ArrayBuffer>, min: Vec3, max: Vec3): Cells {
+  const [columns, rows] = [Math.floor((max[0] - min[0]) / CELL) + 1, Math.floor((max[1] - min[1]) / CELL) + 1]
+  const eachCell = (visit: (cell: number, triangle: number) => void) => {
+    const t = triangles
+    for (let i = 0; i < t.length; i += 9) {
+      const x0 = cellOf(Math.min(t[i]!, t[i + 3]!, t[i + 6]!), min[0], columns)
+      const x1 = cellOf(Math.max(t[i]!, t[i + 3]!, t[i + 6]!), min[0], columns)
+      const y0 = cellOf(Math.min(t[i + 1]!, t[i + 4]!, t[i + 7]!), min[1], rows)
+      const y1 = cellOf(Math.max(t[i + 1]!, t[i + 4]!, t[i + 7]!), min[1], rows)
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) visit(y * columns + x, i)
+    }
+  }
+  // Duas passadas: conta quantos triângulos há em cada célula, depois os distribui.
+  const starts = new Uint32Array(columns * rows + 1)
+  eachCell((cell) => starts[cell + 1]!++)
+  for (let i = 1; i < starts.length; i++) starts[i]! += starts[i - 1]!
+  const items = new Uint32Array(starts[starts.length - 1]!)
+  const next = starts.slice()
+  eachCell((cell, triangle) => {
+    items[next[cell]!++] = triangle
+  })
+  return { triangles, columns, rows, starts, items }
+}
+
 class Grid {
-  readonly #triangles: Float32Array
+  readonly #cells: Cells
   readonly #min: Vec3
-  readonly #columns: number
-  readonly #rows: number
-  /** Onde começa a lista de cada célula em `#items`, com um fim a mais. */
-  readonly #starts: Uint32Array
-  readonly #items: Uint32Array
   /** Marca de visita por triângulo, para não testar duas vezes o que está em várias células. */
   readonly #seen: Uint32Array
   #visit = 0
 
-  constructor(triangles: Float32Array, min: Vec3, max: Vec3) {
-    this.#triangles = triangles
+  constructor(cells: Cells, min: Vec3) {
+    this.#cells = cells
     this.#min = min
-    this.#columns = Math.floor((max[0] - min[0]) / CELL) + 1
-    this.#rows = Math.floor((max[1] - min[1]) / CELL) + 1
-    this.#seen = new Uint32Array(triangles.length / 9)
-    // Duas passadas: conta quantos triângulos há em cada célula, depois os distribui.
-    this.#starts = new Uint32Array(this.#columns * this.#rows + 1)
-    this.#eachCell((cell) => this.#starts[cell + 1]!++)
-    for (let i = 1; i < this.#starts.length; i++) this.#starts[i]! += this.#starts[i - 1]!
-    this.#items = new Uint32Array(this.#starts[this.#starts.length - 1]!)
-    const next = this.#starts.slice()
-    this.#eachCell((cell, triangle) => {
-      this.#items[next[cell]!++] = triangle
-    })
+    this.#seen = new Uint32Array(cells.triangles.length / 9)
   }
 
   get bytes(): number {
-    return this.#triangles.byteLength + this.#seen.byteLength + this.#starts.byteLength + this.#items.byteLength
+    const { triangles, starts, items } = this.#cells
+    return triangles.byteLength + this.#seen.byteLength + starts.byteLength + items.byteLength
   }
-
-  #eachCell(visit: (cell: number, triangle: number) => void): void {
-    const t = this.#triangles
-    for (let i = 0; i < t.length; i += 9) {
-      const x0 = this.#column(Math.min(t[i]!, t[i + 3]!, t[i + 6]!))
-      const x1 = this.#column(Math.max(t[i]!, t[i + 3]!, t[i + 6]!))
-      const y0 = this.#row(Math.min(t[i + 1]!, t[i + 4]!, t[i + 7]!))
-      const y1 = this.#row(Math.max(t[i + 1]!, t[i + 4]!, t[i + 7]!))
-      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) visit(y * this.#columns + x, i)
-    }
-  }
-
-  #column = (x: number) => Math.max(0, Math.min(this.#columns - 1, Math.floor((x - this.#min[0]) / CELL)))
-  #row = (y: number) => Math.max(0, Math.min(this.#rows - 1, Math.floor((y - this.#min[1]) / CELL)))
 
   within(minX: number, minY: number, maxX: number, maxY: number, visit: (t: Float32Array, i: number) => void): void {
     const mark = ++this.#visit
-    const [x0, x1, y0, y1] = [this.#column(minX), this.#column(maxX), this.#row(minY), this.#row(maxY)]
+    const { triangles, columns, rows, starts, items } = this.#cells
+    const [x, y] = this.#min
+    const [x0, x1, y0, y1] = [cellOf(minX, x, columns), cellOf(maxX, x, columns), cellOf(minY, y, rows), cellOf(maxY, y, rows)]
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
-        const cell = y * this.#columns + x
-        for (let k = this.#starts[cell]!; k < this.#starts[cell + 1]!; k++) {
-          const i = this.#items[k]!
+        const cell = y * columns + x
+        for (let k = starts[cell]!; k < starts[cell + 1]!; k++) {
+          const i = items[k]!
           if (this.#seen[i / 9] === mark) continue
           this.#seen[i / 9] = mark
-          visit(this.#triangles, i)
+          visit(triangles, i)
         }
       }
     }

@@ -18,6 +18,7 @@ import icons from '../engine/src/dev/ui/map-icons.ts?script'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
+import { reader } from './aside.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
 import { props as models } from './props.ts'
 import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
@@ -25,8 +26,8 @@ import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
 /** As resources cuja NUI carregou calada na tela de algum player (root.js). */
 const silent = new Set<string>()
 
-/** Metros à volta do player cujas paredes a página desenha. */
-const RADIUS = 200
+/** Metros à volta do player cujas paredes a página desenha: no mapa, e pela câmera, com folga para ele andar antes de pedir outras. */
+const [WHOLE, BARE] = [200, 125]
 /** Sem a janela do fxpilot perguntando pela tela por este tempo, a página para de desenhar o mundo. */
 export const UNWATCHED = 3000
 
@@ -441,8 +442,7 @@ export class Screen {
     scene.above = query.has('above')
     const scale = Number(query.get('scale'))
     if (scale > 0) drawn.scale = Math.max(4, Math.min(100, scale))
-    const known = query.get('known')?.split(',').map(Number)
-    return this.#simulator.world(this.#client, RADIUS, known)
+    return this.#simulator.world(this.#client)
   }
 
   /** Solta o que estiver segurado: a janela perdeu o teclado. */
@@ -537,13 +537,16 @@ export class Screen {
       if (file === 'root.html') return void (await fulfill(200, HTML, page))
       if (SCRIPTS[file] !== undefined) return void (await fulfill(200, SCRIPT, SCRIPTS[file]))
       if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
-      if (file.startsWith('prop/')) {
-        const shape = models.shapeOf(Number.parseInt(file.slice(5), 10))
-        return void (await fulfill(shape === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], shape ?? ''))
-      }
+      const bytes = (read: Uint8Array | undefined) => fulfill(read === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], read ?? '')
+      if (file.startsWith('prop/')) return void (await bytes(await reader.read('shape', models.shapeOrder(Number.parseInt(file.slice(5), 10)))))
       if (file.startsWith('paint/')) {
-        const paint = models.paintOf(decodeURIComponent(file.slice(6)))
-        return void (await fulfill(paint === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], paint ?? ''))
+        const order = models.paintOrder(decodeURIComponent(file.slice(6)))
+        return void (await bytes(order && (await reader.read('paint', order))))
+      }
+      if (file === 'plan.json') {
+        const [x, y, feet] = ['x', 'y', 'feet'].map((name) => Number(url.searchParams.get(name)))
+        const whole = url.searchParams.has('whole')
+        return void (await bytes(await reader.read('plan', this.#simulator.map.planOrder(x!, y!, feet!, whole ? WHOLE : BARE, whole), true)))
       }
       if (file === 'built.json') {
         const [x, y, z, margin] = ['x', 'y', 'z', 'margin'].map((name) => Number(url.searchParams.get(name)))

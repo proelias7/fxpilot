@@ -151,6 +151,9 @@ export default function App() {
   // O limite de FPS da tela do emulador que está com o teclado. As outras ficam em 60.
   const [fps, setFps] = useState<Fps>(() => FPS.find((n) => n === Number(localStorage.getItem("simFps"))) ?? 60);
   useEffect(() => localStorage.setItem("simFps", String(fps)), [fps]);
+  // Sem as texturas, os mapas das resources carregam mais rápido no emulador: só a forma.
+  const [textures, setTextures] = useState(() => localStorage.getItem("simTextures") !== "off");
+  useEffect(() => localStorage.setItem("simTextures", textures ? "on" : "off"), [textures]);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
 
   // Os logs à vista: os do servidor ou, de um jogador, os do client ou os da NUI.
@@ -662,6 +665,8 @@ export default function App() {
                       onExpand={expand}
                       fps={fps}
                       onFps={setFps}
+                      textures={textures}
+                      onTextures={setTextures}
                       onSelect={onSelect}
                       onNotice={onNotice}
                     />
