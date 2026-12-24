@@ -14,7 +14,7 @@ import { learnControls } from './controls.ts'
 import { Actions } from './game/actions.ts'
 import { anims } from './game/anims.ts'
 import { entities } from './game/entities.ts'
-import { Motion } from './game/motion.ts'
+import { Motion, type Posture, type PostureOf } from './game/motion.ts'
 import { ofMenus, Pause } from './game/pause.ts'
 import { crouched, peds, ragdolled } from './game/peds.ts'
 import { colorOf, Radar } from './game/radar.ts'
@@ -102,16 +102,18 @@ export class Body {
   #fall = 0
   /** Um pulo em curso: a altura dos pés de onde ele saiu, que é o chão onde não há mapa, e a do ped no último frame. */
   #leap: { readonly floor: number; z: number } | undefined
+  /** O chão embaixo do player, se ele está no ar. */
+  #under: number | undefined
   #last = 0
   /** Duração do último frame. */
   #seconds = 1 / 60
 
-  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, texture: (dict: string, name: string) => Mask | undefined) {
+  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, postureOf: PostureOf, texture: (dict: string, name: string) => Mask | undefined) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
-    this.#motion = new Motion(this.#world)
-    this.scene = new Scene(client, map, this.#motion, playerOf)
+    this.#motion = new Motion(this.#world, postureOf)
+    this.scene = new Scene(client, map, this.#motion, playerOf, postureOf)
     this.drawn = new Drawn(client, this.scene)
     missing(client)
     this.#controlsOf()
@@ -137,7 +139,17 @@ export class Body {
       this.#tick(now, () => this.actions.brake(() => tick(now, keysInGame && !this.pause.open && !this.actions.busy && !ragdolled(this.#world.playerPed, now))))
   }
 
-  /** Se o ped do player está no ar. */
+  /** Como o player está, para os outros clients. */
+  get posture(): Posture {
+    return { low: crouched(this.#world.playerPed), under: this.#under }
+  }
+
+  /** O chão do player: o que ele pisa ou, no ar, o que está embaixo dele. */
+  get floor(): number {
+    return this.#under ?? this.#world.playerPed.z - PED_HEIGHT
+  }
+
+  /** Se o ped do player está caindo. */
   get falling(): boolean {
     return this.#fall > 0
   }
@@ -218,8 +230,9 @@ export class Body {
     }
     for (const [entity, task] of this.#tasks) this.#follow(entity, task, seconds)
     if (mover === ped) this.#drop(ped, seconds)
-    else [this.#fall, this.#leap] = [0, undefined]
-    this.#motion.turn(now)
+    else [this.#fall, this.#leap, this.#under] = [0, undefined, undefined]
+    this.#motion.turn(now, this.#under)
+    this.scene.lift(this.#leap === undefined ? 0 : Math.max(0, ped.z - PED_HEIGHT - this.#leap.floor), seconds)
   }
 
   /** Leva o ped de `from` a (x, y) com colisão. */
@@ -294,6 +307,7 @@ export class Body {
   }
 
   #drop(ped: ClientEntity, seconds: number): void {
+    this.#under = undefined
     // Um script o pôs noutro lugar no meio do pulo.
     if (this.#leap !== undefined && this.#leap.z !== ped.z) this.#leap = undefined
     if ((this.#map.empty && this.#leap === undefined) || ped.frozen || !ped.collision || ped.attachedTo !== undefined) {
@@ -310,6 +324,7 @@ export class Body {
       this.#leap = undefined
       return
     }
+    this.#under = ground
     this.#fall += GRAVITY * seconds
     const next = feet - this.#fall * seconds
     ped.moveTo(ped.x, ped.y, Math.fround((this.#fall < 0 || ground === undefined ? next : Math.max(ground, next)) + PED_HEIGHT))
@@ -550,7 +565,7 @@ export function placeOf(client: ResourceManager, map: GameMap) {
 export function describeWorld(
   engine: Engine,
   client: ResourceManager,
-  { drawn, scene, pause, radar }: Body,
+  { drawn, scene, pause, radar, floor }: Body,
   name: string,
   players: ReadonlyMap<number, string>,
   map: GameMap,
@@ -560,7 +575,6 @@ export function describeWorld(
 ) {
   const world = client.world!
   const ped = world.playerPed
-  const feet = ped.z - PED_HEIGHT
   const names = new Map([...world.players.values()].map(({ netId, name }) => [world.pedOf(netId), name]))
   const KIND: Record<number, 'ped' | 'vehicle' | 'object'> = { [EntityType.ped]: 'ped', [EntityType.vehicle]: 'vehicle', [EntityType.object]: 'object' }
   const entities = [...world.entities].map((entity) => {
@@ -610,7 +624,7 @@ export function describeWorld(
   // Objetos por baixo, depois veículos e peds; o player por cima de todos.
   const layer = { object: 0, vehicle: 1, ped: 2 }
   entities.sort((a, b) => Number(a.self) - Number(b.self) || layer[a.type] - layer[b.type])
-  const at = [ped.x, ped.y, feet] as const
+  const at = [ped.x, ped.y, floor] as const
   const seen = known?.length === 3 && Math.hypot(at[0] - known[0]!, at[1] - known[1]!) < 40 && Math.abs(at[2] - known[2]!) < 0.4
   return {
     ...placeOf(client, map),
@@ -627,6 +641,6 @@ export function describeWorld(
     drawn: drawn.describe(),
     radar: radar.describe(),
     scene: scene.describe(),
-    ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, feet, radius) } }),
+    ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, floor, radius) } }),
   }
 }

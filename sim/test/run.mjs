@@ -847,6 +847,21 @@ await test('ao volante: buzina, farol e freio de mão; a pé: pulo e agachar', a
   equal(up, [true, true])
   await pause(1200)
   equal(await lua('return { IsPedJumping(PlayerPedId()) and true, GetEntityCoords(PlayerPedId()).z }'), [false, 30])
+  // Na tela é ele que sobe: o chão fica onde estava, e a câmera não o acompanha por inteiro.
+  const watching = page.evaluate(`(async () => {
+    const seen = []
+    for (const end = performance.now() + 1700; performance.now() < end; await new Promise((done) => setTimeout(done, 30))) {
+      const { floor, camera, actors } = (await fetch('world.json').then((r) => r.json())).scene
+      const { air, landing } = actors.find(({ self }) => self)
+      seen.push({ floor, camera: camera.z, air, landing })
+    }
+    return seen
+  })()`)
+  await pause(150)
+  await page.press(' ', 'Space', 32)
+  const seen = await watching
+  const top = seen.reduce((best, each) => (each.air > best.air ? each : best))
+  equal([seen.every(({ floor }) => floor === 29), top.air > 0.6, top.camera - seen[0].camera < top.air / 2, seen.some(({ landing }) => landing > 0), seen.at(-1).air], [true, true, true, true, 0])
   const low = async () => (await page.world()).scene.actors.find(({ self }) => self).low
   await page.press('Control', 'ControlLeft', 17)
   await pause(200)
@@ -862,9 +877,9 @@ await test('o minimapa: aparece no canto, e os scripts o escondem, movem, afasta
   const [hidden, rendering] = await lua('return { IsRadarHidden(), IsMinimapRendering() }')
   equal([hidden, rendering, first.at.x < 0.01, first.at.y + first.at.h > 0.98, first.tilted, first.north], [false, 1, true, true, false, 1])
   /** A cor média de uma faixa do canto, de 0 a 1 na altura do minimapa, com ele e sem ele. */
-  const color = (top) =>
+  const color = async (top) =>
     page.evaluate(`(async () => {
-      const image = await createImageBitmap(await (await fetch(await __picture())).blob())
+      const image = await createImageBitmap(await (await fetch('data:image/jpeg;base64,${(await call('game_screenshot')).data}')).blob())
       const g = new OffscreenCanvas(1, 1).getContext('2d')
       g.drawImage(image, image.width * 0.03, image.height * (0.82 + 0.17 * ${top}), 8, 4, 0, 0, 1, 1)
       return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)]
@@ -991,6 +1006,17 @@ await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', a
   if (speed[0] < 0.7 || speed[0] > 2.5 || speed[1]) throw new Error(JSON.stringify(speed))
   await lua('ClearPedTasksImmediately(PlayerPedId()) Wait(600)', { player: 2 })
   equal([(await two()).sway, await lua(`${other} GetEntitySpeed(ped)`)], [0, 0])
+  // O pulo e o andar agachado dele também se veem daqui.
+  const second = await open(2)
+  await second.press(' ', 'Space', 32)
+  const leap = []
+  for (const end = performance.now() + 1500; performance.now() < end; await pause(40)) leap.push(await two())
+  equal([leap.some(({ air }) => air > 0.5), leap.some(({ landing }) => landing > 0), leap.at(-1).air], [true, true, 0])
+  await second.press('Control', 'ControlLeft', 17)
+  await pause(300)
+  equal((await two()).low, true)
+  await second.press('Control', 'ControlLeft', 17)
+  second.close()
 })
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })

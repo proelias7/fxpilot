@@ -7,7 +7,7 @@ import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import { crouched, ragdolled } from './game/peds.ts'
 import { placeOfPart } from './game/vehicles.ts'
-import type { Motion } from './game/motion.ts'
+import type { Motion, PostureOf } from './game/motion.ts'
 import { vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
 
@@ -22,6 +22,8 @@ const CROWD = 40
 /** Metros da câmera do jogo até o player a pé, e de quanto a quanto a roda do mouse a leva. */
 const BACK = 4.2
 const [CLOSEST, FARTHEST] = [0.4, 4]
+/** Quanto da subida de um pulo a câmera do jogo não acompanha, para o player sair do chão também na tela, e quanto ela leva para alcançá-lo, em segundos. */
+const [HOLD, CATCH_UP] = [0.7, 0.1]
 /** Para onde ela pode olhar, em graus, e a inclinação dela ao entrar. */
 const [LOWEST, HIGHEST, TILT] = [-70, 40, -9]
 /** Um salto maior que este num frame é um teleporte: a câmera recomeça atrás do player. */
@@ -69,6 +71,7 @@ export class Scene {
   readonly #map: GameMap
   readonly #motion: Motion
   readonly #playerOf: PlayerOf
+  readonly #postureOf: PostureOf
   readonly #links = new Map<Camera, Link>()
   readonly #game: Camera = { handle: 0, script: '', x: 0, y: 0, z: 0, rotation: IDENTITY, fov: DEFAULT_FOV }
   /** Para onde a câmera do jogo olha, em graus do mundo; sem valor, ela recomeça atrás do player. */
@@ -76,13 +79,17 @@ export class Scene {
   #pitch = TILT
   #zoom = 1
   #seen: Vec = [0, 0, 0]
+  /** Quantos metros a câmera do jogo está abaixo de onde o player a levaria: os do pulo, e os que sobraram de um que acabou mais alto. */
+  #below = 0
+  #left = 0
 
-  constructor(client: ResourceManager, map: GameMap, motion: Motion, playerOf: PlayerOf) {
+  constructor(client: ResourceManager, map: GameMap, motion: Motion, playerOf: PlayerOf, postureOf: PostureOf) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
     this.#motion = motion
     this.#playerOf = playerOf
+    this.#postureOf = postureOf
     this.#natives(client)
   }
 
@@ -102,6 +109,13 @@ export class Scene {
     this.#pitch = Math.max(LOWEST, Math.min(HIGHEST, this.#pitch - down))
     this.#zoom = Math.max(CLOSEST, Math.min(FARTHEST, this.#zoom * zoom))
     this.#orbit()
+  }
+
+  /** O fim de um frame em que o player está `rise` metros acima de onde pulou. */
+  lift(rise: number, seconds: number): void {
+    const below = rise * HOLD
+    this.#left = rise === 0 && this.#below > 0.1 ? this.#below : this.#left * Math.exp(-seconds / CATCH_UP)
+    this.#below = below
   }
 
   /** Um frame de `seconds`: a câmera do jogo vai atrás do player, e as presas a alguém, atrás dele. */
@@ -128,14 +142,15 @@ export class Scene {
     const ped = this.#world.playerPed
     const { vehicle } = ped
     const box = vehicle && (vehicleBox(vehicle.model) ?? [-1, -2.3, -0.6, 1, 2.3, 0.9])
-    const { x, y, z } = vehicle ?? ped
+    const { x, y } = vehicle ?? ped
+    const z = (vehicle ?? ped).z - (vehicle === undefined ? Math.max(this.#below, this.#left) : 0)
     const target: Vec = [x, y, z + (box ? box[5] : 0.35)]
     const back = this.#zoom * (box ? 2.5 + (box[4] - box[1]) : BACK)
     const rotation = fromEuler(this.#pitch, 0, this.heading, 2)
     const [bx, by, bz] = apply(rotation, 0, -back, 0)
     const free = this.#map.empty ? undefined : this.#map.ray([...target], [x + bx, y + by, target[2] + bz])
     const k = free === undefined ? 1 : Math.max(0.1, (free.distance - 0.2) / back)
-    const feet = (vehicle ?? ped).z + (box ? box[2] : -PED_HEIGHT)
+    const feet = z + (box ? box[2] : -PED_HEIGHT)
     Object.assign(this.#game, { x: x + bx * k, y: y + by * k, z: Math.max(feet + 0.15, target[2] + bz * k), rotation })
   }
 
@@ -245,7 +260,9 @@ export class Scene {
       type: 'ped' as const,
       dead: entity.health < 100 || ragdolled(entity, this.#client.time()),
       ...this.#motion.step(entity),
-      low: crouched(entity),
+      air: Math.round(this.#motion.air(entity) * 1000) / 1000,
+      landing: Math.round(this.#motion.landing(entity) * 100) / 100,
+      low: crouched(entity) || (entity.type === NetObjType.player && entity.owner !== undefined && this.#postureOf(entity.owner)?.low === true),
       female: entity.model === FEMALE,
       freemode: FREEMODE.has(entity.model),
       components: Object.fromEntries([...components].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),
@@ -255,9 +272,10 @@ export class Scene {
     }
   }
 
-  /** A altura do chão que a câmera vê: a dos pés de quem está em cena, ou do player se ele está por perto. */
+  /** A altura do chão que a câmera vê: a embaixo de quem está em cena, ou do player se ele está por perto. */
   #floor(camera: Camera, first: ClientEntity | undefined): number {
-    const under = ({ type, model, z }: ClientEntity) => (entityTypeOf(type) === EntityType.ped ? z - PED_HEIGHT : z + (vehicleBox(model)?.[2] ?? -0.6))
+    const under = (entity: ClientEntity) =>
+      entityTypeOf(entity.type) === EntityType.ped ? this.#motion.place(entity)[2] - PED_HEIGHT - this.#motion.air(entity) : entity.z + (vehicleBox(entity.model)?.[2] ?? -0.6)
     if (first !== undefined) return under(first)
     const ped = this.#world.playerPed
     if (Math.hypot(ped.x - camera.x, ped.y - camera.y) < 400) return under(ped.vehicle ?? ped)

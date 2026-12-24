@@ -1,5 +1,7 @@
 import type { ClientEntity, ClientWorld } from '../../engine/src/core/engine/world/client.ts'
+import { NetObjType } from '../../engine/src/core/engine/world/entity.ts'
 import { apply } from '../../engine/src/core/engine/world/rotation.ts'
+import { PED_HEIGHT } from '../geometry/map.ts'
 
 type Vec = readonly [number, number, number]
 
@@ -13,7 +15,21 @@ interface Track {
   /** O chão percorrido, em metros, e quanto do passo aparece, de 0 a 1. */
   walked: number
   sway: number
+  /** O chão embaixo de quem está no ar, o mais alto que ele subiu dali, e quando pousou. */
+  under: number | undefined
+  peak: number
+  landed: number
 }
+
+/** O que só o client dono de um ped sabe do corpo dele, e o jogo conta aos outros. */
+export interface Posture {
+  readonly low: boolean
+  /** A altura do chão embaixo dele, se ele está no ar. */
+  readonly under: number | undefined
+}
+
+/** A postura do ped de um player, pelo net id do client dele. */
+export type PostureOf = (netId: number) => Posture | undefined
 
 /** O maior intervalo entre duas posições de quem outro client move, em ms: parado há mais que isso, parou mesmo. */
 const GAP = 160
@@ -21,6 +37,10 @@ const GAP = 160
 const JUMP = 12
 /** Quanto o passo leva para começar e acabar, em ms. */
 const EASE = 140
+/** Quanto os joelhos levam para se esticar depois de um pouso, em ms, e a altura do pulo que os dobra por inteiro. */
+const [ABSORB, HIGH] = [260, 0.6]
+/** Perto disto do chão, em metros, quem outro client move já pousou; e o que se espera por ele, em ms. */
+const [TOUCH, LATE] = [0.05, 400]
 
 /**
  * O movimento das entidades de um client como se vê nele. Quem outro client move chega do servidor aos saltos e sem a
@@ -29,20 +49,24 @@ const EASE = 140
 export class Motion {
   readonly #world: ClientWorld
   readonly #tracks = new Map<ClientEntity, Track>()
+  readonly #postureOf: PostureOf
   #now = 0
 
-  constructor(world: ClientWorld) {
+  constructor(world: ClientWorld, postureOf: PostureOf) {
     this.#world = world
+    this.#postureOf = postureOf
   }
 
-  /** Um frame, com todos já onde ficam nele. */
-  turn(now: number): void {
+  /** Um frame, com todos já onde ficam nele. `under` é o chão embaixo do player, se ele está no ar. */
+  turn(now: number, under: number | undefined): void {
     const passed = now - this.#now
     this.#now = now
     const left = new Set(this.#tracks.keys())
     for (const entity of this.#world.entities) {
       left.delete(entity)
       this.#track(entity, now, passed)
+      if (entity === this.#world.playerPed) this.#leap(entity, under)
+      else if (entity.type === NetObjType.player && entity.owner !== undefined) this.#leap(entity, this.#postureOf(entity.owner)?.under)
     }
     for (const entity of left) this.#tracks.delete(entity)
   }
@@ -51,7 +75,7 @@ export class Motion {
     const at: Vec = [entity.x, entity.y, entity.z]
     const track = this.#tracks.get(entity)
     if (track === undefined) {
-      this.#tracks.set(entity, { at, from: at, since: now, lasts: 0, walked: 0, sway: 0 })
+      this.#tracks.set(entity, { at, from: at, since: now, lasts: 0, walked: 0, sway: 0, under: undefined, peak: 0, landed: -Infinity })
       return
     }
     const [dx, dy, dz] = [at[0] - track.at[0], at[1] - track.at[1], at[2] - track.at[2]]
@@ -71,6 +95,34 @@ export class Motion {
     } else if (away && now - track.since > GAP) entity.speed = 0
     const walking = Math.abs(entity.speed) > 0.2 && entity.vehicle === undefined
     track.sway = Math.max(0, Math.min(1, track.sway + (walking ? passed : -passed) / EASE))
+  }
+
+  /** Quem outro client move ainda aparece no ar um pouco depois de ele o dizer no chão: pousa quando chega lá. */
+  #leap(entity: ClientEntity, under: number | undefined): void {
+    const track = this.#tracks.get(entity)!
+    if (under !== undefined) {
+      if (track.under === undefined) track.peak = 0
+      Object.assign(track, { under, landed: this.#now })
+      track.peak = Math.max(track.peak, this.air(entity))
+      return
+    }
+    if (track.under === undefined) return
+    if (entity.owner !== undefined && entity.vehicle === undefined && this.air(entity) > TOUCH && this.#now - track.landed < LATE) return
+    track.landed = track.peak > 2 * TOUCH && entity.vehicle === undefined ? this.#now : -Infinity
+    track.under = undefined
+  }
+
+  /** Quantos metros os pés de um ped estão acima do chão, onde a janela o desenha. */
+  air(entity: ClientEntity): number {
+    const under = this.#tracks.get(entity)?.under
+    return under === undefined ? 0 : Math.max(0, this.place(entity)[2] - PED_HEIGHT - under)
+  }
+
+  /** Quanto um ped dobra os joelhos por ter acabado de pousar, de 0 a 1. */
+  landing(entity: ClientEntity): number {
+    const track = this.#tracks.get(entity)
+    if (track === undefined || track.under !== undefined) return 0
+    return Math.max(0, 1 - (this.#now - track.landed) / ABSORB) * Math.min(1, track.peak / HIGH)
   }
 
   /** Um veículo que anda para trás tem a velocidade negativa; um ped nunca tem. */
