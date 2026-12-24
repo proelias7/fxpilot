@@ -8,9 +8,9 @@ type Kind = "server" | "client" | "nui";
 const kindOf = (source: Source): Kind => (source === "server" ? "server" : source.startsWith("nui") ? "nui" : "client");
 
 function emptyLog(kind: Kind, player: Player, emulated: boolean) {
-  if (kind === "server") return emulated ? "No lines yet from the emulated server." : "No lines yet. The full log shows up when fxpilot starts the server.";
+  if (kind === "server") return emulated ? "No lines yet from the server." : "No lines yet. The full log shows up when fxpilot starts the server.";
   if (kind === "nui") return `No console messages. They show up once player ${player} is inside the server.`;
-  return emulated ? `No lines. This log starts when player ${player} joins the emulator.` : "No lines. This log comes from the FiveM log file; open the game to start.";
+  return emulated ? `No lines. This log starts when player ${player} joins.` : "No lines. This log comes from the FiveM log file; open the game to start.";
 }
 
 const MAX_LINES = 3000;
@@ -168,7 +168,7 @@ export default function LogPane({ source, env, daemonRun, serverOwned, open, siz
     return () => observer.disconnect();
   }, [shown[shown.length - 1]?.id, shown.length, follow, source, marking]);
 
-  const commandName = `${env === "sim" ? "emulated " : ""}${kind} command`.replace(/^./, (c) => c.toUpperCase());
+  const commandName = `${kind} command`.replace(/^./, (c) => c.toUpperCase());
 
   const submitCommand = async (e: React.FormEvent) => {
     e.preventDefault();
