@@ -262,7 +262,7 @@ mod tests {
         }
         let run = serde_json::to_string(&tools.iter().find(|t| t.name == "game_run").unwrap().input_schema).unwrap();
         assert!(run.contains("nui_click") && run.matches(r#""enum":[1,2]"#).count() == 2, "{run}");
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 24);
         // Player inválido é recusado antes de qualquer acesso ao game, com a mensagem.
         let bad = serde_json::json!({ "player": 3 }).as_object().unwrap().clone();
         let error = match client.call_tool(CallToolRequestParams::new("game_state").with_arguments(bad)).await {

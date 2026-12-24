@@ -140,6 +140,11 @@ export class Wire {
         return database.restore(String(args.name))
       case 'db_snapshots':
         return database.snapshots()
+      case 'db_tables': {
+        const { tables } = this.#simulator
+        if (typeof args.define === 'string') return tables.define(args.define)
+        return typeof args.table === 'string' ? tables.describe(args.table) : tables.report()
+      }
       default:
         throw new Error(`o emulador não conhece ${name}`)
     }
