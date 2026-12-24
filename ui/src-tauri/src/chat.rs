@@ -241,24 +241,26 @@ mod tests {
         }
     }
 
-    /// Cola e envia de verdade, só nas janelas de `ui/test/chat.mjs` (nunca numa conversa): usa o teclado, com uma
-    /// imagem já na área de transferência. A janela com rascunho tem de ser recusada e ficar como estava.
-    #[test]
-    #[ignore = "precisa das janelas de ui/test/chat.mjs e usa o teclado"]
-    fn sends_to_the_test_window() {
-        let window = |title: &str| {
-            let name: Vec<u16> = title.encode_utf16().chain([0]).collect();
-            let window = unsafe { FindWindowW(w!("Chrome_WidgetWin_1"), PCWSTR(name.as_ptr())) }.expect("janela de teste");
-            Chat { window, title: title.to_string() }
-        };
+    /// Janela de `ui/test/chat.mjs`, que imita o campo do app: o teste nunca toca numa conversa de verdade.
+    fn test_window(title: &str) -> Chat {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
-        let start = Instant::now();
-        let draft = deliver(window("fxpilot chat draft"), "não pode sair");
-        println!("rascunho: {draft:?} em {:?}", start.elapsed());
-        let start = Instant::now();
-        let sent = deliver(window("fxpilot chat test"), "coloque isso nas estatísticas\nlinha 2 \u{1f3a8}");
-        println!("envio: {sent:?} em {:?}", start.elapsed());
-        assert_eq!(draft, Err("there is an unsent message in the Claude chat".into()));
+        let name: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let window = unsafe { FindWindowW(w!("Chrome_WidgetWin_1"), PCWSTR(name.as_ptr())) }.expect("janela de teste");
+        Chat { window, title: title.to_string() }
+    }
+
+    /// Cola e envia de verdade, com o teclado; precisa de uma imagem já na área de transferência.
+    #[test]
+    #[ignore = "precisa da janela / de ui/test/chat.mjs e usa o teclado"]
+    fn sends_to_the_test_window() {
+        let sent = deliver(test_window("fxpilot chat test"), "coloque isso nas estatísticas\nlinha 2 \u{1f3a8}");
         assert_eq!(sent, Ok("fxpilot chat test".into()));
+    }
+
+    #[test]
+    #[ignore = "precisa da janela /?draft de ui/test/chat.mjs e usa o foco"]
+    fn refuses_a_draft() {
+        let sent = deliver(test_window("fxpilot chat draft"), "não pode sair");
+        assert_eq!(sent, Err("there is an unsent message in the Claude chat".into()));
     }
 }

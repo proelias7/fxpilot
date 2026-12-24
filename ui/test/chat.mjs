@@ -1,5 +1,6 @@
-// Página que imita o campo de mensagem do app do Claude, para o teste `sends_to_the_test_window` (chat.rs).
-// `node ui/test/chat.mjs` serve em http://127.0.0.1:13990 (/ e /?draft); abra as duas com `msedge --app=<url>`.
+// Página que imita o campo de mensagem do app do Claude, para os testes de chat.rs que usam o teclado.
+// `node ui/test/chat.mjs` serve em http://127.0.0.1:13990: / para `sends_to_the_test_window` e /?draft para
+// `refuses_a_draft`. Abra com `msedge --app=<url>` só a do teste: o Edge não expõe o campo de uma janela coberta.
 // Cada evento sai como uma linha JSON. Como no app, o Enter é ignorado enquanto a imagem sobe (3 s).
 import { createServer } from 'node:http';
 
