@@ -50,6 +50,17 @@ devtools = "127.0.0.1:13172"
 # API local do supervisor (status, start/stop, logs). Usada pelo MCP e pela interface.
 listen = "127.0.0.1:30125"
 
+# Simulador (env = "sim" nas tools): roda as resources sem FiveM, FXServer nem MariaDB. Tudo aqui é opcional.
+# [sim]
+# listen = "127.0.0.1:30140"      # servidor simulado
+# devtools = "127.0.0.1:13182"    # player 1; o player 2 usa a porta seguinte
+# resources = ["vrp", "painel"]   # só estas e as dependências delas; vazio = as do cfg do servidor
+# seed = "nome"                   # snapshot (db_snapshot) que enche o banco simulado
+# http = false                    # true deixa os scripts fazerem pedidos HTTP de verdade (webhooks, APIs)
+# map = true                      # lê a colisão dos mapas das resources
+# node = "node"                   # Node 22 ou mais novo
+# browser = "C:/Program Files/Google/Chrome/Application/chrome.exe"   # sem isso: Edge ou Chrome instalado
+
 # Atualização automática pelo release mais novo do GitHub (vale na próxima abertura). Também dá para
 # desligar com a variável de ambiente FXPILOT_NO_UPDATE=1.
 # [update]

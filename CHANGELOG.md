@@ -6,6 +6,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Simulador: todas as tools de jogo, NUI, servidor, log e banco aceitam `env: "sim"` e agem num servidor simulado que roda as resources do disco sem FiveM, FXServer nem MariaDB. NUIs num navegador de verdade sem janela, dois players, banco em memória (com `sim.seed` para partir de um snapshot), relógio que corre enquanto a chamada espera o jogo, colisão lida dos mapas das resources (`.ybn` e `.ymap`) e planta 2D ao vivo na janela do fxpilot (linha "Simulator" e um lugar no palco; sobre o mapa desenhado de Los Santos, baixado no primeiro uso para `~/.fxpilot/map`; rotas `GET /sim/world`, `POST /sim/connect` e `GET /map/{zoom}/{x}/{y}` do daemon). O console da janela mostra os logs do simulador e manda os comandos para ele; com o servidor de verdade também rodando, um seletor "Real / Simulator" diz de quem é (`env=sim` em `/logs`, `/command` e `/client-command`). `env_control` e `env_status` ganham `sim`. Precisa do Node 22. O motor é o FiveRunner (MIT).
+- Tool `coords_check`: diz se uma coordenada está livre, na parede, dentro de um sólido, enterrada ou no ar, pela colisão dos mapas das resources, com a altura do chão e a posição livre mais próxima. Onde não há mapa que dê para ler, responde `unknown`, nunca livre.
 - Player 2 para testar multiplayer (experimental): um segundo FiveM no mesmo PC (`FiveM.exe -cl2`). Todas as tools de client aceitam `player` (1 ou 2), cada passo do `game_run` também, e `env_control`/`env_status` ganham `client2`. O player 2 só abre com o player 1 já aberto; o DevTools dele fica em `[::1]` (ou `client.devtools2`). A API do daemon ganha `client2` no `/status`, `/logs/client2`, `/logs/nui2` e `/client-command?player=2`.
 - Interface: linha "FiveM, player 2" (habilitada com o player 1 aberto), os dois jogos lado a lado no palco (empilhados quando estreito), cada um com o seu botão Control, e as abas de log "Client 2" e "NUI 2".
 - Interface: divisória arrastável entre o preview do game e o console, para ajustar a altura dos dois; a posição fica salva e o duplo clique volta ao padrão.
@@ -37,6 +39,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Corrigido
 
+- Interface: com o servidor parado e a aba "Server" aberta, cada consulta ao log esperava até 90 s; elas se empilhavam, e os estados e o mapa do simulador paravam de atualizar.
 - O daemon, o servidor e o banco caíam quando o app do Claude no Windows se atualizava: iniciados pelo MCP, eles faziam parte do pacote do app, e o Windows encerra o pacote inteiro na atualização. O daemon e a interface agora abrem pelo Explorer (`fxpilot-daemon.lnk` e `fxpilot-ui.lnk`, ao lado do `fxpilot.toml`), fora dele.
 - Interface: com o daemon fora do ar, a janela seguia mostrando "running" e nunca o religava. Agora mostra "unknown", sobe o daemon de novo sozinha (ou por "Start it again") e recomeça o log.
 - `env_control` com restart do banco podia falhar: o fxpilot subia o novo mysqld antes de o anterior terminar de sair e liberar os arquivos. Parar o banco agora espera o processo sair (até 40 s, sem matá-lo).

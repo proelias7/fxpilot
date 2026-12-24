@@ -40,7 +40,12 @@ impl Conn {
     }
 }
 
-const ROOT_URL: &str = "nui://game/ui/root.html";
+/// A página raiz no FiveM e no simulador, cujo navegador não tem o esquema nui://.
+const ROOT_URLS: [&str; 2] = ["nui://game/ui/root.html", "https://cfx-nui-game/ui/root.html"];
+
+fn is_root(target: &Value) -> bool {
+    target["url"].as_str().is_some_and(|url| ROOT_URLS.contains(&url))
+}
 
 pub enum Place {
     InServer,
@@ -94,7 +99,7 @@ impl Cdp {
     pub async fn place(&self) -> Place {
         match self.targets().await {
             Err(_) => Place::Closed,
-            Ok(t) if t.iter().any(|t| t["url"] == ROOT_URL) => Place::InServer,
+            Ok(t) if t.iter().any(is_root) => Place::InServer,
             Ok(t) => t
                 .iter()
                 .find(|t| t["url"].as_str().is_some_and(|u| u.contains("nui-game-internal")))
@@ -116,7 +121,7 @@ impl Cdp {
         let targets = self.targets().await?;
         let url = targets
             .iter()
-            .find(|t| t["url"] == ROOT_URL)
+            .find(|t| is_root(t))
             .and_then(|t| t["webSocketDebuggerUrl"].as_str())
             .context("o client não está dentro de um servidor (tela inicial do FiveM); use game_connect")?;
         let (ws, _) = tokio_tungstenite::connect_async(on_addr(url, &self.addr)).await.context("não conectei no DevTools da NUI")?;

@@ -6,6 +6,7 @@ use crate::logbuf::{LogBuf, clean};
 use crate::mariadb;
 use crate::players::Player;
 use crate::proc::NoWindow;
+use crate::sim::Simulator;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -23,6 +24,7 @@ pub struct Supervisor {
     db: Mutex<Option<Child>>,
     server: Mutex<Option<Child>>,
     pub server_log: Arc<StdMutex<LogBuf>>,
+    pub sim: Simulator,
 }
 
 pub async fn port_open(addr: &str) -> bool {
@@ -82,7 +84,13 @@ fn pump(stream: impl AsyncRead + Unpin + Send + 'static, log: Arc<StdMutex<LogBu
 
 impl Supervisor {
     pub fn new(cfg: Arc<Config>) -> Self {
-        Self { cfg, db: Mutex::new(None), server: Mutex::new(None), server_log: Arc::new(StdMutex::new(LogBuf::new(20000))) }
+        Self {
+            sim: Simulator::new(cfg.clone()),
+            cfg,
+            db: Mutex::new(None),
+            server: Mutex::new(None),
+            server_log: Arc::new(StdMutex::new(LogBuf::new(20000))),
+        }
     }
 
     fn db_addr(&self) -> Result<String> {
@@ -103,6 +111,7 @@ impl Supervisor {
             "server": state(port_open(&self.cfg.server.endpoint).await, server_owned),
             "client": state(port_open(&self.cfg.devtools(Player::One)).await, false),
             "client2": state(port_open(&self.cfg.devtools(Player::Two)).await, false),
+            "sim": self.sim.status().await,
         }))
     }
 
@@ -267,7 +276,7 @@ impl Supervisor {
         })
     }
 
-    /// target: db | server | client | client2 | all. O `all` não abre o player 2, só o fecha.  action: start | stop | restart.
+    /// target: db | server | client | client2 | all | sim. O `all` não abre o player 2, só o fecha.  action: start | stop | restart.
     pub async fn control(&self, target: &str, action: &str) -> Result<Value> {
         let mut done: Vec<String> = Vec::new();
         let mut light_profile: Option<String> = None;
@@ -277,9 +286,19 @@ impl Supervisor {
         if !stop && !start {
             bail!("ação desconhecida: {action} (use start, stop ou restart)");
         }
+        // Fora do `all`: é outro ambiente, não uma parte deste.
+        if target == "sim" {
+            if stop {
+                done.push(self.sim.stop().await?.into());
+            }
+            if start {
+                done.push(self.sim.start().await?);
+            }
+            return Ok(json!({ "done": done, "status": { "sim": self.sim.status().await } }));
+        }
         let has = |name: &str| target == name || target == "all";
         if !["db", "server", "client", "client2", "all"].contains(&target) {
-            bail!("alvo desconhecido: {target} (use db, server, client, client2 ou all)");
+            bail!("alvo desconhecido: {target} (use db, server, client, client2, all ou sim)");
         }
         // Para na ordem inversa da dependência e sobe na ordem direta.
         if stop {

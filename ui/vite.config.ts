@@ -16,6 +16,8 @@ export default defineConfig(() => ({
   server: {
     port: 1420,
     strictPort: true,
+    // A planta do simulador é a mesma daqui e do sim/ (src/SimSlot.tsx).
+    fs: { allow: [".."] },
     host: host || false,
     hmr: host
       ? {

@@ -1,0 +1,120 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { closeLeftover, findBrowser, Screen } from './browser.ts'
+import { type Assets, Simulator, type SimulatorOptions } from './simulator.ts'
+import { Wire } from './wire.ts'
+
+/** O que o fxpilot manda pela entrada padrão, numa linha de JSON. */
+interface Settings extends Omit<SimulatorOptions, 'port'> {
+  /** IP e porta do servidor simulado. */
+  readonly listen: string
+  /** Porta de DevTools de cada player, a partir do 1. */
+  readonly devtools: readonly number[]
+  readonly browser?: string
+  /** Pasta para os perfis do navegador. */
+  readonly work: string
+}
+
+const module = (name: string) => WebAssembly.compile(readFileSync(new URL(name, import.meta.url)))
+
+/** A entrada continua aberta depois da primeira linha: é o fim dela que avisa que o fxpilot morreu. */
+function firstLine(): Promise<string> {
+  return new Promise((resolve) => {
+    let text = ''
+    const read = (chunk: Buffer) => {
+      text += chunk.toString('utf8')
+      const end = text.indexOf('\n')
+      if (end === -1) return
+      process.stdin.off('data', read)
+      resolve(text.slice(0, end))
+    }
+    process.stdin.on('data', read).once('end', () => process.exit(0))
+  })
+}
+
+// O que não foi configurado vem como null; aqui dentro é undefined.
+const settings = JSON.parse(await firstLine(), (_key, value: unknown) => value ?? undefined) as Settings
+const [host, port] = settings.listen.split(':') as [string, string]
+const [cfxlua, quickjs, sqlite] = await Promise.all([module('cfxlua.wasm'), module('quickjs.wasm'), module('sqlite3.wasm')])
+const assets: Assets = { cfxlua, quickjs, sqlite }
+// Porta de outro programa: o erro fica para quem conectar nela.
+await Promise.allSettled(settings.devtools.map(closeLeftover))
+const simulator = await Simulator.start({ ...settings, port: Number(port) }, assets)
+const screens = new Map<number, Screen>()
+/** Conexões em curso: dois pedidos ao mesmo tempo entram uma vez só. */
+const joining = new Map<number, Promise<unknown>>()
+
+async function enter(player: number): Promise<unknown> {
+  const devtools = settings.devtools[player - 1]
+  if (devtools === undefined) throw new Error(`player inválido: ${player}`)
+  if (simulator.clients.has(player) && screens.has(player)) return { ok: true, already: true }
+  const started = performance.now()
+  const browser = findBrowser(settings.browser)
+  const opening: Promise<Screen>[] = []
+  try {
+    await simulator.connect(player, (client) => {
+      const screen = Screen.open(simulator, client, devtools, { browser, profile: join(settings.work, `browser-${player}`) })
+      // Pode falhar antes de o player terminar de entrar: sem quem a ouça, a falha derrubaria o simulador.
+      screen.catch(() => {})
+      opening.push(screen)
+    })
+  } catch (error) {
+    // Quem não entrou não fica com o navegador aberto.
+    await opening[0]?.then((screen) => screen.close(), () => {})
+    throw error
+  }
+  const screen = await opening[0]!.catch((error: unknown) => {
+    // Sem tela não há player: a próxima tentativa começa do zero.
+    simulator.disconnect(player)
+    throw error
+  })
+  screens.set(player, screen)
+  await screen.ready()
+  return { ok: true, ms: Math.round(performance.now() - started) }
+}
+
+function leave(player: number): unknown {
+  screens.get(player)?.close()
+  screens.delete(player)
+  return { ok: simulator.disconnect(player) }
+}
+
+function shutdown(): void {
+  for (const screen of screens.values()) screen.close()
+  simulator.stop()
+  wire.close()
+  process.exit(0)
+}
+
+const wire = new Wire(
+  simulator,
+  {
+    status: () => ({
+      ready: true,
+      crash: simulator.crash ?? null,
+      players: [...simulator.clients.keys()],
+      clock_ms: Math.round(simulator.engine.clock.now),
+      skipped_ms: Math.round(simulator.skipped),
+      start: { ...simulator.started, seedErrors: simulator.started.seedErrors.slice(0, 20) },
+      map: { files: simulator.map.report.files.length, unreadable: simulator.map.unreadable, triangles: simulator.map.report.triangles, ms: simulator.map.report.ms },
+      memory_mb: Math.round(process.memoryUsage().rss / 1048576),
+    }),
+    connect: (player) => {
+      const running = joining.get(player)
+      if (running !== undefined) return running
+      const joined = enter(player).finally(() => joining.delete(player))
+      joining.set(player, joined)
+      return joined
+    },
+    disconnect: leave,
+    shutdown,
+  },
+  settings.token,
+)
+await wire.listen(host, Number(port))
+// O fxpilot espera esta linha; se ele morrer, a entrada fecha e o simulador vai junto.
+process.stdout.write(`${JSON.stringify({ ready: true, ...simulator.started })}\n`)
+process.stdin.on('end', shutdown).on('close', shutdown).resume()
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)

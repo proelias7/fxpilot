@@ -11,3 +11,6 @@ fxpilot-player2.lnk
 fxpilot-daemon.lnk
 fxpilot-ui.lnk
 /plugins/*/tsconfig.json
+sim/engine/
+sim/dist/
+.sim/
