@@ -175,7 +175,7 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, plan, en
     depthOf(pieces, camera, zoom, width, height, replaced, arrived)
     putProps(pieces, drawPieces(pieces, camera, zoom, width, height, replaced, arrived))
     keepCity()
-  }
+  } else if (city.width > 1) for (const canvas of [city, patch]) canvas.width = canvas.height = 1
   /** Põe as construções que estão a menos de `far` metros por cima do que acabou de ser desenhado, na tela inteira ou num pedaço dela. */
   const cover = (far, [left, top, w, h] = [0, 0, width, height]) => {
     if (pieces.length === 0 || far <= NEAREST || w <= 0 || h <= 0) return

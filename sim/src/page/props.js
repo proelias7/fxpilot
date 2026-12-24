@@ -102,6 +102,7 @@ let sheet
 const uploaded = new Map()
 let busy = 0
 let shrinking
+let cleaning
 
 /** Prepara a placa na primeira vez; null se o navegador não a tem. */
 function start() {
@@ -169,6 +170,9 @@ export function weightOf(model) {
 export function keepShapes(models) {
   for (const [model, shape] of shapes) shape.kept = models.has(model)
   clean()
+  // As que acabaram de sair de vista ainda não podiam ir.
+  clearTimeout(cleaning)
+  cleaning = setTimeout(clean, 1500)
 }
 
 let lanes = 0
@@ -339,6 +343,7 @@ function upload(shape, data, arrived) {
 function clean() {
   let total = [...shapes].reduce((sum, [model, { kept }]) => sum + (kept ? 0 : (weightOf(model) ?? 0)), 0)
   const now = performance.now()
+  if (!gl) return
   for (const [model, shape] of [...shapes].sort(([, a], [, b]) => a.used - b.used)) {
     if (total <= BUDGET) return
     // O que está na tela fica, mesmo que não caiba: tirá-lo seria pedi-lo de novo no quadro seguinte.
