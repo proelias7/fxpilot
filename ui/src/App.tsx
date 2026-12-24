@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Action, DaemonDown, Env, Mode, Player, Source, Proc, Status, Target, control, getLogs, getStatus, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
-import GameActions from "./GameActions";
+import { listen } from "@tauri-apps/api/event";
+import { Action, DaemonDown, DrawingEnded, Env, Mode, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
 import GameSlot from "./GameSlot";
 import SimSlot from "./SimSlot";
 import { parseAnsi, stripAnsi } from "./ansi";
@@ -294,10 +294,24 @@ export default function App() {
     }
   };
 
-  // Jogadores com o game encaixado no palco.
-  const [docked, setDocked] = useState<Record<Player, boolean>>({ 1: false, 2: false });
-  const onDocked = useCallback((player: Player, on: boolean) => setDocked((old) => (old[player] === on ? old : { ...old, [player]: on })), []);
   const onNotice = useCallback((text: string, error: boolean) => setNotice({ text, error }), []);
+
+  // Os ícones e o desenho ficam em janelas próprias, por cima do game: o que têm a dizer aparece aqui.
+  useEffect(() => {
+    if (!inTauri) return;
+    const off = [
+      listen<string>("action-failed", ({ payload }) => onNotice(payload, true)),
+      listen<DrawingEnded>("draw-ended", ({ payload }) => {
+        if (!payload.sent) return;
+        if (payload.sentTo) return onNotice(`Sent to Claude: ${payload.sentTo}`, false);
+        onNotice(
+          `Drawing saved, but no open Claude conversation picked it up. Tell the agent to look at it${payload.copied ? ", or paste it in the chat: it is on your clipboard" : ""}.`,
+          false,
+        );
+      }),
+    ];
+    return () => off.forEach((p) => void p.then((f) => f()));
+  }, [onNotice]);
 
   // Sem daemon ninguém sabe o que está rodando: a lateral não repete o último estado lido. Só o palco segue
   // com ele, para não desencaixar o game de uma queda curta do daemon.
@@ -407,14 +421,13 @@ export default function App() {
               </button>
             )}
           </div>
-          {!headless && <GameActions players={showPlayer2 ? [1, 2] : [1]} docked={docked} onNotice={onNotice} />}
         </aside>
 
         <main className="stage">
           <div className="slots">
             {headless && <SimSlot up={status?.sim?.running ?? false} onNotice={onNotice} />}
-            {!headless && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onDocked={onDocked} />}
-            {!headless && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onDocked={onDocked} />}
+            {!headless && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
+            {!headless && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
           </div>
         </main>
       </div>
