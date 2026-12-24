@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { DrawingView, drawingFrame, endDrawing, sendDrawing, showDrawing } from "./api";
+import { DrawingView, drawingDelivered, drawingFrame, endDrawing, pasteInChat, sendDrawing, showDrawing } from "./api";
 import Balloon from "./Balloon";
+import { useDestinations } from "./Destination";
 import { Point, Shape, Tool, fontSize, paint, target } from "./shapes";
 
 const TOOLS: { id: Tool; label: string; key: string; icon: string }[] = [
@@ -32,7 +33,10 @@ const toBase64 = (blob: Blob) =>
     reader.readAsDataURL(blob);
   });
 
-const NOT_SENT = { sent: false, copied: false, sentTo: null };
+const chatText = (note: string, whose: string) =>
+  `${note || "Look at what I marked on the game screen."}\n\n[Sent from fxpilot: the image is my drawing over the game screen (${whose}). The marks are mine, not part of the game.]`;
+
+const NOT_SENT = { sent: false, copied: false, sentTo: null, problem: null };
 
 type Session = { views: DrawingView[]; image: HTMLCanvasElement };
 
@@ -73,6 +77,9 @@ function Sheet({ views, image }: Session) {
   const [atTop, setAtTop] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const destinations = useDestinations();
+  // O aviso some quando a pessoa corrige o que faltava.
+  useEffect(() => setError(null), [note, destinations.chosen?.id]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -129,9 +136,13 @@ function Sheet({ views, image }: Session) {
 
   const send = async () => {
     if (sending) return;
+    const drawn = withTyped(shapes);
+    // Sem pedido, o Claude que recebe adivinharia o que fazer; um texto escrito no desenho já é o pedido.
+    if (!note.trim() && !drawn.some((s) => s.tool === "text")) return setError("Not sent: write what you want Claude to do.");
+    const to = destinations.chosen;
+    if (!to) return setError("Not sent: choose which conversation gets it, next to your message.");
     setSending(true);
     setError(null);
-    const drawn = withTyped(shapes);
     // Só a tela em que se desenhou; se foram várias, a imagem inteira, com o nome de cada jogador.
     const { player, area, whole } = target(drawn, views, image);
     const k = Math.min(1, MAX_SENT_WIDTH / area.width);
@@ -151,8 +162,24 @@ function Sheet({ views, image }: Session) {
       () => false,
     );
     try {
-      const { sent_to } = await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim());
-      await endDrawing({ sent: true, copied, sentTo: sent_to ?? null });
+      const { sent_to, path } = await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim(), to.kind === "chat" ? to.id : null);
+      let sentTo = sent_to ?? null;
+      let problem: string | null = null;
+      if (to.kind === "chat" && !sentTo) problem = `"${to.title}" did not answer`;
+      // Conversa na nuvem não tem como pedir o desenho ao daemon: vai pela janela do app.
+      if (to.kind === "window") {
+        const id = path.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
+        // Já conta como entregue: enquanto cola, a tool de outro agente o levaria.
+        await drawingDelivered(id, true).catch(() => undefined);
+        try {
+          if (!copied) throw new Error("Windows did not let fxpilot copy the image");
+          sentTo = await pasteInChat(to.id, to.title, [chatText(note.trim(), whole ? "all players on screen, each one labeled" : `player ${player}`)], true);
+        } catch (e) {
+          await drawingDelivered(id, false).catch(() => undefined);
+          problem = String((e as Error).message ?? e);
+        }
+      }
+      await endDrawing({ sent: true, copied, sentTo, problem });
     } catch (e) {
       setError(`Not sent: ${(e as Error).message ?? e}.${copied ? " The image is on your clipboard, so you can paste it in the chat." : ""}`);
       setSending(false);
@@ -161,7 +188,7 @@ function Sheet({ views, image }: Session) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
       if (e.key === "Escape") return cancel();
       if (inField) return;
       if (e.ctrlKey && e.key.toLowerCase() === "z") setShapes((old) => old.slice(0, -1));
@@ -215,6 +242,7 @@ function Sheet({ views, image }: Session) {
           barAtTop={atTop}
           away={stroke !== null}
           sending={sending}
+          destinations={destinations}
           note={note}
           onNote={setNote}
           onSend={() => void send()}

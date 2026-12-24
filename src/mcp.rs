@@ -3,7 +3,7 @@
 use crate::config::Config;
 use crate::daemon::DaemonClient;
 use crate::db::Db;
-use crate::drawing::{Drawing, Drawings};
+use crate::drawing::{Content, Drawing, Drawings};
 use crate::game::{Game, LogSource, SETTLE_MS, Side};
 use crate::players::{Player, Players, RunStep};
 use crate::sim::Env;
@@ -250,17 +250,25 @@ fn image(result: Result<String>) -> Result<CallToolResult, String> {
     result.map(|b64| CallToolResult::success(vec![ContentBlock::image(b64, "image/jpeg")])).map_err(|e| format!("{e:#}"))
 }
 
-/// Precede os desenhos que vão junto do resultado de outra tool.
-const FROM_USER: &str = "Mensagem do usuário, enviada pela janela do fxpilot (desenho abaixo): trate-a já.";
+/// Precede os desenhos e logs que vão junto do resultado de outra tool.
+const FROM_USER: &str = "Mensagem do usuário, enviada pela janela do fxpilot (abaixo): trate-a já.";
 
-/// Um bloco de texto com os dados e um de imagem por desenho.
+/// Um bloco de texto com os dados e, depois, a imagem do desenho ou o trecho de log.
 fn drawing_blocks(drawings: Vec<Drawing>) -> Vec<ContentBlock> {
     drawings
         .into_iter()
         .flat_map(|d| {
-            let info = json!({ "player": d.meta.player, "note": d.meta.note, "at": d.meta.at, "new": d.new, "path": d.path });
-            let image = base64::engine::general_purpose::STANDARD.encode(d.jpeg);
-            [ContentBlock::text(info.to_string()), ContentBlock::image(image, "image/jpeg")]
+            let mut info = json!({ "player": d.meta.player, "note": d.meta.note, "at": d.meta.at, "new": d.new, "path": d.path });
+            let content = match (d.content, d.meta.log) {
+                (Content::Image(jpeg), _) => ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(jpeg), "image/jpeg"),
+                (Content::Log(text), log) => {
+                    // Um `.txt` sem origem no json não é nosso: vai como está.
+                    let block = log.as_ref().map(|log| log.block(&text));
+                    info["log"] = json!(log);
+                    ContentBlock::text(block.unwrap_or(text))
+                }
+            };
+            [ContentBlock::text(info.to_string()), content]
         })
         .collect()
 }
@@ -296,7 +304,7 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Desenhos do usuário: a tela do jogo (cenário e NUI) com marcações feitas à mão por ele para mostrar exatamente o que quer; as marcações não fazem parte do jogo. Um desenho novo já chega sozinho no resultado de qualquer tool. Chame esta quando ele disser que desenhou, marcou ou circulou algo, falar \"isso aqui\" ou \"olha o que marquei\". Devolve os ainda não vistos (até os 4 mais novos, do mais antigo ao mais novo) ou, sem nenhum novo, o último com `new: false`. Com `wait_s` (até 50), sem nenhum novo, espera o usuário enviar um: use quando você terminou o que foi pedido e ele está testando no jogo ou vai desenhar."
+        description = "Desenhos do usuário: a tela do jogo (cenário e NUI) com marcações feitas à mão por ele para mostrar exatamente o que quer; as marcações não fazem parte do jogo. Traz do mesmo jeito as linhas de log que ele seleciona na janela e envia com um recado. Um desenho novo já chega sozinho no resultado de qualquer tool. Chame esta quando ele disser que desenhou, marcou ou circulou algo, falar \"isso aqui\" ou \"olha o que marquei\". Devolve os ainda não vistos (até os 4 mais novos, do mais antigo ao mais novo) ou, sem nenhum novo, o último com `new: false`. Com `wait_s` (até 50), sem nenhum novo, espera o usuário enviar um: use quando você terminou o que foi pedido e ele está testando no jogo ou vai desenhar."
     )]
     async fn user_drawing(
         &self,
@@ -638,7 +646,7 @@ mod tests {
         let b = testing::config(&root.join("b"), &listen, &root.join("server"));
         let client = client(b, root.join("home")).await;
         // Ninguém esperando: fica pendente no daemon do outro toml.
-        assert_eq!(testing::draw(&a, "aqui").await, Value::Null);
+        assert_eq!(testing::draw(&a, "aqui", None).await, Value::Null);
 
         let first = client.call_tool(call("db_snapshots", json!({ "env": "game" }))).await.unwrap();
         let text = texts(&first);
@@ -660,7 +668,7 @@ mod tests {
         let send = a.clone();
         let send = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            testing::draw(&send, "veio").await
+            testing::draw(&send, "veio", Some(&format!("mcp-{}", std::process::id()))).await
         });
         let got = client.call_tool(call("user_drawing", json!({ "wait_s": 20 }))).await.unwrap();
         assert!(texts(&got)[0].contains("veio") && texts(&got)[0].contains("\"new\":true"), "{:?}", texts(&got));
@@ -688,6 +696,32 @@ mod tests {
         let got = client.call_tool(call("user_drawing", json!({ "wait_s": 20 }))).await.unwrap();
         assert!(texts(&got)[0].contains("disco"));
         assert_eq!(images(&got), 1);
+    }
+
+    #[tokio::test]
+    async fn user_drawing_devolve_um_trecho_de_log() {
+        let root = testing::temp("log-mcp");
+        let (a, listen) = testing::daemon(&root).await;
+        let b = testing::config(&root.join("b"), &listen, &root.join("server"));
+        let client = client(b, root.join("home")).await;
+        let send = a.clone();
+        let send = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            testing::excerpt(
+                &send,
+                json!({ "source": "nui", "env": "sim", "text": "TypeError", "note": "veja", "to": format!("mcp-{}", std::process::id()) }),
+            )
+            .await
+        });
+        let got = client.call_tool(call("user_drawing", json!({ "wait_s": 20 }))).await.unwrap();
+        let text = texts(&got);
+        assert_eq!((got.content.len(), images(&got)), (2, 0));
+        let info: Value = serde_json::from_str(&text[0]).unwrap();
+        assert_eq!((&info["note"], &info["log"], &info["new"]), (&json!("veja"), &json!({ "source": "nui", "env": "sim" }), &json!(true)));
+        let (_, answer) = send.await.unwrap();
+        assert_eq!(answer["sent_to"], "agent waiting");
+        assert_eq!(text[1], answer["block"].as_str().unwrap());
+        assert_eq!(Drawings::new(&a.dir).pending(), 0);
     }
 
     #[tokio::test]

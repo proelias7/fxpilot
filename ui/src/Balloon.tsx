@@ -1,14 +1,15 @@
 import { RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import DestinationPicker, { Destinations } from "./Destination";
 import { Shape, fontSize } from "./shapes";
 
 type Side = "right" | "left" | "below" | "above" | "over";
 type Box = { left: number; top: number; right: number; bottom: number };
-type Place = { left: number; top: number; side: Side; tip: number };
+export type Place = { left: number; top: number; side: Side; tip: number };
 
 const GAP = 14;
-const EDGE = 12;
+export const EDGE = 12;
 
-const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
+export const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
 /** Área do desenho em pixels da imagem. O texto cresce a partir do ponto clicado: a largura é estimada. */
 function bounds(shape: Shape, imageWidth: number): Box {
@@ -23,8 +24,8 @@ function bounds(shape: Shape, imageWidth: number): Box {
   };
 }
 
-/** Primeiro lado do desenho em que o balão cabe dentro de `area`; sem nenhum, por cima dele. */
-function place(target: Box, size: { width: number; height: number }, area: Box): Place {
+/** Primeiro lado de `target` em que o balão cabe dentro de `area`; sem nenhum, por cima dele. */
+export function place(target: Box, size: { width: number; height: number }, area: Box): Place {
   const midX = (target.left + target.right) / 2;
   const midY = (target.top + target.bottom) / 2;
   const left = clamp(midX - size.width / 2, area.left, area.right - size.width);
@@ -41,6 +42,49 @@ function place(target: Box, size: { width: number; height: number }, area: Box):
   return { ...spot, tip: clamp(spot.tip, 16, length - 16) };
 }
 
+type FieldProps = {
+  field: RefObject<HTMLTextAreaElement | null>;
+  placeholder: string;
+  note: string;
+  sending: boolean;
+  onNote: (text: string) => void;
+  onSend: () => void;
+  /** Ctrl+Z sem texto para desfazer. */
+  onUndo?: () => void;
+};
+
+/** O campo do recado e o botão de enviar, dentro de um balão. */
+export function NoteField({ field, placeholder, note, sending, onNote, onSend, onUndo }: FieldProps) {
+  return (
+    <>
+      <textarea
+        ref={field}
+        rows={1}
+        placeholder={placeholder}
+        aria-label="Message for Claude"
+        value={note}
+        readOnly={sending}
+        onChange={(e) => onNote(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            onSend();
+          }
+          if (onUndo && e.ctrlKey && e.key.toLowerCase() === "z" && !note) {
+            e.preventDefault();
+            onUndo();
+          }
+        }}
+      />
+      <button className="icon-btn" onClick={onSend} disabled={sending} title="Send (Enter)" aria-label="Send to Claude">
+        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" />
+        </svg>
+      </button>
+    </>
+  );
+}
+
 type Props = {
   shapes: Shape[];
   image: HTMLCanvasElement;
@@ -49,6 +93,7 @@ type Props = {
   /** Durante um traço: quase invisível e sem receber o mouse. */
   away: boolean;
   sending: boolean;
+  destinations: Destinations;
   note: string;
   onNote: (text: string) => void;
   onSend: () => void;
@@ -56,7 +101,7 @@ type Props = {
 };
 
 /** Balão de recado ao lado do último desenho. */
-export default function Balloon({ shapes, image, bar, barAtTop, away, sending, note, onNote, onSend, onUndo }: Props) {
+export default function Balloon({ shapes, image, bar, barAtTop, away, sending, destinations, note, onNote, onSend, onUndo }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const [spot, setSpot] = useState<Place | null>(null);
@@ -98,31 +143,8 @@ export default function Balloon({ shapes, image, bar, barAtTop, away, sending, n
       data-away={away ? "" : undefined}
       style={{ left: spot?.left ?? 0, top: spot?.top ?? 0, ["--tip" as string]: `${spot?.tip ?? 0}px` }}
     >
-      <textarea
-        ref={field}
-        rows={1}
-        placeholder="Tell Claude what to do here"
-        aria-label="Message for Claude"
-        value={note}
-        readOnly={sending}
-        onChange={(e) => onNote(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            onSend();
-          }
-          // Sem texto para desfazer, Ctrl+Z desfaz o desenho.
-          if (e.ctrlKey && e.key.toLowerCase() === "z" && !note) {
-            e.preventDefault();
-            onUndo();
-          }
-        }}
-      />
-      <button className="icon-btn" onClick={onSend} disabled={sending} title="Send (Enter)" aria-label="Send to Claude">
-        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" />
-        </svg>
-      </button>
+      <NoteField field={field} placeholder="Tell Claude what to do here" note={note} sending={sending} onNote={onNote} onSend={onSend} onUndo={onUndo} />
+      <DestinationPicker {...destinations} disabled={sending} onPicked={() => field.current?.focus()} />
     </div>
   );
 }

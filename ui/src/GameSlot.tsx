@@ -12,11 +12,13 @@ type Props = {
   named: boolean;
   startDisabled: boolean;
   onStart: () => void;
+  /** Um clique na barra ou no lugar dele. A janela do game encaixada recebe os próprios cliques, sem passar por aqui. */
+  onSelect: (player: Player) => void;
   onNotice: (text: string, error: boolean) => void;
 };
 
 /** Lugar de um game no palco: encaixa a janela do FiveM do jogador nesta área e a faz acompanhar o fxpilot. */
-export default function GameSlot({ player, client, named, startDisabled, onStart, onNotice }: Props) {
+export default function GameSlot({ player, client, named, startDisabled, onStart, onSelect, onNotice }: Props) {
   const wantKey = player === 1 ? "wantDock" : "wantDock2";
   const [docked, setDocked] = useState(false);
   // O game fica encaixado por padrão; "Show game window" o solta só naquela abertura.
@@ -94,6 +96,7 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
     const schedule = latest(() => (live ? place() : undefined), 0);
     const observer = new ResizeObserver(schedule);
     observer.observe(areaRef.current!);
+    window.addEventListener("resize", schedule);
     const win = getCurrentWindow();
     const off = [win.onMoved(schedule), win.onResized(schedule)];
     // O FiveM mexe na própria janela ao trocar o modo de vídeo; conferir a cada segundo traz o game de volta ao palco.
@@ -103,6 +106,7 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
       live = false;
       clearInterval(watch);
       observer.disconnect();
+      window.removeEventListener("resize", schedule);
       off.forEach((p) => p.then((f) => f()));
     };
   }, [docked, place]);
@@ -127,7 +131,7 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
   };
 
   return (
-    <section className="slot" aria-label={`Player ${player}`} data-player={player} data-docked={docked || previewing ? "" : undefined}>
+    <section className="slot" aria-label={`Player ${player}`} data-player={player} data-docked={docked || previewing ? "" : undefined} onPointerDown={() => onSelect(player)}>
       {(named || previewing) && (
         <header className="bar">
           {named && (

@@ -67,18 +67,70 @@ input {
   color: inherit;
 }
 
+/* Sem herança: a cada quadro de um arraste, o navegador refaria o estilo de todas as linhas do log. */
+@property --size {
+  syntax: "*";
+  inherits: false;
+}
+
+/* A barra e os avisos em cima; embaixo deles o preview e os logs, com a divisória no meio: um sobre o outro, ou lado a
+   lado com os logs numa lateral. --size, o tamanho do preview, vem da divisória (App.tsx). */
 .app {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   height: 100%;
   padding: 0 var(--gap) var(--gap);
+  grid-template: "topbar" 48px "update" auto "notice" auto "workspace" var(--size) "splitter" auto "logs" minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+/* Logs recolhidos: o palco ganha o lugar deles, e o game encaixado cresce junto. */
+.app[data-collapsed] {
+  grid-template-rows: 48px auto auto minmax(0, 1fr) auto auto;
+}
+
+.app[data-dock="right"] {
+  grid-template: "topbar topbar topbar" 48px "update update update" auto "notice notice notice" auto "workspace splitter logs" minmax(0, 1fr) / var(--size) auto minmax(0, 1fr);
+}
+
+.app[data-dock="left"] {
+  grid-template: "topbar topbar topbar" 48px "update update update" auto "notice notice notice" auto "logs splitter workspace" minmax(0, 1fr) / minmax(0, 1fr) auto var(--size);
+}
+
+.app[data-dock="right"][data-collapsed] {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.app[data-dock="left"][data-collapsed] {
+  grid-template-columns: auto auto minmax(0, 1fr);
+}
+
+.topbar {
+  grid-area: topbar;
+}
+
+.update {
+  grid-area: update;
+}
+
+.notice {
+  grid-area: notice;
+}
+
+.workspace {
+  grid-area: workspace;
+}
+
+.splitter {
+  grid-area: splitter;
+}
+
+.logs {
+  grid-area: logs;
 }
 
 /* Barra da janela: o modo e, na outra ponta, o que age em tudo. */
 .topbar {
   display: flex;
   align-items: center;
-  flex: 0 0 48px;
   gap: 10px;
   padding: 0 4px;
   user-select: none;
@@ -90,24 +142,19 @@ input {
   margin-left: auto;
 }
 
-/* Área de cima: estados na lateral esquerda, preview do game à direita. Os logs ficam embaixo. */
+/* Estados na lateral esquerda, preview do game à direita. */
 .workspace {
   display: flex;
-  flex: 0 0 auto; /* a altura vem da divisória (App.tsx) */
   gap: var(--gap);
+  min-width: 0;
   min-height: 0;
-}
-
-/* Logs recolhidos: o palco ganha a altura toda e o game encaixado cresce junto. */
-.workspace[data-full] {
-  flex: 1 1 auto;
 }
 
 /* Divisória arrastável entre o preview e o console: o próprio vão, com uma alça que cresce ao passar o ponteiro. */
 .splitter {
   display: grid;
   place-items: center;
-  flex: 0 0 var(--gap);
+  height: var(--gap);
   cursor: row-resize;
   touch-action: none;
   user-select: none;
@@ -139,10 +186,26 @@ input {
   outline: none;
 }
 
+.app:not([data-dock="bottom"]) .splitter {
+  width: var(--gap);
+  height: auto;
+  cursor: col-resize;
+}
+
+.app:not([data-dock="bottom"]) .splitter::before {
+  width: 3px;
+  height: 36px;
+}
+
+.app:not([data-dock="bottom"]) .splitter:is(:hover, :active, :focus-visible)::before {
+  width: 3px;
+  height: 96px;
+}
+
 /* Os painéis: lateral, cada tela do palco e o console. */
 .side,
 .slot,
-.logs {
+.log-pane {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel);
@@ -909,6 +972,7 @@ html[data-view] #root {
 .balloon {
   position: absolute;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 6px;
   width: min(300px, calc(100% - 24px));
@@ -979,6 +1043,34 @@ html[data-view] #root {
   field-sizing: content;
 }
 
+.balloon .destination {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.balloon .destination select {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.balloon .destination[data-missing] select {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .balloon .icon-btn {
   flex: none;
   width: 28px;
@@ -996,6 +1088,15 @@ html[data-view] #root {
 .icon-btn[aria-pressed="true"]:hover:not(:disabled) {
   background: var(--accent);
   color: var(--accent-ink);
+}
+
+/* O trecho do log a que o recado se refere, enquanto o cursor está no recado. */
+::highlight(excerpt) {
+  background-color: rgba(247, 129, 53, 0.3);
+}
+
+.log-note {
+  z-index: 1;
 }
 
 .swatch {
@@ -1052,17 +1153,51 @@ html[data-view] #root {
   text-wrap: pretty;
 }
 
-/* Logs */
+/* Logs: um painel ou, divididos, o do servidor e o do jogador em uso. */
 .logs {
   display: flex;
-  flex-direction: column;
-  flex: 1;
+  min-width: 0;
   min-height: 0;
 }
 
+.logs[data-stacked] {
+  flex-direction: column;
+}
+
+.logs > .divider {
+  position: relative;
+  flex: none;
+  width: var(--gap);
+}
+
+.logs[data-stacked] > .divider {
+  width: auto;
+  height: var(--gap);
+}
+
 .logs[data-collapsed] {
-  flex: 0 0 auto;
   margin-top: var(--gap);
+}
+
+/* Num log de jogador, a moldura tem a cor dele, como a da tela em uso. */
+.log-pane {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+  transition: border-color 150ms;
+}
+
+.logs[data-collapsed] .log-pane {
+  flex-basis: auto;
+  container-type: normal;
+}
+
+.log-pane[data-player] {
+  border-color: color-mix(in srgb, var(--who) 60%, transparent);
 }
 
 .logs[data-collapsed] .logs-bar {
@@ -1077,6 +1212,40 @@ html[data-view] #root {
   rotate: 180deg;
 }
 
+/* Na lateral, a seta aponta para onde os logs vão. */
+.app[data-dock="right"] .logs .tool[aria-expanded] .icon,
+.app[data-dock="left"] .logs[data-collapsed] .tool[aria-expanded] .icon {
+  rotate: -90deg;
+}
+
+.app[data-dock="left"] .logs .tool[aria-expanded] .icon,
+.app[data-dock="right"] .logs[data-collapsed] .tool[aria-expanded] .icon {
+  rotate: 90deg;
+}
+
+/* Recolhidos na lateral: uma faixa só com a seta. */
+.app[data-dock="right"] .logs[data-collapsed] {
+  margin: 0 0 0 var(--gap);
+}
+
+.app[data-dock="left"] .logs[data-collapsed] {
+  margin: 0 var(--gap) 0 0;
+}
+
+.app:not([data-dock="bottom"]) .logs[data-collapsed] .logs-bar > :not(.tool) {
+  display: none;
+}
+
+.logs[data-dragging] .log-pane {
+  border-color: var(--accent);
+}
+
+.logs[data-dragging],
+.logs[data-dragging] * {
+  cursor: grabbing;
+  user-select: none;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1088,81 +1257,144 @@ html[data-view] #root {
 
 .logs-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   flex: none;
-  gap: 8px;
-  height: 40px;
-  padding: 0 7px;
+  gap: 6px 8px;
+  min-height: 40px;
+  padding: 5px 7px;
+  touch-action: none;
+  user-select: none; /* texto selecionado seria arrastado no lugar do painel */
   border-bottom: 1px solid var(--line);
 }
 
-.tabs {
-  display: flex;
-  gap: 2px;
+/* Alça: a barra toda arrasta, e isto mostra que dá. */
+.grip {
+  width: 8px;
+  height: 14px;
+  margin: 0 -4px 0 3px;
+  background: radial-gradient(circle, var(--muted) 1px, transparent 1.4px) 0 0 / 4px 5px;
+  cursor: grab;
 }
 
-.tab {
-  height: 26px;
-  padding: 0 11px;
+/* O servidor em laranja e uma aba por jogador, na cor dele. A que está aberta mostra os dois logs dele: Client e NUI. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tab[data-server] {
+  --who: var(--accent);
+}
+
+/* Com os logs divididos, o nome do lado do servidor. */
+.tab[data-title] {
+  color: var(--who);
+  cursor: inherit;
+}
+
+.tab-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 999px;
+}
+
+.tab-group[data-open] {
+  padding-right: 3px;
+  background: color-mix(in srgb, var(--who) 20%, transparent);
+}
+
+.tab,
+.tab-console {
   border: 0;
   border-radius: 999px;
   background: none;
-  color: var(--muted);
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 150ms, color 150ms;
 }
 
-.tab:hover {
-  color: var(--text);
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 11px;
+  color: color-mix(in srgb, var(--who) 80%, var(--panel));
+}
+
+.tab .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.tab:hover,
+.tab[aria-selected="true"] {
+  color: var(--who);
 }
 
 .tab[aria-selected="true"] {
-  background: var(--line-2);
-  color: var(--text);
-}
-
-/* De qual jogador são o Client e a NUI à vista. */
-.log-players {
-  display: flex;
-  gap: 2px;
-  padding-left: 8px;
-  border-left: 1px solid var(--line-2);
-}
-
-.log-players button {
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: none;
-  color: var(--who);
   font-weight: 700;
-  cursor: pointer;
-  transition: background-color 150ms, opacity 150ms;
 }
 
-.log-players button:hover {
-  background: var(--line);
-}
-
-.log-players button[aria-pressed="true"] {
+.tab[data-server][aria-selected="true"] {
   background: color-mix(in srgb, var(--who) 20%, transparent);
 }
 
-.log-players[data-idle] button:not(:hover, :focus-visible) {
-  opacity: 0.55;
+.tab-group:not([data-open]) .tab:hover,
+button.tab[data-server]:not([aria-selected="true"]):hover {
+  background: var(--line);
+}
+
+.tab-console {
+  height: 22px;
+  padding: 0 10px;
+  color: var(--muted);
+}
+
+.tab-console:hover {
+  color: var(--text);
+}
+
+.tab-console[aria-pressed="true"] {
+  background: var(--who);
+  color: var(--ground);
+  font-weight: 700;
+}
+
+/* Painel estreito: só o ícone e o número de cada jogador. */
+@container (max-width: 860px) {
+  .tab-word {
+    display: none;
+  }
+
+  .tab {
+    padding: 0 8px;
+  }
+}
+
+/* O fim da barra: sem lugar ao lado das abas, desce inteiro para a linha de baixo. */
+.bar-end {
+  display: flex;
+  flex: 1 1 320px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  min-width: 0;
 }
 
 .filter {
   display: flex;
   align-items: center;
-  flex: 0 1 240px;
+  flex: 1 1 90px;
   gap: 6px;
   min-width: 70px;
+  max-width: 240px;
   height: 26px;
-  margin-left: auto;
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -1213,6 +1445,11 @@ html[data-view] #root {
   padding: 8px 14px;
   font: 12px/1.55 var(--mono);
   font-variant-numeric: tabular-nums;
+}
+
+/* Fora de vista, um bloco não é medido de novo a cada largura do painel. */
+.lines {
+  content-visibility: auto;
 }
 
 .line {

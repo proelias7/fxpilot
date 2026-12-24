@@ -50,6 +50,8 @@ type Props = {
   expanded: boolean;
   /** Expande a tela de um jogador; null volta a dividir o preview. */
   onExpand: (player: Player | null) => void;
+  /** Esta tela passou a ser a em uso: ganhou o teclado ou um clique na barra. */
+  onSelect: (player: Player) => void;
   onNotice: (text: string, error: boolean) => void;
 };
 
@@ -57,13 +59,17 @@ type Props = {
  * Lugar de um jogador do emulador no palco. A tela dele é uma janela do próprio emulador, com as NUIs de verdade sobre o
  * mundo dele (sim/src/page/root.js): aqui ela só ganha lugar, e o mouse e o teclado vão do Windows direto para ela.
  */
-export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, onNotice }: Props) {
+export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, onSelect, onNotice }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [read, setScreen] = useState<SimScreen | null | undefined>(undefined);
   // Parado, a última leitura não vale mais.
   const screen = up ? read : null;
   const hosted = screen?.window ?? null;
+  const playing = screen?.playing ?? false;
+  useEffect(() => {
+    if (playing) onSelect(player);
+  }, [playing, player, onSelect]);
   const [clicked, setJoining] = useState(false);
   const joining = clicked || entering;
   // Quem clicou para entrar quer jogar: a tela já recebe o teclado. Quando é o agente que entra, ele fica onde está.
@@ -161,7 +167,7 @@ export default function SimSlot({ player, up, entering, first, players, expanded
   const { interfaces = true, follow = true } = screen?.view ?? {};
 
   return (
-    <section className="slot sim-slot" aria-label={`Player ${player}`} data-player={player} data-docked={screen ? "" : undefined} data-playing={screen?.playing || undefined}>
+    <section className="slot sim-slot" aria-label={`Player ${player}`} data-player={player} data-docked={screen ? "" : undefined} data-playing={playing || undefined} onPointerDown={() => onSelect(player)}>
       <header className="bar" onDoubleClick={(e) => players.length > 1 && !(e.target as Element).closest("button") && onExpand(expanded ? null : player)}>
         <span className="slot-name" title={`Player ${player}`}>
           <Icon name="player" />
@@ -176,7 +182,7 @@ export default function SimSlot({ player, up, entering, first, players, expanded
         {screen && !screen.loading && (
           <>
             <Coords screen={screen} onNotice={onNotice} />
-            {screen.playing && (
+            {playing && (
               <span className="sim-keys" role="img" aria-label="Keyboard on" title="Keyboard on: what you type goes to this player. F8 opens the console">
                 <Icon name="keyboard" />
               </span>
