@@ -2,6 +2,9 @@ import type { NuiFrame, NuiResponse } from '../engine/src/core/engine/index.ts'
 import figure from './page/figure.js?raw'
 import page from './page/game.html?raw'
 import ground from './page/ground.js?raw'
+import hud from './page/hud.js?raw'
+import markers from './page/markers.js?raw'
+import pictures from './page/pictures.js?raw'
 import plan from './page/plan.js?raw'
 import props from './page/props.js?raw'
 import radar from './page/radar.js?raw'
@@ -24,7 +27,9 @@ export const UNWATCHED = 3000
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
 const JSON_TYPE = [{ name: 'Content-Type', value: 'application/json' }]
-const SCRIPTS: Record<string, string> = { 'figure.js': figure, 'ground.js': ground, 'icons.js': icons, 'plan.js': plan, 'props.js': props, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles }
+const SCRIPTS: Record<string, string> = {
+  'figure.js': figure, 'ground.js': ground, 'hud.js': hud, 'icons.js': icons, 'markers.js': markers, 'pictures.js': pictures, 'plan.js': plan, 'props.js': props, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles,
+}
 
 /** O que o CEF do FiveM dá às páginas, e o que o simulador precisa saber de cada uma: o teclado e o mouse chegam direto a elas. */
 const FRAME_SCRIPT = `(() => {
@@ -465,6 +470,11 @@ export class Screen {
         const { mask } = this.#client.body.radar
         const size = mask === undefined ? '' : `${mask.width}x${mask.height}`
         return void (await fulfill(mask === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'X-Size', value: size }], mask?.alpha ?? ''))
+      }
+      if (file.startsWith('picture/')) {
+        const picture = this.#client.body.drawn.pictures.read(file.slice(8))
+        const size = picture?.size === undefined ? [] : [{ name: 'X-Size', value: picture.size.join('x') }]
+        return void (await fulfill(picture === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }, ...size], picture?.bytes ?? ''))
       }
       if (file.startsWith('map/')) {
         const { url: at, token } = this.#options.map

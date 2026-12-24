@@ -2,6 +2,8 @@
 // que a janela do fxpilot mostra e em que o agente clica: o mouse e o teclado chegam direto a ela.
 
 import { paintGround } from './ground.js'
+import { moves } from './markers.js'
+import { picturesSettled } from './pictures.js'
 import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
 import { shapesSettled } from './props.js'
 import { drawRadar } from './radar.js'
@@ -56,8 +58,9 @@ let painted = ''
 let repaints = 0
 let watched = false
 let shooting = false
-/** Muda quando chega um quadro do mapa ou a forma de um objeto. */
+/** Muda quando chega um quadro do mapa, a forma de um objeto ou uma textura. */
 let version = 0
+const arrived = () => version++
 
 /** Se o que se vê é o mapa: o do menu de pausa do jogo ou o que a janela do fxpilot escolheu. */
 const onMap = () => world?.paused || !view.follow
@@ -168,8 +171,8 @@ async function uncover() {
   frames.delete(LOADING)
 }
 
-const tile = (x, y, z) => cityTile(x, y, z, () => version++)
-const pixels = (x, y, z) => cityPixels(x, y, z, () => version++)
+const tile = (x, y, z) => cityTile(x, y, z, arrived)
+const pixels = (x, y, z) => cityPixels(x, y, z, arrived)
 
 /** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
 async function read(camera) {
@@ -189,18 +192,20 @@ async function read(camera) {
 /** Desenha o último mundo lido. `shot`: para uma captura, que não depende de como a janela está. */
 function paint(shot) {
   const filmed = !world.paused && (shot || view.follow)
-  const key = [last, version, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
+  // Um marker que gira ou balança anda sozinho, sem o mundo mudar.
+  const beat = filmed && world.drawn.markers.some(moves) ? performance.now() : 0
+  const key = [last, version, beat, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
   repaints = key === painted ? repaints + 1 : 0
   painted = key
   if (!shot && repaints > 0 && repaints !== SHARP) return
   const fit = canvas.width / WIDTH
   const text = shot ? 1 : ratio
   forgetWanted()
-  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text, () => version++)
+  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text, arrived)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   // O mapa inteiro na tela já mostra o que ele mostraria.
-  if (filmed && world.radar && (shot || view.interfaces)) drawRadar(g, world.radar, tile, () => version++)
-  if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height })
+  if (filmed && world.radar && (shot || view.interfaces)) drawRadar(g, world.radar, tile, arrived)
+  if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height }, arrived)
   if (shot) drawStatus(g, world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
   // A câmera é do script: o mouse não a gira.
   canvas.classList.toggle('still', filmed && !world.scene.game)
@@ -341,7 +346,7 @@ window.__shoot = async (on) => {
   await read(true)
   paint(true)
   // Os quadros do mapa que faltam: sem internet eles não chegam, e a captura não espera muito por eles.
-  await Promise.race([Promise.all([tilesSettled(), shapesSettled()]), wait(1500)])
+  await Promise.race([Promise.all([tilesSettled(), shapesSettled(), picturesSettled()]), wait(1500)])
   paint(true)
   // A janela pode estar minimizada, e o próximo quadro demorar.
   await Promise.race([nextFrame().then(nextFrame), wait(200)])

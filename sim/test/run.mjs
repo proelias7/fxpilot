@@ -607,13 +607,56 @@ await test('a planta traz veículos no tamanho deles e o que os scripts desenham
   equal([car.model, car.heading, car.box], ['adder', 90, [-1.07, -2.21, -0.6, 1.07, 2.29, 0.63]])
   const [marker] = world.drawn.markers
   equal([world.drawn.markers.length, marker.type, marker.w, marker.color], [1, 1, 1.5, [247, 129, 53, 180]])
-  equal([world.drawn.labels[0].text, world.drawn.help], ['Garagem', 'Pressione [E]'])
+  const [label] = world.drawn.hud
+  equal([label.text, label.parts, label.at.map(Math.round), world.drawn.help], ['Garagem', [['Garagem', [114, 204, 114]]], [world.x, world.y + 2, world.z].map(Math.round), 'Pressione [E]'])
   // Pela câmera do jogo o player fica no meio, um pouco abaixo dele.
   const [on, x, y] = await lua('SetGameplayCamRelativeHeading(0.0) local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }')
   equal([on, Math.round(x * 100), y > 0.5 && y < 0.7], [1, 50, true])
   equal(await lua("local a, b = GetModelDimensions(GetHashKey('adder')) return b.y > a.y"), true)
   // Quem já tem as paredes daqui não as recebe de novo.
   equal([!!world.plan, 'plan' in (await page.evaluate(`fetch('world.json?known=${world.plan.at.join()}').then((r) => r.json())`))], [true, false])
+})
+await test('sprites, markers com textura e textos chegam à tela como o script pediu', async () => {
+  const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
+  const [size, width, loaded] = await lua(`
+    local p = GetEntityCoords(PlayerPedId())
+    local dict = CreateRuntimeTxd('Desenhos')
+    CreateRuntimeTextureFromImage(dict, 'ponto', '${dot}')
+    local led = CreateRuntimeTexture(dict, 'led', 8, 2)
+    SetRuntimeTexturePixel(led, 7, 1, 10, 20, 30, 255) CommitRuntimeTexture(led)
+    CreateRuntimeTextureFromImage(dict, 'sumida', 'nao/existe.png')
+    RegisterNamedRendertarget('tv', false)
+    CreateThread(function()
+      for _ = 1, 600 do
+        DrawMarker(3, p.x, p.y + 3.0, p.z, 0.0, 0.0, 0.0, 0.0, 90.0, 0.0, 0.5, 0.5, 0.5, 255, 255, 255, 255, true, true, 2, false, 'desenhos', 'PONTO', false)
+        DrawSprite('desenhos', 'led', 0.5, 0.5, 0.2, 0.1, 45.0, 255, 255, 255, 200)
+        DrawSprite('commonmenu', 'gradient_bgd', 0.5, 0.5, 0.2, 0.1, 0.0, 0, 0, 0, 200)
+        SetTextRenderId(GetNamedRendertargetRenderId('tv'))
+        DrawRect(0.5, 0.5, 1.0, 1.0, 255, 255, 255, 255)
+        SetTextRenderId(GetDefaultScriptRendertargetRenderId())
+        SetTextFont(4) SetTextScale(0.0, 0.35) SetTextOutline() SetTextRightJustify(true) SetTextWrap(0.0, 0.9)
+        BeginTextCommandDisplayText('STRING') AddTextComponentSubstringPlayerName('vida ~r~50~s~ de 100') EndTextCommandDisplayText(0.0, 0.8)
+        Wait(0)
+      end
+    end)
+    Wait(200)
+    SetTextFont(4) SetTextScale(0.0, 1.0)
+    BeginTextCommandGetWidth('STRING') AddTextComponentSubstringPlayerName('0123456789')
+    return { GetTextureResolution('desenhos', 'led'), EndTextCommandGetWidth(true), HasStreamedTextureDictLoaded('commonmenu') }`)
+  equal([[size.x, size.y], Math.round(width * 1000), loaded], [[8, 2], 77, 1])
+  const { hud, markers } = (await page.world()).drawn
+  const marker = markers.find(({ type }) => type === 3)
+  equal([marker.tilt, marker.bob, marker.face, marker.spin, marker.image !== undefined], [[0, 90], true, true, undefined, true])
+  equal(hud.filter(({ at }) => !at).map(({ kind, x, turn, name, image }) => [kind, Math.round(x * 100), turn, name, image !== undefined]), [
+    ['sprite', 40, 45, 'desenhos/led', true], ['sprite', 40, 0, 'commonmenu/gradient_bgd', false], ['text', 90, undefined, undefined, false],
+  ])
+  const text = hud.find(({ kind, at }) => kind === 'text' && !at)
+  equal([text.text, text.parts, text.align, text.font, text.outline], ['vida 50 de 100', [['vida '], ['50', [224, 50, 50]], [' de 100']], 'right', 4, true])
+  const led = hud.find(({ name }) => name === 'desenhos/led').image
+  equal(await page.evaluate(`fetch('picture/${led}').then(async (r) => [r.headers.get('x-size'), [...new Uint8Array(await r.arrayBuffer())].slice(-4)])`), ['8x2', [10, 20, 30, 255]])
+  equal(await page.evaluate(`fetch('picture/${marker.image}').then(async (r) => (await createImageBitmap(await r.blob())).width)`), 1)
+  equal((await call('logs', { source: 'simulator', contains: 'nao/existe.png' })).lines.length, 1)
+  if (process.env.SIM_SHOTS) writeFileSync(join(process.env.SIM_SHOTS, 'desenhos.jpg'), Buffer.from((await call('game_screenshot')).data, 'base64'))
 })
 await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {
   equal((await page.world()).scene.game, true)
