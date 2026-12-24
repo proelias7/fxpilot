@@ -9,11 +9,15 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ytd } from './ytd.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const exe = process.argv[2] ?? join(here, '../../target/debug', process.platform === 'win32' ? 'fxpilot.exe' : 'fxpilot')
 const dir = mkdtempSync(join(tmpdir(), 'fxpilot-sim-'))
 cpSync(join(here, 'server'), join(dir, 'server'), { recursive: true })
+// O recorte do minimapa que um HUD põe no lugar do jogo: aqui, só a metade de cima.
+mkdirSync(join(dir, 'server/resources/[demo]/painel/stream'))
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/recorte.ytd'), ytd('radarmasksm', 64, 32, (_x, y) => (y < 4 ? 255 : 0)))
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
@@ -669,6 +673,61 @@ await test('quem vai numa moto aparece nela', async () => {
   equal([bikes.length, bikes[0]?.riders.map(({ self }) => self)], [1, [true]])
   await lua('TaskLeaveVehicle(PlayerPedId(), bati, 16) Wait(1500) DeleteEntity(bati)')
 })
+await test('o minimapa: aparece no canto, e os scripts o escondem, movem, afastam, giram e recortam', async () => {
+  const radar = async () => (await pause(120), (await page.world()).radar)
+  const first = await radar()
+  const [hidden, rendering] = await lua('return { IsRadarHidden(), IsMinimapRendering() }')
+  equal([hidden, rendering, first.at.x < 0.01, first.at.y + first.at.h > 0.98, first.tilted, first.north], [false, 1, true, true, false, 1])
+  /** A cor média de uma faixa do canto, de 0 a 1 na altura do minimapa, com ele e sem ele. */
+  const color = (top) =>
+    page.evaluate(`(async () => {
+      const image = await createImageBitmap(await (await fetch(await __picture())).blob())
+      const g = new OffscreenCanvas(1, 1).getContext('2d')
+      g.drawImage(image, image.width * 0.03, image.height * (0.82 + 0.17 * ${top}), 8, 4, 0, 0, 1, 1)
+      return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+    })()`)
+  const far = (a, b) => Math.hypot(...a.map((value, i) => value - b[i])) > 20
+  const shown = [await color(0.2), await color(0.8)]
+  await lua('DisplayRadar(false)')
+  equal([await radar(), await lua('return { IsRadarHidden(), IsMinimapRendering() }')], [undefined, [1, false]])
+  const bare = [await color(0.2), await color(0.8)]
+  equal(shown.map((value, i) => far(value, bare[i])), [true, true])
+  // O recorte do servidor, que só deixa ver a metade de cima.
+  await lua("DisplayRadar(true) AddReplaceTexture('platform:/textures/graphics', 'radarmasksm', 'recorte', 'radarmasksm')")
+  equal((await radar()).mask, 'radarmasksm-64x32')
+  await color(0.2)
+  await pause(300)
+  equal([far(await color(0.2), bare[0]), far(await color(0.8), bare[1])], [true, false])
+  await lua("RemoveReplaceTexture('platform:/textures/graphics', 'radarmasksm')")
+
+  await lua('Block = true CreateThread(function() while Block do HideHudAndRadarThisFrame() Wait(0) end end)')
+  equal(await radar(), undefined)
+  await lua("Block = false SetMinimapComponentPosition('minimap', 'R', 'T', -0.01, 0.02, 0.15, 0.2) SetRadarZoom(1000) SetBlipAlpha(GetNorthRadarBlip(), 0) LockMinimapAngle(90)")
+  const moved = await radar()
+  equal([moved.at.x > 0.8, moved.at.y < 0.05, moved.width > first.width, moved.north, moved.heading], [true, true, true, 0, 90])
+  await lua("SetBigmapActive(true, false)")
+  const big = await radar()
+  equal([big.at.w > 0.3, big.width > moved.width, await lua('return IsBigmapActive()')], [true, true, 1])
+  await lua("SetBigmapActive(false, false) UnlockMinimapAngle() SetRadarZoom(0) SetBlipAlpha(GetNorthRadarBlip(), 255) SetMinimapComponentPosition('minimap', 'L', 'B', -0.0045, 0.002, 0.15, 0.188888)")
+
+  // Os blips: o de curto alcance some de longe, e o que o script só quer no mapa não entra.
+  const marks = async () => (await radar()).blips.filter(({ sprite }) => sprite === 361).map(({ short }) => short)
+  await lua(`local at = GetEntityCoords(PlayerPedId())
+    Marks = {}
+    for i, far in ipairs({ 20.0, 3000.0, 3000.0, 20.0 }) do
+      Marks[i] = AddBlipForCoord(at.x + far, at.y, at.z) SetBlipSprite(Marks[i], 361) SetBlipAsShortRange(Marks[i], i ~= 3)
+    end
+    SetBlipDisplay(Marks[4], 3)`)
+  equal([await marks(), await lua('return { IsBlipOnMinimap(Marks[1]), IsBlipOnMinimap(Marks[2]) }')], [[true, false], [1, false]])
+  await lua('for _, blip in ipairs(Marks) do RemoveBlip(blip) end')
+  // Dirigindo, ele deita. E cada player tem o seu.
+  const second = await open(2)
+  await lua('DisplayRadar(false)', { player: 2 })
+  await pause(120)
+  equal([(await second.world()).radar, (await radar()) !== undefined], [undefined, true])
+  second.close()
+  await lua('DisplayRadar(true)', { player: 2 })
+})
 await test('o servidor lê o que o client fez no veículo, e o blip dele aparece no client', async () => {
   const net = await lua("SetVehicleBodyHealth(kuruma, 640.0) SetVehicleDoorOpen(kuruma, 0, false, false) SetVehicleColours(kuruma, 12, 27) Wait(300) return VehToNet(kuruma)")
   const seen = await lua(
@@ -736,7 +795,7 @@ await test('o console da janela lê o log do emulador e manda o comando para ele
 })
 await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 500.0, 500.0, 30.0) SetEntityHeading(PlayerPedId(), 0.0) Wait(100) SetGameplayCamRelativeHeading(0.0)')
-  await lua('SetEntityCoords(PlayerPedId(), 501.5, 502.0, 30.0) Wait(500) TaskGoStraightToCoord(PlayerPedId(), 501.5, 512.0, 30.0, 1.0, -1, 0.0, 0.0)', { player: 2 })
+  await lua('SetEntityCoords(PlayerPedId(), 501.5, 502.0, 30.0) Wait(500) TaskGoStraightToCoord(PlayerPedId(), 501.5, 535.0, 30.0, 1.0, -1, 0.0, 0.0)', { player: 2 })
   const two = async () => (await page.world()).scene.actors.find(({ type, self }) => type === 'ped' && !self)
   // A cor da roupa diz quem é quem.
   equal([(await page.world()).scene.actors.find(({ self }) => self)?.player, (await two())?.player], [1, 2])

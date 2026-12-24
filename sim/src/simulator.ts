@@ -19,6 +19,7 @@ import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
 import { Database, readable } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap } from './geometry/map.ts'
+import { findMask } from './geometry/textures.ts'
 import { carryColors, type Entry, Log } from './log.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
@@ -329,7 +330,7 @@ export class Simulator {
     )
     const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
     const playerOf = (netId: number | undefined) => (netId === undefined ? number : [...this.#clients.values()].find((other) => other.player.netId === netId)?.number)
-    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf)
+    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
     const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
