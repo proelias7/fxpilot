@@ -1,6 +1,7 @@
 //! Backend da janela do fxpilot: entrega à interface o endereço do daemon e encaixa a janela do game.
 
 mod screen;
+mod usage;
 
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
@@ -974,6 +975,7 @@ pub fn run() {
         .manage(Drawing::default())
         .manage(Screens::default())
         .manage(ActionsReady::default())
+        .manage(usage::LastUsage::default())
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -986,6 +988,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             daemon_info,
+            usage::usage,
             preview_game,
             dock_game,
             undock_game,

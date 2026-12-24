@@ -220,11 +220,13 @@ async function watch(on) {
     }
     if (repaints > STILL) await wait(20)
     await nextFrame()
+    turns++
   }
 }
 
 /** Uma escolha dos botões da janela. */
-function change({ interfaces, follow, city, ratio: scale, console: opened }) {
+function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent }) {
+  if (spent) return void measure(spent)
   if (opened) __console(true)
   if (scale > 0) document.body.style.setProperty('--ratio', String((ratio = scale)))
   if (interfaces !== undefined) view.interfaces = interfaces
@@ -239,6 +241,45 @@ function change({ interfaces, follow, city, ratio: scale, console: opened }) {
   }
   document.body.classList.toggle('bare', !view.interfaces)
   tell({ type: 'view', view })
+}
+
+// O medidor de FPS, CPU e RAM. A janela do fxpilot manda a CPU e a RAM dele a cada poucos segundos (SimSlot.tsx).
+const meter = document.querySelector('#meter')
+/** Sem notícia da janela por tanto tempo, em ms, ninguém está vendo: ele some e para de contar. */
+const FORGOTTEN = 8000
+/** As voltas de `watch` desde a última conta: cada uma é um quadro do mundo. */
+let turns = 0
+let spent = {}
+let heard = 0
+
+async function measure(news) {
+  spent = news
+  heard = performance.now()
+  if (!meter.hidden) return
+  meter.hidden = false
+  while (performance.now() - heard < FORGOTTEN) {
+    const start = performance.now()
+    turns = 0
+    let ticks = 0
+    for (; performance.now() - start < 1000; ticks++) await nextFrame()
+    // Parado, ou com a loading screen, o mundo não é desenhado: vale o ritmo da página, que é o das interfaces.
+    const drawn = repaints > STILL || covered() || !watched ? ticks : Math.min(ticks, turns)
+    show(Math.round((drawn * 1000) / (performance.now() - start)))
+  }
+  meter.hidden = true
+}
+
+function show(fps) {
+  const parts = [['FPS', fps]]
+  if (spent.cpu != null) parts.push(['CPU', `${Math.round(spent.cpu)}%`])
+  if (spent.memory_mb) parts.push(['RAM', `${(spent.memory_mb / 1024).toFixed(1)} GB`])
+  meter.replaceChildren(...parts.map(([name, value]) => {
+    const part = document.createElement('span')
+    const label = document.createElement('b')
+    label.textContent = name
+    part.append(label, String(value))
+    return part
+  }))
 }
 
 let pressed
