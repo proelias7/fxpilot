@@ -109,9 +109,9 @@ export const dockGame = (player: Player, rect: Rect) => invoke<void>("dock_game"
 export const previewGame = (player: Player, rect: Rect) => invoke<boolean>("preview_game", { player, rect });
 export const undockGame = (player: Player) => invoke<void>("undock_game", { player });
 /** Encaixa a janela da tela simulada na área do palco; `focus` dá o teclado a ela. */
-export const dockScreen = (screen: number, rect: Rect, focus: boolean) => invoke<void>("dock_screen", { screen, rect, focus });
-export const undockScreen = (screen: number) => invoke<void>("undock_screen", { screen });
-/** Põe os ícones Control e Draw por cima do game encaixado. */
+export const dockScreen = (player: Player, screen: number, rect: Rect, focus: boolean) => invoke<void>("dock_screen", { player, screen, rect, focus });
+export const undockScreen = (player: Player, screen: number) => invoke<void>("undock_screen", { player, screen });
+/** Põe os ícones Control e Draw por cima do game encaixado; na tela do emulador, só o Draw. */
 export const openActions = (player: Player) => invoke<void>("open_actions", { player });
 export const actionsReady = (player: Player) => invoke<void>("actions_ready", { player });
 export const controlGame = (player: Player) => invoke<void>("control_game", { player });

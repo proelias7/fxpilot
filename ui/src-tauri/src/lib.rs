@@ -474,6 +474,9 @@ fn control_game(window: WebviewWindow, dock: State<Dock>, player: Player) -> Res
 /// Tamanho da janela dos ícones e distância até o canto do game, em pixels lógicos. A largura sobra para o
 /// lembrete de como sair do Control.
 const ACTIONS_SIZE: (f64, f64) = (230.0, 36.0);
+/// Na tela do emulador só há o Draw, e a sobra da largura tiraria dela os cliques. A página esconde o Control
+/// quando a janela é estreita assim (app.css).
+const SCREEN_ACTIONS_WIDTH: f64 = 36.0;
 const ACTIONS_MARGIN: f64 = 8.0;
 
 /// Jogadores cuja janela de ícones já pintou: antes disso ela apareceria vazia.
@@ -532,13 +535,24 @@ fn actions_ready(app: AppHandle, ready: State<ActionsReady>, player: Player) {
     show_actions(&app);
 }
 
-/// Mostra os ícones de todo game encaixado.
+/// O que está no palco no lugar do jogador: a tela do emulador ou o game encaixado.
+fn on_stage(app: &AppHandle, player: Player) -> Option<HWND> {
+    let screen = app.state::<Screens>().0.lock().unwrap()[player as usize];
+    let window = screen.or_else(|| app.state::<Dock>().of(player).lock().unwrap().as_ref().map(|o| o.hwnd))?;
+    Some(HWND(window as *mut _))
+}
+
+fn is_emulated(app: &AppHandle, player: Player) -> bool {
+    app.state::<Screens>().0.lock().unwrap()[player as usize].is_some()
+}
+
+/// Mostra os ícones de tudo o que está no palco.
 fn show_actions(app: &AppHandle) {
     for player in Player::ALL {
-        let Some(game) = app.state::<Dock>().of(player).lock().unwrap().as_ref().map(|o| o.hwnd) else { continue };
+        let Some(game) = on_stage(app, player) else { continue };
         let mut r = RECT::default();
-        if unsafe { GetWindowRect(HWND(game as *mut _), &mut r) }.is_ok() {
-            place_actions(app, player, HWND(game as *mut _), &r);
+        if unsafe { GetWindowRect(game, &mut r) }.is_ok() {
+            place_actions(app, player, game, &r);
         }
     }
 }
@@ -564,12 +578,14 @@ fn place_actions(app: &AppHandle, player: Player, game: HWND, rect: &RECT) {
     let scale = main.scale_factor().unwrap_or(1.0);
     let px = |logical: f64| (logical * scale).round() as i32;
     let margin = px(ACTIONS_MARGIN);
-    let width = px(ACTIONS_SIZE.0).min(rect.right - rect.left - 2 * margin);
+    let emulated = is_emulated(app, player);
+    let width = px(if emulated { SCREEN_ACTIONS_WIDTH } else { ACTIONS_SIZE.0 }).min(rect.right - rect.left - 2 * margin);
     let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW;
     unsafe {
         let _ = SetWindowPos(actions, None, rect.left + margin, rect.top + margin, width, px(ACTIONS_SIZE.1), flags);
-        // Durante o Control eles já estão acima de tudo (`lock_actions`).
-        if GetWindowLongPtrW(game, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0 {
+        // Durante o Control eles já estão acima de tudo (`lock_actions`). A tela do emulador é filha da janela
+        // principal, dona dos ícones: eles já ficam acima dela.
+        if !emulated && GetWindowLongPtrW(game, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0 {
             raise_over(actions, game);
         }
     }
@@ -688,8 +704,8 @@ fn place_overlays(window: &WebviewWindow, player: Player, game: HWND, rect: &Rec
 /// Começa um desenho: congela a imagem do game e avisa a janela "draw", que aparece (`show_drawing`)
 /// depois de pintar essa imagem.
 #[tauri::command]
-fn start_drawing(window: WebviewWindow, dock: State<Dock>, drawing: State<Drawing>, player: Player) -> Result<(), String> {
-    let game = dock.of(player).lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
+fn start_drawing(window: WebviewWindow, drawing: State<Drawing>, player: Player) -> Result<(), String> {
+    let game = on_stage(window.app_handle(), player).ok_or("the game is not docked")?;
     let mut state = drawing.0.lock().unwrap();
     if state.is_some() {
         return Err("a drawing is already open".into());
@@ -702,7 +718,7 @@ fn start_drawing(window: WebviewWindow, dock: State<Dock>, drawing: State<Drawin
     let frame = unsafe {
         let _ = DwmFlush();
         let _ = DwmFlush();
-        GetWindowRect(HWND(game as *mut _), &mut r).map_err(|e| e.to_string()).and_then(|()| capture(&r))
+        GetWindowRect(game, &mut r).map_err(|e| e.to_string()).and_then(|()| capture(&r))
     };
     let frame = match frame {
         Ok(frame) => frame,
@@ -725,15 +741,15 @@ fn drawing_frame(drawing: State<Drawing>) -> Result<tauri::ipc::Response, String
 
 /// Mostra a janela de desenho sobre o game e dá o foco a ela, para os atalhos e o texto.
 #[tauri::command]
-fn show_drawing(window: WebviewWindow, dock: State<Dock>, drawing: State<Drawing>) -> Result<(), String> {
+fn show_drawing(window: WebviewWindow, drawing: State<Drawing>) -> Result<(), String> {
     let main = window.app_handle().get_webview_window("main").ok_or("main window not found")?;
     let player = drawing.0.lock().unwrap().as_ref().ok_or("no drawing open")?.player;
-    let game = dock.of(player).lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
+    let game = on_stage(window.app_handle(), player).ok_or("the game is not docked")?;
     let owner = main.hwnd().map_err(|e| e.to_string())?.0 as isize;
     let draw = HWND(window.hwnd().map_err(|e| e.to_string())?.0 as *mut _);
     unsafe {
         let mut r = RECT::default();
-        GetWindowRect(HWND(game as *mut _), &mut r).map_err(|e| e.to_string())?;
+        GetWindowRect(game, &mut r).map_err(|e| e.to_string())?;
         // Dono = a janela principal, e não o game: se o FiveM fechar, o Windows levaria esta janela junto.
         SetWindowLongPtrW(draw, GWLP_HWNDPARENT, owner);
         SetWindowPos(draw, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE).map_err(|e| e.to_string())?;
@@ -778,33 +794,59 @@ fn undock_game(app: AppHandle, player: Player) {
     restore(&app, player);
 }
 
-/// As telas do simulador que estão no palco: uma por jogador.
+/// A tela do emulador que está no palco, de cada jogador.
 #[derive(Default)]
-struct Screens(Mutex<Vec<isize>>);
+struct Screens(Mutex<[Option<isize>; 2]>);
 
 /// Encaixa a tela de um jogador simulado (`rect` a partir da área interna, em pixels físicos).
 #[tauri::command]
-fn dock_screen(window: WebviewWindow, screens: State<Screens>, screen: isize, rect: Rect, focus: bool) -> Result<(), String> {
+fn dock_screen(
+    window: WebviewWindow,
+    screens: State<Screens>,
+    player: Player,
+    screen: isize,
+    rect: Rect,
+    focus: bool,
+) -> Result<(), String> {
     let app = HWND(window.hwnd().map_err(|e| e.to_string())?.0 as *mut _);
     // Com outra janela em uso, o teclado fica nela.
     let focus = focus && unsafe { GetForegroundWindow() } == app;
     screen::dock(app, HWND(screen as *mut _), [rect.x, rect.y, rect.width, rect.height], focus)?;
-    let mut docked = screens.0.lock().unwrap();
-    if !docked.contains(&screen) {
-        docked.push(screen);
-    }
+    screens.0.lock().unwrap()[player as usize] = Some(screen);
+    follow_screens(&window);
     Ok(())
 }
 
+/// Leva os ícones e o desenho para cima das telas do emulador. Elas são filhas da janela principal e andam
+/// sozinhas com ela; o que fica por cima, não.
+fn follow_screens(window: &WebviewWindow) {
+    for player in Player::ALL {
+        let Some(screen) = window.state::<Screens>().0.lock().unwrap()[player as usize] else { continue };
+        let screen = HWND(screen as *mut _);
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(screen, &mut r) }.is_ok() {
+            place_overlays(window, player, screen, &Rect { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top });
+        }
+    }
+}
+
 #[tauri::command]
-fn undock_screen(screens: State<Screens>, screen: isize) {
-    screens.0.lock().unwrap().retain(|s| *s != screen);
+fn undock_screen(app: AppHandle, player: Player, screen: isize) {
+    // Se o jogador já tem outra tela no palco, os ícones e o desenho são dela.
+    let last = app.state::<Screens>().0.lock().unwrap()[player as usize].take_if(|s| *s == screen).is_some();
+    if last {
+        // Um desenho em andamento perde o lugar.
+        if app.state::<Drawing>().0.lock().unwrap().as_ref().is_some_and(|d| d.player == player) {
+            close_drawing(&app, DrawingEnded::default());
+        }
+        hide_actions(&app, player);
+    }
     screen::undock(HWND(screen as *mut _));
 }
 
 /// Solta todas as telas: como filhas da janela, morreriam com ela.
 fn undock_screens(app: &AppHandle) {
-    for screen in std::mem::take(&mut *app.state::<Screens>().0.lock().unwrap()) {
+    for screen in std::mem::take(&mut *app.state::<Screens>().0.lock().unwrap()).into_iter().flatten() {
         screen::undock(HWND(screen as *mut _));
     }
 }
@@ -918,6 +960,12 @@ pub fn run() {
                 && let WindowEvent::CloseRequested { api, .. } = event
             {
                 api.prevent_close();
+            }
+            if window.label() == "main"
+                && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
+                && let Some(main) = window.app_handle().get_webview_window("main")
+            {
+                follow_screens(&main);
             }
             // Fechar o fxpilot não pode levar o game junto. As janelas por cima dele fecham junto com a principal.
             if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {

@@ -580,6 +580,13 @@ html[data-view] #root {
   transition: opacity 150ms, background-color 150ms;
 }
 
+/* Sobre a tela do emulador (SCREEN_ACTIONS_WIDTH em lib.rs): lá não há Control. */
+@media (max-width: 60px) {
+  .overlay-actions button:first-child {
+    display: none;
+  }
+}
+
 .overlay-actions button:hover,
 .overlay-actions button:focus-visible {
   background: rgba(13, 15, 20, 0.45);

@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, setSimView, undockScreen } from "./api";
+import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, openActions, setSimView, undockScreen } from "./api";
 
 /** O maior 16:9 que cabe na área, em pixels da tela. */
 function rectOf(area: HTMLElement): Rect {
@@ -76,19 +76,21 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
       const rect = rectOf(area);
       if (JSON.stringify(rect) === last || rect.width < 1) return;
       last = JSON.stringify(rect);
-      dockScreen(hosted, rect, keyboard.current).catch(() => (last = ""));
+      dockScreen(player, hosted, rect, keyboard.current).catch(() => (last = ""));
       keyboard.current = false;
     });
     place();
+    // O ícone Draw por cima da tela; ao soltá-la, o backend o esconde.
+    openActions(player).catch((e) => onNotice(String(e?.message ?? e), true));
     void setSimView(player, { ratio: window.devicePixelRatio }).catch(() => {});
     const observer = new ResizeObserver(place);
     observer.observe(area);
     return () => {
       placeRef.current = () => {};
       observer.disconnect();
-      void undockScreen(hosted);
+      void undockScreen(player, hosted);
     };
-  }, [hosted, player]);
+  }, [hosted, player, onNotice]);
 
   const choose = (view: Partial<SimView> & { city?: true }) => void setSimView(player, view).catch((e) => onNotice(String(e.message ?? e), true));
   const place = screen && `${[screen.x, screen.y, screen.z].map((n) => n.toFixed(2)).join(", ")}, ${screen.heading.toFixed(0)}°`;

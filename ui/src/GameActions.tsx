@@ -5,7 +5,8 @@ import { Player, actionsReady, controlGame, startDrawing } from "./api";
 /**
  * Conteúdo das janelas "actions-1" e "actions-2", que o backend mantém no canto superior esquerdo do game
  * encaixado: Control entrega teclado e mouse ao game, Draw congela a imagem dele para desenhar por cima.
- * Durante o Control os cliques atravessam a janela, e ela só lembra como sair.
+ * Durante o Control os cliques atravessam a janela, e ela só lembra como sair. Na tela do emulador o clique já
+ * controla o jogador: a janela vem estreita e só cabe o Draw (app.css).
  */
 export default function GameActions({ player }: { player: Player }) {
   const [controlling, setControlling] = useState(false);
