@@ -479,7 +479,11 @@ impl ServerHandler for Fxdev {
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         let own = request.name == "user_drawing";
         let ct = context.ct.clone();
-        let mut response = self.tool_router.call(ToolCallContext::new(self, request, context)).await?;
+        // Antes e depois: uma tool pode demorar.
+        self.daemon.mark_used().await;
+        let called = self.tool_router.call(ToolCallContext::new(self, request, context)).await;
+        self.daemon.mark_used().await;
+        let mut response = called?;
         if let CallToolResponse::Complete(result) = &mut response
             && !own
             && result.is_error != Some(true)

@@ -21,6 +21,20 @@ function daemon(): Promise<Info> {
   return info;
 }
 
+/** Segura uma conexão com o daemon enquanto a janela existir. Quando ela cai, o emulador para, e o daemon sai depois se ninguém mais o usar (src/idle.rs). */
+export async function keepAlive(): Promise<never> {
+  for (;;) {
+    try {
+      const { url, token } = await daemon();
+      const reader = (await fetch(`${url}/window`, { headers: { "x-fxpilot-token": token } })).body!.getReader();
+      while (!(await reader.read()).done);
+    } catch {
+      // Daemon fora do ar: o aviso vem do status.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
+
 let restarting = false;
 /** Esquece o endereço do daemon: a próxima chamada passa pelo backend, que sobe o daemon se ele caiu. Não vale durante a atualização, que o derruba de propósito. */
 export const reviveDaemon = () => {

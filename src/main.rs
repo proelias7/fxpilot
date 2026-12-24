@@ -9,6 +9,7 @@ mod daemon;
 mod db;
 mod drawing;
 mod game;
+mod idle;
 mod launch;
 mod logbuf;
 mod mariadb;

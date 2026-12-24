@@ -21,7 +21,7 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 - **Client actions:** the core talks to the FiveM NUI DevTools (`localhost:13172`) and calls a bridge NUI callback. It does not go through the server; about 10 ms per call.
 - **Server Lua:** bridge HTTP route at `http://127.0.0.1:30120/agent_bridge/`, guarded by a token and restricted to `127.0.0.1` and `server_mode "development"`. About 50 ms.
 - **NUI:** clicks, keys and DOM reads go through DevTools, without moving the cursor.
-- **Daemon:** resident process that owns the database and any FXServer it starts. It exposes a local API (`daemon.listen`) used by the MCP and the interface. The MCP starts it on its own when needed. The daemon and the window are started through Explorer with shortcuts written next to `fxpilot.toml` (`fxpilot-daemon.lnk`, `fxpilot-ui.lnk`), so they survive the Claude app updating or closing.
+- **Daemon:** resident process that owns the database and any FXServer it starts. It exposes a local API (`daemon.listen`) used by the MCP and the interface. The MCP starts it on its own when needed. It leaves by itself after 10 minutes with no window open, no agent using it and nothing of yours to look after (the database or server it started, or an open FiveM). The daemon and the window are started through Explorer with shortcuts written next to `fxpilot.toml` (`fxpilot-daemon.lnk`, `fxpilot-ui.lnk`), so they survive the Claude app updating or closing.
 - **Server logs:** complete when fxpilot starts the server (process output, also written to `logs/server.log`). With a server started elsewhere, only what the bridge captured since it came up.
 
 ## Claude Code plugin (recommended)
@@ -396,6 +396,8 @@ What it does:
 - Checks coordinates. `coords_check` says whether a ped fits at a position, whether it is inside a wall, under the ground or in the air, and the nearest free spot. Where no resource brings a map it answers `unknown`, never free: the GTA base map is not read.
 - Skips waiting: while a call waits on the game (`Wait`, `go_to`, `wait_until`) and nothing else is going on, its clock runs as fast as the machine allows.
 - Keeps the database in memory, starting from a copy of the real one made at every start. The real database is only read; if it is stopped, fxpilot starts it for the copy and stops it again. The copy stays in `.sim/database.sql`, next to `fxpilot.toml`, and holds the same data as your database, so do not share it. To always start from the same data, point `sim.seed` at a `db_snapshot`. Your server folder is only read.
+
+It does not stay behind: closing the fxpilot window stops the emulator and the screen of each player, unless an agent used it in the last two minutes. An agent can also use it with no window; it then stops 10 minutes after the last tool call. Player 2 is always a new account, with its own license, so it sees its own characters.
 
 What it does not do: the base map of GTA V and its roads, physics, traffic, sound and 3D images. An animation or scene counts as playing, always for one second, but moves nobody. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and are listed in the `simulator` log. Check the work in the real game before calling it done.
 

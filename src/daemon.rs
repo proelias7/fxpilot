@@ -6,6 +6,7 @@ use crate::cli;
 use crate::config::Config;
 use crate::drawing::{self, Drawings};
 use crate::game::LogSource;
+use crate::idle::{self, Use, Windows};
 use crate::logbuf::clean;
 use crate::players::{Player, Players};
 use crate::proc::NoWindow;
@@ -14,6 +15,7 @@ use crate::sim::Env;
 use crate::supervisor::Supervisor;
 use crate::updater::Updater;
 use anyhow::{Context, Result};
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -24,7 +26,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tower_http::cors::CorsLayer;
 
 /// Um desenho leva a tela inteira em base64: passa dos 2 MB padrão do axum.
@@ -43,8 +45,11 @@ struct App {
     mode: Mutex<Env>,
     /// Se o daemon já leu quem é o player que está no servidor de verdade: uma vez por entrada.
     identity: Mutex<bool>,
-    /// Arquivo de descoberta gravado na partida, apagado no `/shutdown`.
+    /// Arquivo de descoberta gravado na partida, apagado ao sair.
     discovery: OnceLock<PathBuf>,
+    windows: Arc<Windows>,
+    /// O último pedido que não é só uma conversa perguntando se há desenho para ela.
+    asked: Mutex<Instant>,
 }
 
 impl App {
@@ -59,6 +64,8 @@ impl App {
             mode: Mutex::new(saved_mode(&cfg)),
             identity: Mutex::new(false),
             discovery: OnceLock::new(),
+            windows: Arc::default(),
+            asked: Mutex::new(Instant::now()),
             cfg,
         })
     }
@@ -68,6 +75,18 @@ impl App {
             Env::Game => &self.game,
             Env::Sim => &self.sim,
         }
+    }
+
+    /// Sai do ar. Um emulador que ainda esteja de pé cai junto.
+    fn exit(&self) -> ! {
+        if let Some(path) = self.discovery.get() {
+            let _ = std::fs::remove_file(path);
+        }
+        std::process::exit(0)
+    }
+
+    fn usage(&self) -> Use {
+        Use { window: self.windows.since(), agent: idle::since_used(&self.cfg.dir), daemon: self.asked.lock().unwrap().elapsed() }
     }
 
     /// Troca o modo da janela, que o lê no `/status`. Não inicia nem para nada.
@@ -81,6 +100,8 @@ impl App {
     }
 }
 
+/// Quanto esperar para tentar de novo o que não parou.
+const QUIET_RETRY: Duration = Duration::from_secs(60);
 const MODE_FILE: &str = ".sim/mode";
 
 fn mode_name(mode: Env) -> &'static str {
@@ -165,6 +186,9 @@ fn reply(result: Result<Value>) -> Response {
 async fn auth(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     // O preflight de CORS não carrega o header.
     if req.method() == Method::OPTIONS || req.headers().get("x-fxpilot-token").is_some_and(|t| t.as_bytes() == app.token.as_bytes()) {
+        if req.uri().path() != "/agent/poll" {
+            *app.asked.lock().unwrap() = Instant::now();
+        }
         return next.run(req).await;
     }
     StatusCode::FORBIDDEN.into_response()
@@ -177,14 +201,45 @@ async fn version() -> Response {
 
 /// Encerra o daemon (usado pelo MCP quando a versão dele mudou). Responde antes de sair.
 async fn shutdown(State(app): State<Arc<App>>) -> Response {
-    if let Some(path) = app.discovery.get() {
-        let _ = std::fs::remove_file(path);
-    }
-    tokio::spawn(async {
+    tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        std::process::exit(0);
+        app.exit()
     });
     Json(json!({ "ok": true })).into_response()
+}
+
+/// A janela do fxpilot segura esta resposta enquanto existir. Ela nunca termina: um byte de vez em quando mostra a
+/// queda de uma janela que não se despediu.
+async fn window(State(app): State<Arc<App>>) -> Response {
+    struct Open(Arc<Windows>);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.0.closed();
+        }
+    }
+    app.windows.opened();
+    let beats = futures_util::stream::unfold(Open(app.windows.clone()), |open| async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        Some((Ok::<_, std::convert::Infallible>("\n"), open))
+    });
+    Body::from_stream(beats).into_response()
+}
+
+/// Para o que ninguém usa mais (ver idle.rs).
+async fn tidy(app: Arc<App>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if app.usage().emulator_done()
+            && let Err(e) = app.sup.sim.stop().await
+        {
+            eprintln!("fxpilot: não parei o emulador sem uso: {e:#}");
+            tokio::time::sleep(QUIET_RETRY).await;
+        }
+        if app.usage().daemon_done() && !app.sup.busy().await {
+            eprintln!("fxpilot: sem uso, o daemon saiu");
+            app.exit();
+        }
+    }
 }
 
 async fn status(State(app): State<Arc<App>>) -> Response {
@@ -393,6 +448,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/status", get(status))
         .route("/version", get(version))
         .route("/shutdown", post(shutdown))
+        .route("/window", get(window))
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
         .route("/sim/screen", get(sim_screen))
@@ -461,6 +517,7 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&cfg.daemon.listen).await.with_context(|| format!("não abri {}", cfg.daemon.listen))?;
     eprintln!("fxpilot daemon em http://{}", cfg.daemon.listen);
     publish(&app, &listener);
+    tokio::spawn(tidy(app));
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -522,6 +579,11 @@ impl DaemonClient {
 
     pub async fn drawings(&self) -> Drawings {
         Drawings::new(&self.access().await.config_dir)
+    }
+
+    /// Um agente está usando o fxpilot agora.
+    pub async fn mark_used(&self) {
+        idle::mark_used(&self.access().await.config_dir);
     }
 
     /// Registra este processo como conversa à espera e busca a mensagem dele. None = sem daemon que responda;
@@ -1028,6 +1090,8 @@ mod tests {
             mode: Mutex::new(Env::Sim),
             identity: Mutex::new(false),
             discovery: OnceLock::new(),
+            windows: Arc::default(),
+            asked: Mutex::new(Instant::now()),
         });
         let router =
             Router::new().route("/status", get(|| async { "{}" })).layer(middleware::from_fn_with_state(app.clone(), auth)).with_state(app);

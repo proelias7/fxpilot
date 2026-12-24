@@ -4,7 +4,7 @@
 use crate::bridge::{Bridge, FILES};
 use crate::config::Config;
 use crate::players::Player;
-use crate::proc::NoWindow;
+use crate::proc::{NoWindow, tie};
 use crate::supervisor::port_open;
 use anyhow::{Context, Result, bail};
 use rmcp::schemars::{self, JsonSchema};
@@ -179,6 +179,7 @@ impl Simulator {
             .no_window()
             .spawn()
             .with_context(|| format!("não rodei {}: o emulador precisa do Node 22 ou mais novo (sim.node)", self.cfg.sim.node.display()))?;
+        tie(&child);
         child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings(&seed)?).as_bytes()).await?;
         let mut line = String::new();
         let mut out = BufReader::new(child.stdout.take().unwrap());

@@ -119,6 +119,13 @@ impl Supervisor {
         }))
     }
 
+    /// Há algo que dependa do daemon: um processo dele ou um FiveM aberto, que ele devolve ao normal no fim.
+    pub async fn busy(&self) -> bool {
+        let Ok(status) = self.status().await else { return false };
+        ["db", "server"].iter().any(|name| status[name]["owned"] == true)
+            || ["client", "client2", "sim"].iter().any(|name| status[name]["running"] == true)
+    }
+
     async fn start_db(&self) -> Result<&'static str> {
         let addr = self.db_addr()?;
         if port_open(&addr).await {
