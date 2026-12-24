@@ -359,19 +359,28 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 `game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs. When the last step is `nui_click`, `nui_key` or `command`, it also waits up to `settle_ms` (default 1000, 0 turns it off) for the interface to react and returns it in `screen`: the new `nui_snapshot`, the interfaces that opened or closed, or a note that nothing changed. The standalone `nui_click` and `nui_key` do the same, so the agent does not need a second call to see the result.
 
-## Simulator: test without the game
+## Headless and Game modes
 
-Every game, NUI, server, log and database tool takes `env`: `"game"` (default, the real FiveM) or `"sim"`. The simulator runs the resources of `server.dir` in a fake server with fake clients, with no FiveM, FXServer or MariaDB, and it stays up between calls.
+fxpilot has two modes. The agent picks one by context and prefers Headless; the window follows its choice, and you can switch at the top of the sidebar. Switching starts and stops nothing.
+
+| Mode | `env` | What runs | Use it for |
+|---|---|---|---|
+| **Headless** | `"sim"` (default) | A simulated server (**Server**) with a player inside it (**Simulator**). No FiveM, FXServer or MariaDB | Logic, events, commands, NUI and database |
+| **Game** | `"game"` | The real database, FXServer and FiveM, with player 2 | Physics, vehicles, animations, visuals and the GTA map |
+
+### Headless: test without the game
+
+Every game, NUI, server, log and database tool takes `env`, and acts on the simulator without it. The simulator runs the resources of `server.dir` in a fake server with fake clients, with no FiveM, FXServer or MariaDB, and it stays up between calls.
 
 ```json
-{"env": "sim", "steps": [
+{"steps": [
   {"do": "command", "command": "painel"},
   {"do": "nui_click", "resource": "painel", "text": "Sacar"}
 ]}
 ```
 
-1. `game_connect` with `{"env": "sim"}` starts it and joins. `player: 2` joins a second player.
-2. Use the same tools you would use on the game, with `env: "sim"`.
+1. `game_connect` starts it and joins. `player: 2` joins a second player.
+2. Use the same tools you would use on the game. For the real one, pass `env: "game"`.
 3. After editing a script, `server_command` with `restart <resource>` reads it from disk again.
 4. `env_control` with `target: sim` starts, stops or restarts it. It is not part of `all`.
 
@@ -383,7 +392,7 @@ What it does:
 - Draws the place from above in 2D. `game_screenshot` returns that plan, and the fxpilot window shows it live while the simulator is running, over the drawn map of Los Santos: **City** shows the whole map with every player, vehicle and blip, **Follow** goes back to the player. The drawing is only a background and says nothing about collision. Its tiles are downloaded from [gtav-map-tiles](https://github.com/VIRUXE/gtav-map-tiles) as you look at them and kept in `~/.fxpilot/map`; the artwork belongs to Rockstar Games. Offline, the plan has no background.
 - Checks coordinates. `coords_check` says whether a ped fits at a position, whether it is inside a wall, under the ground or in the air, and the nearest free spot. Where no resource brings a map it answers `unknown`, never free: the GTA base map is not read.
 - Skips waiting: while a call waits on the game (`Wait`, `go_to`, `wait_until`) and nothing else is going on, its clock runs as fast as the machine allows.
-- Keeps the database in memory, starting from the `.sql` files of the resources, or from a snapshot (`sim.seed`). It never touches the real one, and your server folder is only read.
+- Keeps the database in memory, starting from a copy of the real one made at every start. The real database is only read; if it is stopped, fxpilot starts it for the copy and stops it again. The copy stays in `.sim/database.sql`, next to `fxpilot.toml`, and holds the same data as your database, so do not share it. To always start from the same data, point `sim.seed` at a `db_snapshot`. Your server folder is only read.
 
 What it does not do: the base map of GTA V, physics, traffic, animations and 3D images. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and say so in the client log. Check the work in the real game before calling it done.
 

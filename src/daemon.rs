@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
 
@@ -43,6 +43,8 @@ struct App {
     agents: Agents,
     /// Modo segundo plano: o game fica minimizado depois de entrar no servidor.
     background: AtomicBool,
+    /// Modo da janela: Headless (simulador) ou Jogo.
+    mode: Mutex<Env>,
     /// Arquivo de descoberta gravado na partida, apagado no `/shutdown`.
     discovery: OnceLock<PathBuf>,
 }
@@ -57,6 +59,7 @@ impl App {
             updater,
             agents: Agents::default(),
             background: AtomicBool::new(cfg.client.background),
+            mode: Mutex::new(saved_mode(&cfg)),
             discovery: OnceLock::new(),
             cfg,
         })
@@ -83,11 +86,46 @@ impl App {
             Env::Sim => &self.sim,
         }
     }
+
+    /// Troca o modo da janela, que o lê no `/status`. Não inicia nem para nada.
+    fn set_mode(&self, mode: Env) {
+        *self.mode.lock().unwrap() = mode;
+        let name = if mode == Env::Game { "game" } else { "headless" };
+        let file = self.cfg.dir.join(MODE_FILE);
+        if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|()| std::fs::write(&file, name)) {
+            eprintln!("fxpilot: não guardei o modo da janela: {e}");
+        }
+    }
+}
+
+const MODE_FILE: &str = ".sim/mode";
+
+/// O modo da última vez; sem nenhum, Headless.
+fn saved_mode(cfg: &Config) -> Env {
+    match std::fs::read_to_string(cfg.dir.join(MODE_FILE)) {
+        Ok(name) if name.trim() == "game" => Env::Game,
+        _ => Env::Sim,
+    }
+}
+
+/// O modo de quem inicia `target`: a janela acompanha o ambiente que o agente escolheu.
+/// Parar não troca, e o banco sozinho serve aos dois.
+fn mode_for(target: &str, action: &str) -> Option<Env> {
+    match (target, action) {
+        (_, "stop") | ("db", _) => None,
+        ("sim", _) => Some(Env::Sim),
+        _ => Some(Env::Game),
+    }
+}
+
+/// Nas rotas, sem `env` é o ambiente de verdade.
+fn real() -> Env {
+    Env::Game
 }
 
 #[derive(Deserialize)]
 struct LogQuery {
-    #[serde(default)]
+    #[serde(default = "real")]
     env: Env,
     since: Option<u64>,
     contains: Option<String>,
@@ -126,7 +164,7 @@ struct ResultBody {
 struct PlayerQuery {
     #[serde(default)]
     player: Player,
-    #[serde(default)]
+    #[serde(default = "real")]
     env: Env,
 }
 
@@ -167,6 +205,7 @@ async fn status(State(app): State<Arc<App>>) -> Response {
     if let Ok(s) = &mut status {
         s["version"] = env!("CARGO_PKG_VERSION").into();
         s["background"] = app.background.load(Ordering::Relaxed).into();
+        s["mode"] = if *app.mode.lock().unwrap() == Env::Game { "game" } else { "headless" }.into();
         // Durante o carregamento só existem a página raiz e a tela de loading. A interface espera
         // este sinal para encaixar o game: mexer na janela dele antes disso trava o carregamento.
         for player in Player::ALL {
@@ -186,6 +225,9 @@ async fn status(State(app): State<Arc<App>>) -> Response {
 }
 
 async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(String, String)>) -> Response {
+    if let Some(mode) = mode_for(&target, &action) {
+        app.set_mode(mode);
+    }
     reply(app.sup.control(&target, &action).await)
 }
 
@@ -219,6 +261,17 @@ async fn background(State(app): State<Arc<App>>, Path(mode): Path<String>) -> Re
     Json(json!({ "background": on, "minimized": minimized })).into_response()
 }
 
+/// Troca o modo da janela: `headless` ou `game`.
+async fn set_mode(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response {
+    let mode = match name.as_str() {
+        "headless" => Env::Sim,
+        "game" => Env::Game,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    app.set_mode(mode);
+    Json(json!({ "mode": name })).into_response()
+}
+
 /// Passa a vigiar o perfil leve aplicado por um processo que já vai sair (comando `call`).
 async fn watch_profile(State(app): State<Arc<App>>) -> Response {
     crate::profile::restore_if_closed(&app.cfg).await;
@@ -243,9 +296,17 @@ async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
     }
 }
 
-/// Botão "Join" da interface: põe o player no simulador que já está no ar.
+/// Põe o player no simulador, subindo-o se preciso.
 async fn sim_connect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
+    app.set_mode(Env::Sim);
+    if let Err(e) = app.sup.start_sim().await {
+        return reply(Err(e));
+    }
     reply(app.sup.sim.connect(q.player).await)
+}
+
+async fn sim_disconnect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
+    reply(app.sup.sim.disconnect(q.player).await)
 }
 
 /// Comando no console do servidor; `?env=sim` vai para o simulado.
@@ -353,6 +414,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/logs/{source}", get(logs))
         .route("/sim/world", get(sim_world))
         .route("/sim/connect", post(sim_connect))
+        .route("/sim/disconnect", post(sim_disconnect))
+        .route("/mode/{name}", post(set_mode))
         .route("/map/{zoom}/{x}/{y}", get(map_tile))
         .route("/command", post(command))
         .route("/db-editor", post(db_editor))
@@ -692,6 +755,12 @@ impl DaemonClient {
         self.send(self.http.post(format!("http://{}/background/{mode}", self.cfg.daemon.listen))).await
     }
 
+    /// Modo da janela: `headless` ou `game`.
+    pub async fn set_mode(&self, mode: &str) -> Result<()> {
+        self.ensure().await?;
+        self.send(self.http.post(format!("http://{}/mode/{mode}", self.cfg.daemon.listen))).await.map(drop)
+    }
+
     /// Entrega ao daemon a restauração do perfil leve; um daemon que sobe agora já faz isso na partida.
     pub async fn watch_profile(&self) -> Result<()> {
         self.ensure().await?;
@@ -939,6 +1008,17 @@ mod tests {
     }
 
     #[test]
+    fn a_janela_acompanha_quem_foi_iniciado() {
+        assert_eq!(mode_for("sim", "start"), Some(Env::Sim));
+        for target in ["server", "client", "client2", "all"] {
+            assert_eq!(mode_for(target, "restart"), Some(Env::Game));
+            assert_eq!(mode_for(target, "stop"), None);
+        }
+        assert_eq!(mode_for("db", "start"), None);
+        assert_eq!(mode_for("sim", "stop"), None);
+    }
+
+    #[test]
     fn argumentos_do_atalho_do_daemon() {
         let config = std::path::Path::new(r"D:\meu servidor\fxpilot.toml");
         assert_eq!(daemon_args(config, false), r#"--config "D:\meu servidor\fxpilot.toml" daemon --detached"#);
@@ -991,6 +1071,7 @@ mod tests {
             updater: Updater::new(&cfg),
             agents: Agents::default(),
             background: AtomicBool::new(cfg.client.background),
+            mode: Mutex::new(Env::Sim),
             discovery: OnceLock::new(),
         });
         let router =

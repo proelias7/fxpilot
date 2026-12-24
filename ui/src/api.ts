@@ -49,8 +49,10 @@ export type ProcState = { running: boolean; owned: boolean };
 /** `problem`: por que o FiveM aberto não chega ao servidor. */
 export type ClientState = ProcState & { loaded?: boolean; problem?: string };
 /** `client2` (segunda instância do FiveM) falta em daemon antigo. */
-export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] }; background?: boolean };
-export type Proc = Exclude<keyof Status, "background">;
+export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] }; mode?: Mode; background?: boolean };
+/** Headless: o simulador. Game: o banco, o servidor e o FiveM de verdade. */
+export type Mode = "headless" | "game";
+export type Proc = Exclude<keyof Status, "mode" | "background">;
 export type Player = 1 | 2;
 export type Target = Proc | "all";
 export type Action = "start" | "stop" | "restart";
@@ -75,7 +77,11 @@ export async function getMapTile(zoom: number, x: number, y: number): Promise<Im
   return createImageBitmap(await res.blob());
 }
 
+/** Põe o jogador no servidor simulado, subindo-o se preciso. */
 export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
+export const leaveSim = (player: Player) => call<{ ok: boolean }>(`/sim/disconnect?player=${player}`, "POST");
+
+export const setMode = (mode: Mode) => call<{ mode: Mode }>(`/mode/${mode}`, "POST");
 
 /** Modo segundo plano: o game fica minimizado e segue rodando. */
 export const setBackground = (on: boolean) => call<{ background: boolean; minimized: Player[] }>(`/background/${on ? "on" : "off"}`, "POST");

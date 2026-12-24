@@ -241,7 +241,13 @@ mod tests {
         let tools = client.list_all_tools().await.unwrap();
         let control = describe(tools.iter().find(|t| t.name == "env_control").unwrap());
         assert!(control.starts_with("env_control {action*, target*}\n"), "{control}");
-        let ok = client.call_tool(CallToolRequestParams::new("db_snapshots")).await.unwrap();
+        let ok = client
+            .call_tool(
+                CallToolRequestParams::new("db_snapshots")
+                    .with_arguments(serde_json::json!({ "env": "game" }).as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
         assert_ne!(ok.is_error, Some(true));
         assert!(render(&cfg.dir, "db_snapshots", &ok).unwrap()[0].contains("snapshots"));
         assert!(client.call_tool(CallToolRequestParams::new("nope")).await.is_err());
@@ -264,7 +270,7 @@ mod tests {
             Err(e) => e.to_string(),
         };
         assert!(error.contains("player inválido: 3"), "{error}");
-        assert_eq!(call(cfg.clone(), &["db_snapshots".into()]).await.unwrap(), 0);
+        assert_eq!(call(cfg.clone(), &["db_snapshots".into(), r#"{"env":"game"}"#.into()]).await.unwrap(), 0);
         assert!(call(cfg, &["nope".into()]).await.is_err());
     }
 

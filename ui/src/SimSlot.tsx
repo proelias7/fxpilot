@@ -14,12 +14,14 @@ const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 };
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 /** Lugar do simulador no palco: a planta 2D ao vivo do que está em volta do jogador simulado. */
-export default function SimSlot({ onNotice }: { onNotice: (text: string, error: boolean) => void }) {
+export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text: string, error: boolean) => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [player, setPlayer] = useState<Player>(1);
   const [follow, setFollow] = useState(true);
   // undefined = ainda não respondeu; null = o jogador não entrou.
-  const [world, setWorld] = useState<World | null | undefined>(undefined);
+  const [read, setWorld] = useState<World | null | undefined>(undefined);
+  // Parado, o último lugar lido não vale mais.
+  const world = up ? read : null;
   // Pixels por metro e o ponto do mundo no meio da planta (solta do jogador ao arrastar).
   const [wanted, setWanted] = useState(START);
   const [center, setCenter] = useState<{ x: number; y: number } | null>(null);
@@ -46,6 +48,7 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
   };
 
   useEffect(() => {
+    if (!up) return;
     let live = true;
     let timer = 0;
     setWorld(undefined);
@@ -61,7 +64,7 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
       live = false;
       clearTimeout(timer);
     };
-  }, [player]);
+  }, [player, up]);
 
   useEffect(() => {
     const canvas = canvasRef.current!;
@@ -165,8 +168,8 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
         />
         {world === null && (
           <div className="stage-empty">
-            <h2>Player {player} is not in the simulator</h2>
-            <p>The agent joins with it when a test needs it. The place then shows up here, seen from above.</p>
+            <h2>{up ? `Player ${player} is not in the simulator` : "Simulator stopped"}</h2>
+            <p>Your scripts run here without FiveM, on a copy of your database. The agent starts it when a test needs it.</p>
             <button className="btn primary" onClick={join} disabled={joining}>
               {joining ? "Joining…" : `Join as player ${player}`}
             </button>

@@ -87,7 +87,7 @@ await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clien
 child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`)
 
 async function call(name, args = {}) {
-  const { result, error } = await rpc('tools/call', { name, arguments: { env: 'sim', ...args } })
+  const { result, error } = await rpc('tools/call', { name, arguments: args })
   const content = result?.content?.[0]
   if (error || result.isError) throw new Error(`${name}: ${error?.message ?? content?.text}`)
   return content.type === 'image' ? content : JSON.parse(content.text)
@@ -221,6 +221,15 @@ await test('a planta mostra quem está longe, fora do escopo do client', async (
   const world = await (await fetch('http://127.0.0.1:30925/sim/world?player=1', { headers: { 'x-fxpilot-token': token } })).json()
   const far = world.entities.filter((entity) => entity.x > 2900)
   equal([far.length, far[0]?.type, !!far[0]?.name, Math.round(far[0]?.y / 10)], [1, 'ped', true, 400])
+})
+await test('a janela acompanha o modo de quem foi iniciado', async () => {
+  const mode = async () => (await call('env_status')).mode
+  equal(await mode(), 'headless')
+  const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
+  await fetch('http://127.0.0.1:30925/mode/game', { method: 'POST', headers: { 'x-fxpilot-token': token } })
+  equal(await mode(), 'game')
+  await call('game_connect')
+  equal(await mode(), 'headless')
 })
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
 

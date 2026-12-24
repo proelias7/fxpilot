@@ -134,7 +134,7 @@ pub struct Sim {
     pub resources: Vec<String>,
     /// Deixa os scripts do servidor fazerem pedidos HTTP de verdade (webhooks, APIs).
     pub http: bool,
-    /// Snapshot do fxpilot (db_snapshot) que enche o banco simulado. Sem ele: só os .sql das resources.
+    /// Snapshot (db_snapshot) fixo para o banco simulado. Sem ele, uma cópia nova do banco real a cada início.
     pub seed: Option<String>,
     /// Lê a colisão dos mapas das resources.
     pub map: bool,
