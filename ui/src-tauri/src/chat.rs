@@ -3,7 +3,7 @@
 //! é achado e conferido por UI Automation; o teclado só é usado com essa janela e esse campo em foco.
 
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, LPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -134,12 +134,12 @@ fn copy_text(text: &str) -> windows::core::Result<()> {
         let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
         let target = GlobalLock(memory) as *mut u16;
         if target.is_null() {
-            return Err(windows::core::Error::from_win32());
+            return Err(GetLastError().into());
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), target, wide.len());
         let _ = GlobalUnlock(memory);
         // Outro programa pode estar com a área de transferência aberta por um instante.
-        wait(Duration::from_secs(1), || OpenClipboard(None).ok()).ok_or_else(windows::core::Error::from_win32)?;
+        wait(Duration::from_secs(1), || OpenClipboard(None).ok()).ok_or_else(|| GetLastError())?;
         let set = EmptyClipboard().and_then(|()| SetClipboardData(UNICODE_TEXT, Some(HANDLE(memory.0))));
         let _ = CloseClipboard();
         set.map(|_| ())
