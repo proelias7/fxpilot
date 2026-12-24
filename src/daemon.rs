@@ -167,6 +167,14 @@ async fn sim_world(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) ->
     reply(app.sup.sim.world(q.player).await)
 }
 
+/// Um quadro do mapa desenhado de Los Santos, fundo da planta.
+async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
+    match crate::city_map::tile(zoom, x, y).await {
+        Ok(bytes) => ([("content-type", "image/webp")], bytes).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": format!("{e:#}") }))).into_response(),
+    }
+}
+
 /// Botão "Join" da interface: põe o player no simulador que já está no ar.
 async fn sim_connect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
     reply(app.sup.sim.connect(q.player).await)
@@ -267,6 +275,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/logs/{source}", get(logs))
         .route("/sim/world", get(sim_world))
         .route("/sim/connect", post(sim_connect))
+        .route("/map/{zoom}/{x}/{y}", get(map_tile))
         .route("/command", post(command))
         .route("/db-editor", post(db_editor))
         .route("/watch-profile", post(watch_profile))

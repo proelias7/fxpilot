@@ -187,6 +187,13 @@ await test('a planta 2D sai pelo daemon, só com o token', async () => {
   equal((await fetch('http://127.0.0.1:30925/sim/world')).status, 403)
   equal((await fetch('http://127.0.0.1:30940/sim/status', { method: 'POST' })).status, 403)
 })
+await test('a planta mostra quem está longe, fora do escopo do client', async () => {
+  await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })
+  const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
+  const world = await (await fetch('http://127.0.0.1:30925/sim/world?player=1', { headers: { 'x-fxpilot-token': token } })).json()
+  const far = world.entities.filter((entity) => entity.x > 2900)
+  equal([far.length, far[0]?.type, !!far[0]?.name, Math.round(far[0]?.y / 10)], [1, 'ped', true, 400])
+})
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
 
 child.kill()

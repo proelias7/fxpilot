@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { drawWorld } from "../../sim/src/page/plan.js";
+import { drawWorld, wholeCity } from "../../sim/src/page/plan.js";
+import { cityTile } from "./cityMap";
 import { Player, World, getSimWorld, joinSim } from "./api";
 
 /** Lugar do simulador no palco: a planta 2D ao vivo do que está em volta do jogador simulado. */
@@ -10,10 +11,12 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [world, setWorld] = useState<World | null | undefined>(undefined);
   // Pixels por metro e o ponto do mundo no meio da planta (solta do jogador ao arrastar).
-  const [scale, setScale] = useState(8);
+  const [scale, setScale] = useState(2);
   const [center, setCenter] = useState<{ x: number; y: number } | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
 
+  // Muda quando chega um quadro do mapa: redesenha sem esperar o próximo estado do mundo.
+  const [tiles, setTiles] = useState(0);
   const [joining, setJoining] = useState(false);
   const join = async () => {
     setJoining(true);
@@ -51,7 +54,7 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
     // O React registra onWheel como passivo, e a página rolaria junto.
     const zoom = (event: WheelEvent) => {
       event.preventDefault();
-      setScale((old) => Math.max(1, Math.min(80, old * Math.exp(-event.deltaY / 500))));
+      setScale((old) => Math.max(0.02, Math.min(80, old * Math.exp(-event.deltaY / 500))));
     };
     canvas.addEventListener("wheel", zoom, { passive: false });
     return () => {
@@ -65,8 +68,21 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
     const k = window.devicePixelRatio;
     canvas.width = size.width * k;
     canvas.height = size.height * k;
-    if (world) drawWorld(canvas.getContext("2d")!, world, scale * k, (!follow && center) || world);
-  }, [world, scale, center, follow, size]);
+    if (world) drawWorld(canvas.getContext("2d")!, world, scale * k, (!follow && center) || world, (zoom, x, y) => cityTile(zoom, x, y, () => setTiles((n) => n + 1)));
+  }, [world, scale, center, follow, size, tiles]);
+
+  const showCity = () => {
+    const { x, y, scale } = wholeCity(size.width, size.height);
+    setFollow(false);
+    setCenter({ x, y });
+    setScale(scale);
+  };
+
+  const toggleFollow = () => {
+    setFollow(!follow);
+    // Voltando da cidade inteira, o jogador seria só um ponto.
+    if (!follow && scale < 0.4) setScale(2);
+  };
 
   const drag = (event: React.PointerEvent) => {
     if (!event.buttons || !world) return;
@@ -85,8 +101,11 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
               Player {n}
             </button>
           ))}
-          <button className="link" aria-pressed={follow} onClick={() => setFollow(!follow)} disabled={!world} title="Keep the player in the middle of the plan">
+          <button className="link" aria-pressed={follow} onClick={toggleFollow} disabled={!world} title="Keep the player in the middle of the plan">
             Follow
+          </button>
+          <button className="link" onClick={showCity} disabled={!world} title="Show the whole map">
+            City
           </button>
         </span>
       </header>

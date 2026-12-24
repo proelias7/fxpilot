@@ -1,6 +1,7 @@
 import type { Engine, NativeContext, ResourceManager } from '../engine/src/core/engine/index.ts'
 import type { ClientEntity, ClientWorld } from '../engine/src/core/engine/world/client.ts'
-import { EntityType, entityTypeOf } from '../engine/src/core/engine/world/entity.ts'
+import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/world/entity.ts'
+import { fromSector } from '../engine/src/core/engine/world/quantize.ts'
 import { apply, fromHeading, headingOf } from '../engine/src/core/engine/world/rotation.ts'
 import { LuaVector } from '../engine/src/core/lua/index.ts'
 import { parseParam } from '../engine/src/core/natives/registry.ts'
@@ -387,7 +388,7 @@ function rayBox(entity: ClientEntity, [w, l, low, high]: readonly [number, numbe
 }
 
 /** O que o desenho da planta precisa saber do mundo de um client. */
-export function describeWorld(engine: Engine, client: ResourceManager, name: string, map: GameMap, radius: number) {
+export function describeWorld(engine: Engine, client: ResourceManager, name: string, players: ReadonlyMap<number, string>, map: GameMap, radius: number) {
   const world = client.world!
   const ped = world.playerPed
   const feet = ped.z - PED_HEIGHT
@@ -401,6 +402,14 @@ export function describeWorld(engine: Engine, client: ResourceManager, name: str
     heading: headingOf(entity.rotation),
     name: entity === ped ? name : (names.get(entity) ?? (entity.plate.trim() || undefined)),
   }))
+  // O que o servidor conhece e está longe demais para este client (fora do escopo do OneSync).
+  const near = new Set([...world.entities].map((entity) => entity.objectId))
+  for (const entity of engine.server.gameState?.entities ?? []) {
+    if (near.has(entity.objectId)) continue
+    const [x, y] = fromSector(entity.state.position)
+    const player = entity.type === NetObjType.player ? entity.owner && players.get(entity.owner.netId) : undefined
+    entities.push({ type: KIND[entityTypeOf(entity.type)]!, self: false, x: x!, y: y!, heading: 0, name: player ?? (entity.state.plate?.trim() || undefined) })
+  }
   // O player por último: fica por cima.
   entities.sort((a, b) => Number(a.self) - Number(b.self))
   return {

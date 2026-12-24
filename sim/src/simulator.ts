@@ -296,7 +296,8 @@ export class Simulator {
   }
 
   world(client: Client, radius: number) {
-    return describeWorld(this.engine, client.manager, client.player.name, this.map, radius)
+    const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
+    return describeWorld(this.engine, client.manager, client.player.name, players, this.map, radius)
   }
 
   stop(): void {

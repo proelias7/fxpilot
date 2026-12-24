@@ -2,6 +2,7 @@ mod agents;
 mod bridge;
 mod cdp;
 mod check;
+mod city_map;
 mod cli;
 mod config;
 mod daemon;

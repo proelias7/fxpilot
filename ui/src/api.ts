@@ -53,6 +53,14 @@ export const getLogs = (source: Source, since?: number) =>
 /** O mundo simulado em volta do jogador, no formato de drawWorld; null = ele ainda não entrou. */
 export const getSimWorld = (player: Player) => call<World | null>(`/sim/world?player=${player}`);
 
+/** Um quadro do mapa desenhado de Los Santos; o daemon baixa na primeira vez e guarda. */
+export async function getMapTile(zoom: number, x: number, y: number): Promise<ImageBitmap> {
+  const { url, token } = await daemon();
+  const res = await fetch(`${url}/map/${zoom}/${x}/${y}`, { headers: { "x-fxpilot-token": token } });
+  if (!res.ok) throw new Error(`the daemon answered ${res.status}`);
+  return createImageBitmap(await res.blob());
+}
+
 export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
 
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
