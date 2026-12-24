@@ -24,10 +24,16 @@ interface Track {
 /** O que só o client dono de um ped sabe do corpo dele, e o jogo conta aos outros. */
 export interface Posture {
   readonly low: boolean
+  /** Onde ele está agora: a cópia da rede chega atrasada, e quem já foi embora ainda pareceria perto. */
+  readonly at: readonly [x: number, y: number]
   /** A altura do chão embaixo dele, se ele está no ar. */
   readonly under: number | undefined
   /** A altura do chão dele, pisando nele ou no ar; sem valor para quem não está solto a pé. */
   readonly floor: number | undefined
+  /** Se esse chão é de um mapa de verdade: quem está logo fora dele vai até ali. */
+  readonly known: boolean
+  /** Se não dá para saber se um script o pôs com os pés ou o corpo no chão: ninguém desce até ele. */
+  readonly unsure: boolean
   /** Se um script o escondeu, o que o jogo conta aos outros. */
   readonly hidden: boolean
 }
