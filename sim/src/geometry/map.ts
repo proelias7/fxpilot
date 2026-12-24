@@ -66,6 +66,9 @@ const MAX_AIR = 10
 /** Até onde se procura parede e teto em volta de uma coordenada. */
 const SIGHT = 60
 
+/** Quanto de colisão fica na memória, em bytes, e por quantos ms o que alguém usou não sai mesmo acima disso. */
+const [ROOM, KEPT] = [32 * 1024 * 1024, 10_000]
+
 /** Distância máxima de um caminho a pé, em metros. */
 const MAX_PATH = 2000
 
@@ -86,12 +89,9 @@ export class GameMap {
     return Object.fromEntries(Object.entries(this.report.unreadable).map(([reason, files]) => [reason, files.length]))
   }
 
-  get pieces(): readonly Piece[] {
-    return this.#pieces
-  }
-
-  add(triangles: Float32Array): void {
-    if (triangles.length > 0) this.#pieces.push(new Piece(triangles))
+  /** `read` lê os mesmos triângulos de novo: eles não ficam na memória. */
+  add(triangles: Float32Array, read = () => triangles): void {
+    if (triangles.length > 0) this.#pieces.push(new Piece(triangles, read))
   }
 
   /** Lê os mapas das pastas de resources dadas (nome e caminho no disco). */
@@ -124,8 +124,19 @@ export class GameMap {
     }
     const place = (asset: Asset, read: typeof readYbn, transforms: readonly (Transform | undefined)[]) =>
       attempt(asset, () => {
-        const local = collect((emit) => read(readFileSync(asset.file), emit))
-        for (const transform of transforms) map.add(transform === undefined ? local : moved(local, transform))
+        const open = () => collect((emit) => read(readFileSync(asset.file), emit))
+        const local = open()
+        for (const transform of transforms) {
+          const at = (triangles: Float32Array) => (transform === undefined ? triangles : moved(triangles, transform))
+          map.add(at(local), () => {
+            try {
+              return at(open())
+            } catch {
+              // Apagado ou trocado no meio do teste: dali em diante não há nada ali.
+              return new Float32Array()
+            }
+          })
+        }
         if (local.length > 0) {
           files.push({ path: asset.path, resource: asset.resource, pieces: transforms.length, triangles: local.length / 9 })
         }
@@ -151,14 +162,33 @@ export class GameMap {
       if (seen.has(archetype) || !(mlo || models.has(archetype))) continue
       map.#blind.push({ x: position[0], y: position[1], radius: mlo ? 40 : 4 })
     }
-    const triangles = map.#pieces.reduce((sum, piece) => sum + piece.triangles.length / 9, 0)
+    const triangles = map.#pieces.reduce((sum, piece) => sum + piece.count, 0)
     map.report = { files, unreadable, triangles, ms: Math.round(performance.now() - started) }
     return map
   }
 
   #near(x: number, y: number, radius: number, visit: (t: Float32Array, i: number) => void): void {
-    for (const piece of this.#pieces) {
-      piece.within(x - radius, y - radius, x + radius, y + radius, (i) => visit(piece.triangles, i))
+    for (const piece of this.#pieces) this.#within(piece, x - radius, y - radius, x + radius, y + radius, visit)
+  }
+
+  #within(piece: Piece, minX: number, minY: number, maxX: number, maxY: number, visit: (t: Float32Array, i: number) => void): void {
+    if (!piece.overlaps(minX, minY, maxX, maxY)) return
+    if (piece.bytes === 0) {
+      piece.load()
+      this.#makeRoom()
+    }
+    piece.within(minX, minY, maxX, maxY, visit)
+  }
+
+  /** Tira da memória a colisão de onde ninguém passa há mais tempo. */
+  #makeRoom(): void {
+    const loaded = this.#pieces.filter(({ bytes }) => bytes > 0).sort((a, b) => a.used - b.used)
+    let bytes = loaded.reduce((sum, piece) => sum + piece.bytes, 0)
+    const recent = performance.now() - KEPT
+    for (const piece of loaded) {
+      if (bytes <= ROOM || piece.used > recent) return
+      bytes -= piece.bytes
+      piece.drop()
     }
   }
 
@@ -178,11 +208,10 @@ export class GameMap {
     const d: Vec3 = [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
     let best = 1
     let hit: { t: Float32Array; i: number } | undefined
+    const low = Math.min(from[2], to[2])
+    const high = Math.max(from[2], to[2])
     for (const piece of this.#pieces) {
-      const t = piece.triangles
-      const low = Math.min(from[2], to[2])
-      const high = Math.max(from[2], to[2])
-      const visit = (i: number) => {
+      const visit = (t: Float32Array, i: number) => {
         if (t[i + 2]! < low && t[i + 5]! < low && t[i + 8]! < low) return
         if (t[i + 2]! > high && t[i + 5]! > high && t[i + 8]! > high) return
         const s = rayTriangle(t, i, from, d)
@@ -196,7 +225,7 @@ export class GameMap {
       for (let k = 0; k < pieces && k / pieces <= best; k++) {
         const [x0, y0] = [from[0] + (d[0] * k) / pieces, from[1] + (d[1] * k) / pieces]
         const [x1, y1] = [from[0] + (d[0] * (k + 1)) / pieces, from[1] + (d[1] * (k + 1)) / pieces]
-        piece.within(Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1), visit)
+        this.#within(piece, Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1), visit)
       }
     }
     if (hit === undefined) return undefined
