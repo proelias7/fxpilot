@@ -425,7 +425,7 @@ export default function App() {
 
   return (
     <div className="app" ref={appRef}>
-      {/* De quem é a janela toda: o modo à esquerda e, longe dele, o que age em tudo de uma vez. */}
+      {/* De quem é a janela toda: o modo e o Draw à esquerda e, na outra ponta, o que age em tudo de uma vez. */}
       <header className="topbar">
         <Tool label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} expanded={sideOpen} onClick={toggleSide}>
           <Icon name="sidebar" />
@@ -443,6 +443,16 @@ export default function App() {
             );
           })}
         </div>
+        <button
+          className="draw"
+          aria-pressed={drawing}
+          title="Draw: freeze the preview and draw on any player, to show the agent what you mean"
+          disabled={!inTauri || !(emulated ? inside.length : player1Up || player2Up)}
+          onClick={toggleDraw}
+        >
+          <Icon name="draw" />
+          Draw
+        </button>
         <div className="tools" role="group" aria-label="Everything">
           {/* O play fica sempre à vista; com tudo de pé, só diz isso. */}
           <button
@@ -537,17 +547,6 @@ export default function App() {
               })
             )}
           </ul>
-          <button
-            className="side-row draw"
-            aria-label="Draw"
-            aria-pressed={drawing}
-            title="Draw: freeze the preview and draw on any player, to show the agent what you mean"
-            disabled={!inTauri || !(emulated ? inside.length : player1Up || player2Up)}
-            onClick={toggleDraw}
-          >
-            <Icon name="draw" />
-            {sideOpen && "Draw"}
-          </button>
         </aside>
 
         <Stage

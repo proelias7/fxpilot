@@ -90,6 +90,44 @@ input {
   margin-left: auto;
 }
 
+/* Ao lado do modo, com uma linha entre os dois: não é um modo. */
+.draw {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin-left: 11px;
+  padding: 0 13px 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 150ms, color 150ms;
+}
+
+.draw::before {
+  content: "";
+  position: absolute;
+  left: -11px;
+  width: 1px;
+  height: 18px;
+  background: var(--line-2);
+}
+
+.draw:hover:not(:disabled) {
+  background: var(--line);
+  color: var(--text);
+}
+
+.draw[aria-pressed="true"],
+.draw[aria-pressed="true"]:hover:not(:disabled) {
+  background: rgba(247, 129, 53, 0.14);
+  color: var(--accent-hi);
+}
+
 /* Área de cima: estados na lateral esquerda, preview do game à direita. Os logs ficam embaixo. */
 .workspace {
   display: flex;
@@ -373,7 +411,7 @@ button.proc-id {
   background: color-mix(in srgb, var(--who) 16%, transparent);
 }
 
-/* Linha da lateral que é um botão: Add player e Draw. */
+/* Linha da lateral que é um botão: Add player. */
 .side-row {
   flex: none;
   gap: 9px;
@@ -387,26 +425,6 @@ button.proc-id {
 
 .side-row:hover:not(:disabled) {
   color: var(--text);
-}
-
-/* No pé da lateral, separado dos processos. */
-.draw {
-  position: relative;
-  margin-top: 13px;
-}
-
-.draw::before {
-  content: "";
-  position: absolute;
-  inset: -7px 2px auto;
-  height: 1px;
-  background: var(--line);
-}
-
-.draw[aria-pressed="true"],
-.draw[aria-pressed="true"]:hover {
-  background: rgba(247, 129, 53, 0.14);
-  color: var(--accent-hi);
 }
 
 .proc[data-up] .proc-id {
