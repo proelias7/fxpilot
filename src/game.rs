@@ -282,7 +282,7 @@ impl Game {
         } else {
             format!("o FiveM não está aberto (o DevTools da NUI em {devtools} não responde)")
         };
-        Ok(Self { cdp: Cdp::new(&devtools, closed), bridge, cfg, player, last_nui: Default::default() })
+        Ok(Self { cdp: Cdp::new(devtools, cfg.nui_root(player), closed), bridge, cfg, player, last_nui: Default::default() })
     }
 
     /// Executa uma ação da bridge no client, pelo NUI callback (não passa pelo servidor).

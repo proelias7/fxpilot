@@ -15,7 +15,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
-# A tela do simulador (screen.rs) usa o WebView2 sem o Tauri, nas versões que ele já traz.
+serde_json = "1"
+# As telas do simulador (screen.rs) usam o WebView2 sem o Tauri, nas versões que ele já traz.
 tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 webview2-com = "0.39"

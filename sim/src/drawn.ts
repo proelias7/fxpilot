@@ -31,8 +31,6 @@ const blank = (): Frame => ({ markers: [], lines: [], areas: [], labels: [], hud
 /** Um script que desenha sem parar não pode encher a planta. */
 const LIMIT = 500
 
-/** Pixels por metro da planta até a janela pedir outra coisa. */
-export const NEAR = 20
 /** Quanto um aviso do jogo fica na tela, em ms. */
 const NOTICE = 6000
 
@@ -61,8 +59,8 @@ export function plain(text: string): string {
 export class Drawn {
   /** O último frame completo. */
   frame = blank()
-  /** Pixels por metro da vista de quem olha: os textos e NUIs presos ao mundo caem no lugar certo nela. */
-  scale = NEAR
+  /** Pixels por metro do mapa de quem olha: os textos e NUIs presos ao mundo caem no lugar certo nele. */
+  scale = 1
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #scene: Scene

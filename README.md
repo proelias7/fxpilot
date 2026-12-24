@@ -461,6 +461,14 @@ fxpilot opens player 2 through a shortcut it writes next to `fxpilot.toml` (`fxp
 - Stopping the daemon while it owns the server leaves FXServer with nowhere to write. Stop the server first (`env_control`).
 - `db_restore` overwrites the current database with the snapshot.
 
+## Developing
+
+```powershell
+node scripts/dev.mjs --config <fxpilot.toml>
+```
+
+Opens the window from source. Changes in `ui/src` show up at once, changes in `sim/` are bundled again in about a second and apply when the emulator restarts, and changes in Rust are compiled in debug with the window still open, which then reopens. Closing the window (or Ctrl+C) stops everything it started: the daemon, the emulator and the Vite server. Debug builds read the emulator from `sim/dist` instead of embedding it.
+
 ## Tests
 
 ```powershell
