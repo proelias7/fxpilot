@@ -160,10 +160,6 @@ pub fn send(text: &str) -> Outcome<String> {
 fn deliver(chat: Chat, text: &str) -> Outcome<String> {
     let failed = |e: windows::core::Error| e.message();
     let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(failed)?;
-    // O Chromium só monta a árvore de acessibilidade depois do primeiro pedido.
-    let find = || composers(&automation, chat.window).ok().filter(|c| !c.is_empty());
-    wait(Duration::from_secs(10), find).ok_or("no chat is open in the Claude app")?;
-
     let in_front = || unsafe { GetForegroundWindow() } == chat.window;
     let bring = || {
         let _ = unsafe { SetForegroundWindow(chat.window) };
@@ -177,6 +173,10 @@ fn deliver(chat: Chat, text: &str) -> Outcome<String> {
             bring()
         })
         .ok_or("could not bring the Claude app to the front")?;
+    // O Chromium só monta a árvore de acessibilidade depois do primeiro pedido, e não a monta para uma janela
+    // inteiramente coberta (pelo jogo, por exemplo): por isso só se procura o campo com ela na frente.
+    let find = || composers(&automation, chat.window).ok().filter(|c| !c.is_empty());
+    wait(Duration::from_secs(10), find).ok_or("no chat is open in the Claude app")?;
     // O app devolve o foco ao último campo usado; com dois chats abertos, é ele que diz qual é o certo.
     let focused = |c: &IUIAutomationElement| unsafe { c.CurrentHasKeyboardFocus() }.is_ok_and(|f| f.as_bool());
     let composer = wait(Duration::from_secs(1), || composers(&automation, chat.window).ok()?.into_iter().find(focused));
