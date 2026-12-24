@@ -129,15 +129,18 @@ export class Keeper {
       const auto = quoted(columns.find((column) => column.auto)!.name)
       this.#copied.set(name.toLowerCase(), Number(rowsOf(connection, `SELECT MAX(${auto}) FROM ${quoted(name)}`).rows[0]?.[0] ?? 0))
     }
-    const base = Math.ceil((Math.max(0, ...this.#copied.values()) + 500) / 1000) * 1000
     roots.sort((a, b) => Number(PEOPLE.test(b.name)) - Number(PEOPLE.test(a.name)))
-    roots.forEach(({ name }, i) => {
+    const starts: number[] = []
+    for (const { name } of roots) {
+      let start = Math.ceil((this.#copied.get(name.toLowerCase())! + 500) / 1000) * 1000
+      while (starts.includes(start)) start += 100
+      starts.push(start)
       try {
-        connection.query(`ALTER TABLE ${quoted(name)} AUTO_INCREMENT = ${base + i * 100 + 1}`)
+        connection.query(`ALTER TABLE ${quoted(name)} AUTO_INCREMENT = ${start + 1}`)
       } catch {
         // Uma coluna pequena demais para o número: a tabela segue com a numeração dela.
       }
-    })
+    }
   }
 
   #restore(connection: DatabaseConnection): void {

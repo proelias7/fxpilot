@@ -26,6 +26,8 @@ CREATE TABLE vehicles (id int(11) NOT NULL AUTO_INCREMENT, Passport int(11) NOT 
 CREATE TABLE bank_accounts (id bigint(20) NOT NULL AUTO_INCREMENT, user_id varchar(50), PRIMARY KEY (id), KEY user_id (user_id));
 CREATE TABLE bank_charts (account_id bigint(20) NOT NULL, day int(11) NOT NULL, value int(11), PRIMARY KEY (account_id, day));
 CREATE TABLE banneds (license varchar(50) NOT NULL, reason text, PRIMARY KEY (license));
+CREATE TABLE visitas (id int(11) NOT NULL AUTO_INCREMENT, license varchar(50), PRIMARY KEY (id));
+INSERT INTO visitas VALUES (61000, 'de-verdade');
 CREATE TABLE fotos (id int(11) NOT NULL AUTO_INCREMENT, passport int(11), foto blob, PRIMARY KEY (id));
 INSERT INTO accounts (id, chars, discord, license) VALUES (1, 1, '777777777777', '${'1'.repeat(40)}');
 INSERT INTO characters (id, license, phone, name, name2, bank) VALUES (1, '${'1'.repeat(40)}', '575-837', 'Elias', 'Devdois', 900), (2, '${'1'.repeat(40)}', '695-521', 'Individuo', 'Indigente', 10);
