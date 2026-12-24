@@ -761,6 +761,16 @@ await test('AddReplaceTexture troca a textura de um modelo por uma página ou po
   equal(await colors('maquina-depois', ...points), ['azul', 'azul', 'azul', 'azul', 'mundo', 'mundo'])
   await lua('DeleteEntity(_G.Maquina) DestroyDui(_G.Dui) _G.Dui = nil')
 })
+await test('as peças de um objeto sem modelo que se encostam viram uma caixa só', async () => {
+  const box = (x, z, half, model) => ({ m: [1, 0, 0, 0, 1, 0, 0, 0, 1], corners: [[x - half, -half, z], [x + half, half, z + 1]], low: [x - half, -half, z], high: [x + half, half, z + 1], reach: half * 2, model })
+  const groups = (boxes) => page.evaluate(`import('./scene.js').then(({ grouped }) => grouped(${JSON.stringify(boxes)}).map(({ models }) => models))`)
+  // A lâmpada em cima do rotor, ele em cima da base, e outra base longe deles.
+  equal(await groups([box(0, 2, 0.1, 'lampada'), box(0, 0, 0.5, 'base'), box(9, 0, 0.5, 'outra'), box(0, 1, 0.3, 'rotor')]), [['base', 'rotor', 'lampada'], ['outra']])
+  // A peça do meio, a menor, liga as duas de fora.
+  equal(await groups([box(-1, 0, 0.6, 'a'), box(1, 0, 0.6, 'b'), box(0, 0, 0.5, 'meio')]), [['a', 'meio', 'b']])
+  // Um mapa inteiro não junta o que está dentro dele.
+  equal(await groups([box(0, 0, 40, 'mapa'), box(0, 0, 0.5, 'base')]), [['mapa'], ['base']])
+})
 await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {
   equal((await page.world()).scene.game, true)
   const [x, y] = await lua(`

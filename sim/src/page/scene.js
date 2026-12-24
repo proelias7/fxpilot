@@ -25,11 +25,36 @@ const [SIGHT, WALL] = [70, 2.6]
 /** Quantas paredes cabem num quadro. */
 const WALLS = 1500
 
-/** A caixa de um objeto cujo modelo não dá para ler: do jogo base, criptografado ou um ponteiro do Git LFS. */
-const UNKNOWN = [-0.15, -0.15, 0, 0.15, 0.15, 0.3]
+/** Metros do meio ao canto até onde uma caixa se junta às que encostam nela: um mapa inteiro não é peça de nada. */
+const PIECE = 4
 
 /** Uma distância do mundo nos eixos de quem está girado por `m`. */
 const turnedBack = (m, x, y, z) => [m[0] * x + m[3] * y + m[6] * z, m[1] * x + m[4] * y + m[7] * z, m[2] * x + m[5] * y + m[8] * z]
+
+/**
+ * As caixas que encostam umas nas outras, juntas: um objeto que um script monta com várias peças é um objeto só.
+ * @param {{ m: readonly number[], corners: number[][], low: number[], high: number[], reach: number, model: string }[]} boxes
+ */
+export function grouped(boxes) {
+  const groups = []
+  for (const { m, corners, low, high, reach, model } of [...boxes].sort((a, b) => b.reach - a.reach)) {
+    const touched = reach > PIECE ? [] : groups.filter((other) => other.reach <= PIECE && other.pieces.some((p) => [0, 1, 2].every((axis) => p.low[axis] <= high[axis] && p.high[axis] >= low[axis])))
+    const [first, ...others] = touched
+    if (first === undefined) {
+      groups.push({ m, reach, corners: [...corners], models: [model], pieces: [{ low, high }] })
+      continue
+    }
+    first.corners.push(...corners)
+    first.models.push(model)
+    first.pieces.push({ low, high })
+    // A peça nova pode ligar dois grupos que não se tocavam.
+    for (const other of others) {
+      for (const key of ['corners', 'models', 'pieces']) first[key].push(...other[key])
+      groups.splice(groups.indexOf(other), 1)
+    }
+  }
+  return groups
+}
 
 /** Se a reta de `from` a `to` passa por uma caixa. */
 function between(from, to, box) {
@@ -225,52 +250,60 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
     })
   }
   const names = []
-  /** Os objetos sem forma, para os nomes deles não se empilharem. */
+  /** Os nomes das caixas, para não se empilharem. */
   const nameless = []
+  /** Os objetos sem forma: do jogo base, criptografados, ponteiros do Git LFS ou ainda chegando. Deles só se mostra a caixa de colisão. */
+  const boxed = []
   for (const { type, x, y, z, m, box, shape: known, alpha, model, name, hidden, self, inside } of entities) {
     const at = see(x, y, z)
     if (type !== 'object') {
       if (!hidden && name && !self && !inside && at[2] >= NEAREST && at[2] <= SIGHT && at[2] < 40) names.push({ x, y, z: z + 1.05, text: name, color: [255, 255, 255, 255] })
       continue
     }
-    const size = known ? box : UNKNOWN
     const spot = (a, b, h) => [x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h]
-    const middle = spot((size[0] + size[3]) / 2, (size[1] + size[4]) / 2, (size[2] + size[5]) / 2)
+    const middle = spot((box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2)
     const centre = see(...middle)
-    const reach = Math.hypot(size[3] - size[0], size[4] - size[1], size[5] - size[2]) / 2
+    const reach = Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]) / 2
     // Um objeto grande pode ter o meio atrás da câmera e ainda aparecer.
     if (hidden || centre[2] + reach < NEAREST || centre[2] - reach > SIGHT) continue
-    const thing = { far: centre[2], prop: undefined }
-    // Quem está em cima ou na frente de um objeto grande está mais perto que ele, onde quer que fique o meio dele.
-    if (known) {
-      const eye = turnedBack(m, camera.x - x, camera.y - y, camera.z - z)
-      for (const actor of actors) {
-        if (Math.hypot(actor.x - middle[0], actor.y - middle[1], actor.z - middle[2]) > reach + 3) continue
-        const body = see(actor.x, actor.y, actor.z)[2]
-        if (between(eye, turnedBack(m, actor.x - x, actor.y - y, actor.z - z), size)) thing.far = Math.min(thing.far, body - 0.01)
-        else thing.far = Math.max(thing.far, body + 0.01)
-      }
-    }
     const shape = known ? shapeOf(known, arrived) : undefined
-    if (shape !== undefined) thing.prop = { x, y, z, m, alpha, shape }
-    else {
-      const corners = [0, 1].map((h) => [[0, 1], [3, 1], [3, 4], [0, 4]].map(([a, b]) => spot(size[a], size[b], size[2 + h * 3])))
-      const [low, high] = corners
-      const sides = [...low.map((from, i) => [from, low[(i + 1) % 4], high[(i + 1) % 4], high[i]]), high, low]
-      const depth = (points) => points.reduce((sum, point) => sum + see(...point)[2], 0)
-      thing.draw = () => {
-        if (known) for (const [i, side] of sides.map((side, i) => [i, side]).sort(([, a], [, b]) => depth(b) - depth(a))) face(side, i > 3 ? '#b9a489' : i % 2 ? '#8d7a63' : '#a18c72')
-        else {
-          // Só se sabe onde ele está: um cubo vazado não passa pela forma dele.
-          g.strokeStyle = 'rgba(247,129,53,.9)'
-          g.fillStyle = 'rgba(247,129,53,.12)'
-          g.lineWidth = 1.2 * ratio
-          for (const side of sides) if (trace(side)) (g.fill(), g.stroke())
-        }
-      }
-      if (!known && model && at[2] < 15) nameless.push({ far: at[2], x, y, z: z + size[5] + 0.08, text: model })
+    if (shape === undefined) {
+      const corners = [0, 3].flatMap((a) => [1, 4].flatMap((b) => [2, 5].map((h) => spot(box[a], box[b], box[h]))))
+      const [low, high] = [Math.min, Math.max].map((most) => [0, 1, 2].map((axis) => most(...corners.map((p) => p[axis]))))
+      boxed.push({ m, corners, low, high, reach, model })
+      continue
+    }
+    const thing = { far: centre[2], prop: { x, y, z, m, alpha, shape } }
+    // Quem está em cima ou na frente de um objeto grande está mais perto que ele, onde quer que fique o meio dele.
+    const eye = turnedBack(m, camera.x - x, camera.y - y, camera.z - z)
+    for (const actor of actors) {
+      if (Math.hypot(actor.x - middle[0], actor.y - middle[1], actor.z - middle[2]) > reach + 3) continue
+      const body = see(actor.x, actor.y, actor.z)[2]
+      if (between(eye, turnedBack(m, actor.x - x, actor.y - y, actor.z - z), box)) thing.far = Math.min(thing.far, body - 0.01)
+      else thing.far = Math.max(thing.far, body + 0.01)
     }
     layers.push(thing)
+  }
+  for (const { m, corners, models } of grouped(boxed)) {
+    // Uma caixa só, vazada, em volta de todas as peças, nos eixos da maior delas.
+    const turned = corners.map((p) => turnedBack(m, ...p))
+    const [low, high] = [Math.min, Math.max].map((most) => [0, 1, 2].map((axis) => most(...turned.map((p) => p[axis]))))
+    const spot = (a, b, h) => [m[0] * a + m[1] * b + m[2] * h, m[3] * a + m[4] * b + m[5] * h, m[6] * a + m[7] * b + m[8] * h]
+    const [bottom, top] = [low, high].map(([, , h]) => [[low[0], low[1]], [high[0], low[1]], [high[0], high[1]], [low[0], high[1]]].map(([a, b]) => spot(a, b, h)))
+    const sides = [...bottom.map((from, i) => [from, bottom[(i + 1) % 4], top[(i + 1) % 4], top[i]]), top, bottom]
+    const [x, y] = spot(...[0, 1, 2].map((axis) => (low[axis] + high[axis]) / 2))
+    const far = see(...spot(...[0, 1, 2].map((axis) => (low[axis] + high[axis]) / 2)))[2]
+    layers.push({
+      far,
+      draw: () => {
+        g.strokeStyle = 'rgba(247,129,53,.9)'
+        g.fillStyle = 'rgba(247,129,53,.07)'
+        g.lineWidth = 1.2 * ratio
+        for (const side of sides) if (trace(side)) (g.fill(), g.stroke())
+      },
+    })
+    const known = models.filter(Boolean)
+    if (known.length > 0 && far < 15) nameless.push({ far, x, y, z: Math.max(...top.map((p) => p[2]), ...bottom.map((p) => p[2])) + 0.08, text: known[0], more: known.length - 1 })
   }
   layers.sort((a, b) => a.far - b.far)
   let room = WALLS
@@ -302,13 +335,13 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
 
   // Um nome por lugar da tela: os que cairiam em cima dele só são contados.
   const taken = []
-  for (const { x, y, z, text } of nameless.sort((a, b) => a.far - b.far)) {
+  for (const { x, y, z, text, more } of nameless.sort((a, b) => a.far - b.far)) {
     const at = see(x, y, z)
     if (at[2] < NEAREST) continue
     const [left, top] = put(at)
     const over = taken.find((other) => Math.abs(other.left - left) < 150 * ratio && Math.abs(other.top - top) < 18 * ratio)
-    if (over !== undefined) over.count++
-    else taken.push({ left, top, count: 0, name: { x, y, z, text, color: [255, 205, 170, 255], small: true } })
+    if (over !== undefined) over.count += 1 + more
+    else taken.push({ left, top, count: more, name: { x, y, z, text, color: [255, 205, 170, 255], small: true } })
   }
   for (const { name, count } of taken) names.push(count === 0 ? name : { ...name, text: `${name.text}  +${count}` })
 

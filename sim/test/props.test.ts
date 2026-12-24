@@ -13,6 +13,7 @@ const folder = mkdtempSync(join(tmpdir(), 'fxpilot-props-'))
 after(() => rmSync(folder, { recursive: true, force: true }))
 mkdirSync(join(folder, 'stream/maquinas'), { recursive: true })
 writeFileSync(join(folder, 'stream/maquinas/Barraca.ydr'), boxYdr([-0.5, -0.25, 0], [0.5, 0.25, 2], 0xf800))
+writeFileSync(join(folder, 'stream/comunidade.ydr'), boxYdr([-0.5, -0.25, 0], [0.5, 0.25, 2], 0xf800, true))
 writeFileSync(join(folder, 'stream/ponteiro.ydr'), 'version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 10\n')
 writeFileSync(join(folder, 'stream/torto.ydr'), boxYdr([0, 0, 0], [1, 1, 1], 0).subarray(0, 60))
 const props = new Props()
@@ -42,4 +43,12 @@ test('a forma traz os pontos, os índices e a textura da seção física', () =>
   assert.deepEqual([0, 4, 8, 12, 16].map((at) => points.readFloatLE(at)), [-0.5, -0.25, 0, 0, 0])
   assert.deepEqual([20, 21, 22].map((at) => points.readInt8(at)), [-127, 0, 0])
   assert.deepEqual([textures[0].format, textures[0].width, piece(textures[0].data).readUInt16LE(0)], ['dxt1', 4, 0xf800])
+})
+
+test('os pontos podem estar no segundo lugar, como em muitos modelos da comunidade', () => {
+  const [one, two] = ['barraca', 'comunidade'].map((name) => {
+    const shape = Buffer.from(props.shapeOf(joaat(name))!)
+    return shape.subarray(4 + ((shape.readUInt32LE(0) + 3) & ~3))
+  })
+  assert.deepEqual(two, one)
 })

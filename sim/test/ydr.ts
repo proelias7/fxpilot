@@ -6,9 +6,9 @@ const [VIRTUAL, PHYSICAL] = [0x5000_0000, 0x6000_0000]
 
 /**
  * Um .ydr mínimo, como o jogo os grava: uma caixa de `min` a `max` com uma textura DXT1 de 4 x 4 só de uma cor (565), nela
- * mesma, na seção física. `drawable` é onde o modelo começa.
+ * mesma, na seção física. Com `second`, os pontos vão no segundo lugar que um .ydr tem para eles.
  */
-export function boxYdr([x0, y0, z0]: readonly number[], [x1, y1, z1]: readonly number[], color: number): Uint8Array {
+export function boxYdr([x0, y0, z0]: readonly number[], [x1, y1, z1]: readonly number[], color: number, second = false): Uint8Array {
   const data = Buffer.alloc(0x2000)
   let end = 0x100
   /** Reserva um lugar e grava em `at` o ponteiro para ele. */
@@ -69,7 +69,7 @@ export function boxYdr([x0, y0, z0]: readonly number[], [x1, y1, z1]: readonly n
   }
   data.writeUInt16LE(32, vertices + 8)
   data.writeUInt32LE(corners.length, vertices + 0x18)
-  const points = at(vertices + 0x10, corners.length * 32)
+  const points = at(vertices + (second ? 0x20 : 0x10), corners.length * 32)
   corners.forEach((corner, i) => floats(points + i * 32, ...corner))
   data.writeUInt32LE(triangles.length, indices + 8)
   const list16 = at(indices + 0x10, triangles.length * 2)

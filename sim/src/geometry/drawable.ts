@@ -132,7 +132,8 @@ const [HALF2, FLOAT2, FLOAT3, FLOAT4, SIGNED] = [1, 5, 6, 7, 10]
 function partOf(rsc: Rsc, geometry: number, transform: Transform, shader: Shader): Part | undefined {
   const [vertices, triangles] = [rsc.pointer(geometry + 0x18), rsc.pointer(geometry + 0x38)]
   if (vertices === undefined || triangles === undefined) return undefined
-  const [data, layout, list] = [rsc.pointer(vertices + 0x10), rsc.pointer(vertices + 0x30), rsc.pointer(triangles + 0x10)]
+  // Há dois lugares para os pontos, e muitos dos modelos feitos pela comunidade só preenchem o segundo.
+  const [data, layout, list] = [rsc.pointer(vertices + 0x10) ?? rsc.pointer(vertices + 0x20), rsc.pointer(vertices + 0x30), rsc.pointer(triangles + 0x10)]
   if (data === undefined || layout === undefined || list === undefined) return undefined
   const [stride, count] = [rsc.u16(vertices + 8), rsc.u32(vertices + 0x18)]
   const indices = rsc.bytes(list, rsc.u32(triangles + 8) * 2)
