@@ -473,21 +473,32 @@ export default function App() {
             );
           })}
         </div>
+        <button
+          className="draw"
+          aria-pressed={drawing}
+          title="Draw: freeze the preview and draw on any player, to show the agent what you mean"
+          disabled={!inTauri || !(emulated ? inside.length : player1Up || player2Up)}
+          onClick={toggleDraw}
+        >
+          <Icon name="draw" />
+          Draw
+        </button>
         <div className="tools" role="group" aria-label="Everything">
-          {busy ? (
-            <Tool label="Please wait" disabled onClick={() => {}}>
-              <span className="spinner" />
-            </Tool>
-          ) : everyUp ? (
-            <Tool label="Restart all" disabled={!known} onClick={() => runAll("restart")}>
-              <Icon name="restart" />
-            </Tool>
-          ) : (
-            <button className="btn primary small" disabled={!known} onClick={() => runAll("start")} title="Start all" aria-label="Start all">
-              <Icon name="start" />
-              Start
-            </button>
-          )}
+          {/* O play fica sempre à vista; com tudo de pé, só diz isso. */}
+          <button
+            className="play"
+            aria-label="Start all"
+            aria-busy={busy !== null || undefined}
+            aria-disabled={everyUp || undefined}
+            title={busy ? "Please wait" : everyUp ? "Everything is running" : "Start all"}
+            disabled={!known}
+            onClick={() => !busy && !everyUp && runAll("start")}
+          >
+            {busy ? <span className="spinner" /> : <Icon name="start" />}
+          </button>
+          <Tool label="Restart all" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => runAll("restart")}>
+            <Icon name="restart" />
+          </Tool>
           <Tool label="Stop all" disabled={busy !== null || !(emulated ? simUp : anyUp)} onClick={() => runAll("stop")}>
             <Icon name="stop" />
           </Tool>
@@ -561,17 +572,6 @@ export default function App() {
               })
             )}
           </ul>
-          <button
-            className="side-row draw"
-            aria-label="Draw"
-            aria-pressed={drawing}
-            title="Draw: freeze the preview and draw on any player, to show the agent what you mean"
-            disabled={!inTauri || !(emulated ? inside.length : player1Up || player2Up)}
-            onClick={toggleDraw}
-          >
-            <Icon name="draw" />
-            {sideOpen && "Draw"}
-          </button>
         </aside>
 
         <Stage
