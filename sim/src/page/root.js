@@ -1,8 +1,13 @@
 // A página raiz da NUI simulada: um iframe por resource, como no FiveM, sobre o mundo em volta do player. É a tela
 // que a janela do fxpilot mostra e em que o agente clica: o mouse e o teclado chegam direto a ela.
 
+import { duiEvent, duisSettled, duiSolid, settleDuis } from './duis.js'
 import { paintGround } from './ground.js'
+import { moves } from './markers.js'
+import { picturesSettled } from './pictures.js'
 import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
+import { shapesSettled } from './props.js'
+import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
 import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
 
@@ -54,8 +59,9 @@ let painted = ''
 let repaints = 0
 let watched = false
 let shooting = false
-/** Muda quando chega um quadro do mapa. */
+/** Muda quando chega um quadro do mapa, a forma de um objeto ou uma textura. */
 let version = 0
+const arrived = () => version++
 
 /** Se o que se vê é o mapa: o do menu de pausa do jogo ou o que a janela do fxpilot escolheu. */
 const onMap = () => world?.paused || !view.follow
@@ -80,6 +86,7 @@ window.__sim = (events) => {
     else if (event.type === 'watch') watch(event.on)
     else if (event.type === 'view') change(event)
     else if (event.type === 'player') document.body.dataset.player = event.number
+    else if (event.type === 'dui') duiEvent(event.event)
     else if (frame === undefined) continue
     else if (event.type === 'destroy') {
       frame.element.remove()
@@ -166,8 +173,8 @@ async function uncover() {
   frames.delete(LOADING)
 }
 
-const tile = (x, y, z) => cityTile(x, y, z, () => version++)
-const pixels = (x, y, z) => cityPixels(x, y, z, () => version++)
+const tile = (x, y, z) => cityTile(x, y, z, arrived)
+const pixels = (x, y, z) => cityPixels(x, y, z, arrived)
 
 /** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
 async function read(camera) {
@@ -187,16 +194,21 @@ async function read(camera) {
 /** Desenha o último mundo lido. `shot`: para uma captura, que não depende de como a janela está. */
 function paint(shot) {
   const filmed = !world.paused && (shot || view.follow)
-  const key = [last, version, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
+  // Um marker que gira ou balança anda sozinho, sem o mundo mudar.
+  const beat = filmed && world.drawn.markers.some(moves) ? performance.now() : 0
+  const key = [last, version, beat, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
   repaints = key === painted ? repaints + 1 : 0
   painted = key
   if (!shot && repaints > 0 && repaints !== SHARP) return
   const fit = canvas.width / WIDTH
   const text = shot ? 1 : ratio
   forgetWanted()
-  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text)
+  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text, arrived)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
-  if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height })
+  // O mapa inteiro na tela já mostra o que ele mostraria.
+  if (filmed && world.radar && (shot || view.interfaces)) drawRadar(g, world.radar, tile, arrived, shot)
+  if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height }, arrived)
+  settleDuis()
   if (shot) drawStatus(g, world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
   // A câmera é do script: o mouse não a gira.
   canvas.classList.toggle('still', filmed && !world.scene.game)
@@ -316,6 +328,9 @@ canvas.addEventListener('wheel', (event) => {
 addEventListener('keydown', (event) => event.altKey || typing() || event.preventDefault())
 addEventListener('contextmenu', (event) => event.preventDefault())
 addEventListener('resize', resize)
+addEventListener('message', ({ source, data }) => {
+  if (typeof data?.__solid === 'boolean' && duiSolid(source, data.__solid)) arrived()
+})
 resize()
 
 // O console do F8: um comando do client deste player. Aberto, o teclado é só dele (FRAME_SCRIPT em sim/src/browser.ts).
@@ -369,27 +384,17 @@ input.addEventListener('blur', () => setTimeout(() => {
   if (typing() && document.hasFocus() && document.activeElement !== input) __console(false)
 }))
 
-/** Prepara a tela para uma captura, e depois a devolve a quem está olhando. */
-window.__shoot = async (on) => {
+/** Prepara a tela para uma captura, com as NUIs ou só o cenário, e depois a devolve a quem está olhando. */
+window.__shoot = async (on, interfaces = true) => {
   shooting = on
   document.body.classList.toggle('shot', on)
-  document.body.classList.toggle('bare', !on && !view.interfaces)
+  document.body.classList.toggle('bare', !(on ? interfaces : view.interfaces))
   if (!on) return
   await read(true)
   paint(true)
   // Os quadros do mapa que faltam: sem internet eles não chegam, e a captura não espera muito por eles.
-  await Promise.race([tilesSettled(), wait(1500)])
+  await Promise.race([Promise.all([tilesSettled(), shapesSettled(), picturesSettled(), duisSettled()]), wait(1500)])
   paint(true)
   // A janela pode estar minimizada, e o próximo quadro demorar.
   await Promise.race([nextFrame().then(nextFrame), wait(200)])
-}
-
-/** JPEG do cenário, sem as NUIs. */
-window.__picture = async () => {
-  await window.__shoot(true)
-  try {
-    return canvas.toDataURL('image/jpeg', 0.8)
-  } finally {
-    await window.__shoot(false)
-  }
 }

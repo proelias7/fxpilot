@@ -29,32 +29,50 @@ export interface MapEntity {
   readonly mlo: boolean
 }
 
-/** Entidades de um .ymap: um recurso META (versão 2) cuja raiz é um CMapData. */
-export function readYmap(rsc: Rsc): MapEntity[] {
+/** Um bloco de dados do META, com o nome da estrutura dele. */
+interface Block {
+  readonly name: number
+  readonly at: number
+}
+
+/** A estrutura na raiz de um META (versão 2) e como seguir os ponteiros dela, ou undefined num vazio. */
+function metaOf(rsc: Rsc): { root: number; resolve(at: number): Block | undefined } | undefined {
   const blocks = rsc.pointer(0x30)
   const count = rsc.u16(0x4c)
-  if (blocks === undefined || count === 0) return []
-  const block = (n: number) => {
+  if (blocks === undefined || count === 0) return undefined
+  const block = (n: number): Block | undefined => {
     const at = blocks + (n - 1) * 16
     const data = n >= 1 && n <= count ? rsc.pointer(at + 8) : undefined
-    return data === undefined ? undefined : { name: rsc.u32(at), data }
+    return data === undefined ? undefined : { name: rsc.u32(at), at: data }
   }
+  const root = block(rsc.u32(0x1c))
+  if (root === undefined) return undefined
   // Ponteiro do META: 12 bits de bloco (a partir de 1) e 20 de deslocamento nele.
   const resolve = (at: number) => {
     const pointer = rsc.u32(at)
     const found = block(pointer & 0xfff)
-    return found === undefined ? undefined : { name: found.name, at: found.data + (pointer >>> 12) }
+    return found === undefined ? undefined : { name: found.name, at: found.at + (pointer >>> 12) }
   }
-  const root = block(rsc.u32(0x1c))
-  if (root === undefined) return []
-  const list = resolve(root.data + 96)
-  if (list === undefined) return []
+  return { root: root.at, resolve }
+}
+
+/** As estruturas de uma lista de ponteiros gravada em `at`. */
+function* listed(rsc: Rsc, at: number, resolve: (at: number) => Block | undefined): Generator<Block> {
+  const list = resolve(at)
+  if (list === undefined) return
+  for (let i = 0; i < rsc.u16(at + 8); i++) {
+    const item = resolve(list.at + i * 8)
+    if (item !== undefined) yield item
+  }
+}
+
+/** Entidades de um .ymap: um recurso META cuja raiz é um CMapData. */
+export function readYmap(rsc: Rsc): MapEntity[] {
+  const meta = metaOf(rsc)
+  if (meta === undefined) return []
   const entities: MapEntity[] = []
-  for (let i = 0; i < rsc.u16(root.data + 104); i++) {
-    const entity = resolve(list.at + i * 8)
-    if (entity === undefined) continue
-    const { at } = entity
-    const mlo = entity.name === MLO
+  for (const { name, at } of listed(rsc, meta.root + 96, meta.resolve)) {
+    const mlo = name === MLO
     const [x, y, z, w] = [rsc.f32(at + 48), rsc.f32(at + 52), rsc.f32(at + 56), rsc.f32(at + 60)]
     entities.push({
       archetype: rsc.u32(at + 8),
@@ -67,4 +85,28 @@ export function readYmap(rsc: Rsc): MapEntity[] {
     })
   }
   return entities
+}
+
+/** O que um .ytyp diz de um modelo. Os nomes são hashes, 0 quando não há. */
+export interface Archetype {
+  readonly name: number
+  readonly min: Vec3
+  readonly max: Vec3
+  /** O .ytd com as texturas que não vêm no modelo. */
+  readonly textures: number
+  /** O .ydd em que o modelo está, se não é um .ydr. */
+  readonly dictionary: number
+}
+
+/** Modelos de um .ytyp: um recurso META cuja raiz é um CMapTypes. */
+export function readYtyp(rsc: Rsc): Archetype[] {
+  const meta = metaOf(rsc)
+  if (meta === undefined) return []
+  return [...listed(rsc, meta.root + 24, meta.resolve)].map(({ at }) => ({
+    name: rsc.u32(at + 88),
+    min: rsc.vec3(at + 32),
+    max: rsc.vec3(at + 48),
+    textures: rsc.u32(at + 92),
+    dictionary: rsc.u32(at + 100),
+  }))
 }

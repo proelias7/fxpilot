@@ -2,11 +2,11 @@ import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
 import { hashString } from '../../engine/src/core/natives/index.ts'
 import type { LuaVector } from '../../engine/src/core/lua/index.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
+import { LETTER } from '../drawn.ts'
 import { before, callerOf, contextSetterOf, kept, quiet, setterOf, vector } from '../natives.ts'
 import type { Scene } from '../scene.ts'
-
-/** A altura e a largura média de uma letra do jogo com escala 1, em frações da tela: as que a janela desenha. */
-const LETTER = { height: 0.055, width: 0.0125 }
+import { SCREEN } from '../window.ts'
+import { SAFE_ZONE } from './radar.ts'
 
 /**
  * As natives do que se vê e se ouve no jogo. Nada disto aparece aqui, mas os scripts criam, perguntam se existe e
@@ -43,7 +43,7 @@ export function screen(client: ResourceManager, scene: Scene): void {
   })
   set('DoesParticleFxLoopedExist', 'BOOL', 'int effect', (effect: number) => effects.has(effect) && (effects.get(effect) === 0 || world.byHandle(effects.get(effect)!) !== undefined))
 
-  // Marcas, cordas, minimapas e texturas.
+  // Marcas, cordas e minimapas.
   const [decals, ropes, overlays] = [made(), made(), made()]
   set('AddDecal', 'int', 'int type, float x, float y, float z, float p4, float p5, float p6, float p7, float p8, float p9, float w, float h, float r, float g, float b, float a, float time, BOOL p17, BOOL p18, BOOL p19', () => add(decals))
   set('IsDecalAlive', 'BOOL', 'int decal', (decal: number) => decals.has(decal))
@@ -53,13 +53,6 @@ export function screen(client: ResourceManager, scene: Scene): void {
   set('DeleteRope', 'void', 'int* rope', (rope: NativePointer<number>) => void ropes.delete(rope.get()))
   set('AddMinimapOverlay', 'int', 'char* name', () => add(overlays))
   set('HasMinimapOverlayLoaded', 'BOOL', 'int overlay', (overlay: number) => overlays.has(overlay))
-  const textures = made()
-  set('CreateRuntimeTxd', 'long', 'char* name', () => add(textures))
-  set('CreateRuntimeTexture', 'long', 'long dict, char* name, int width, int height', () => add(textures))
-  set('CreateRuntimeTextureFromImage', 'long', 'long dict, char* name, char* file', () => add(textures))
-  set('CreateRuntimeTextureFromDuiHandle', 'long', 'long dict, char* name, char* dui', () => add(textures))
-  // É o que o jogo dá para uma textura que ele não tem.
-  set('GetTextureResolution', 'Vector3', 'char* dict, char* name', () => vector([4, 4, 0]))
 
   // Som: nada toca, então tudo já acabou.
   set('GetSoundId', 'int', '', () => ++last)
@@ -94,13 +87,10 @@ export function screen(client: ResourceManager, scene: Scene): void {
   const vision = { Nightvision: false, Seethrough: false }
   for (const name of ['Nightvision', 'Seethrough'] as const) set(`Set${name}`, 'void', 'BOOL on', (on: boolean) => void (vision[name] = on))
 
-  // HUD, radar e textos.
-  let [radar, hud] = [true, true]
-  set('DisplayRadar', 'void', 'BOOL on', (on: boolean) => void (radar = on))
+  // HUD e textos. O minimapa está em radar.ts.
+  let hud = true
   set('DisplayHud', 'void', 'BOOL on', (on: boolean) => void (hud = on))
-  set('IsRadarHidden', 'BOOL', '', () => !radar)
   set('IsHudHidden', 'BOOL', '', () => !hud)
-  set('IsMinimapRendering', 'BOOL', '', () => radar)
   set('IsRadarPreferenceSwitchedOn', 'BOOL', '', () => true)
   set('IsHudPreferenceSwitchedOn', 'BOOL', '', () => true)
   set('GetScreenResolution', 'void', 'int* width, int* height', (width: NativePointer<number>, height: NativePointer<number>) => {
@@ -108,13 +98,20 @@ export function screen(client: ResourceManager, scene: Scene): void {
     width.set(1280)
     height.set(720)
   })
-  set('GetSafeZoneSize', 'float', '', () => 1)
+  // A tela do emulador é sempre 16:9. Sem isto a conta dos HUDs que se ajustam a telas largas dividiria por zero.
+  set('GetActiveScreenResolution', 'void', 'int* width, int* height', (width: NativePointer<number>, height: NativePointer<number>) => {
+    width.set(SCREEN.width)
+    height.set(SCREEN.height)
+  })
+  set('GetAspectRatio', 'float', 'BOOL physical', () => SCREEN.width / SCREEN.height)
+  set('GetSafeZoneSize', 'float', '', () => SAFE_ZONE)
   set('GetRenderedCharacterHeight', 'float', 'float scale, int font', (scale: number) => scale * LETTER.height)
-  let scale = 0.5
+  let [scale, font] = [0.5, 0]
   const { text } = world
   before(client, 'SetTextScale', (size: number, height: number) => void (scale = height || size))
+  before(client, 'SetTextFont', (id: number) => void (font = id))
   for (const name of ['BeginTextCommandGetWidth', 'BeginTextCommandLineCount']) set(name, 'void', 'char* label', (label: string | null) => text.begin(label ?? ''))
-  set('EndTextCommandGetWidth', 'float', 'BOOL font', () => Math.fround(text.end().replace(/~[^~\s]{1,40}~/g, '').length * scale * LETTER.width))
+  set('EndTextCommandGetWidth', 'float', 'BOOL font', () => Math.fround(text.end().replace(/~[^~\s]{1,40}~/g, '').length * scale * LETTER.width(font)))
   set('RequestAdditionalText', 'void', 'char* name, int slot', () => {})
   set('HasThisAdditionalTextLoaded', 'BOOL', 'char* name, int slot', () => true)
   set('HasAdditionalTextLoaded', 'BOOL', 'int slot', () => true)
@@ -199,7 +196,7 @@ export function screen(client: ResourceManager, scene: Scene): void {
   set('GetSafeCoordForPed', 'BOOL', `${FROM}, BOOL ground, Vector3* at, int flags`, node(1))
 
   quiet(client, `
-    SetFocusArea SendDuiMessage SetDuiUrl SendDuiMouseMove SendDuiMouseUp SendDuiMouseDown SendDuiMouseWheel SetRuntimeTexturePixel CommitRuntimeTexture SetStaticEmitterEnabled
+    SetFocusArea SetStaticEmitterEnabled
     LinkStaticEmitterToEntity SetEmitterRadioStation SetAmbientZoneListStatePersistent ReleaseScriptAudioBank IsStreamPlaying ReplaceHudColourWithRgba ClearAllHelpMessages
     ClearHelp ClearBrief ClearPrints ClearSmallPrints SetFloatingHelpTextWorldPosition SetFloatingHelpTextStyle SetDeepOceanScaler SetCamNearClip SetCamFarClip SetCamAffectsAiming
     SetCamShakeAmplitude SetGameplayCamShakeAmplitude DisableFirstPersonCamThisFrame SetGameplayCoordHint SetCinematicModeActive ShowCursorThisFrame SetMouseCursorActiveThisFrame
@@ -208,6 +205,7 @@ export function screen(client: ResourceManager, scene: Scene): void {
     SetTvChannel SetTvChannelPlaylist SetTvAudioFrontend SetTvVolume RegisterFontFile ForceLightningFlash DisableVehicleDistantlights ClearReplayStats SetRandomEventFlag
     SetRandomBoats SetRandomTrains SwitchTrainTrack SetTrainTrackSpawnFrequency SetAllVehicleGeneratorsActiveInArea AddScenarioBlockingArea RemoveScenarioBlockingArea
     SetIslandHopperEnabled SetAiGlobalPathNodesType LoadGlobalWaterType DisableInterior UnpinInterior ClearAdditionalText CancelCurrentPoliceReport CreateModelHideExcludingScriptObjects
+    SetScriptGfxDrawOrder SetScriptGfxAlign SetScriptGfxAlignParams ResetScriptGfxAlign SetScriptGfxDrawBehindPausemenu
     OnEnterMp SetInstancePriorityMode MumbleSetActive OnesyncEnableRemoteAttachmentSanitization
   `)
 }

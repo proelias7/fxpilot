@@ -145,6 +145,11 @@ impl Simulator {
         self.bridge()?.sim("view", &json!({ "player": player.number(), "view": view })).await
     }
 
+    /// O relatório de desempenho do emulador, o mesmo da tool `perf_check`; com `reset`, zera as medidas depois de ler.
+    pub async fn perf(&self, reset: bool) -> Result<Value> {
+        self.bridge()?.sim("perf", &json!({ "full": true, "reset": reset })).await
+    }
+
     pub async fn connect(&self, player: Player) -> Result<Value> {
         self.bridge()?.sim("connect", &json!({ "player": player.number() })).await
     }
@@ -153,7 +158,7 @@ impl Simulator {
         self.bridge()?.sim("disconnect", &json!({ "player": player.number() })).await
     }
 
-    fn settings(&self, seed: &Seed) -> Result<Value> {
+    fn settings(&self, seed: &Seed, joining: Option<Player>) -> Result<Value> {
         let cfg = &self.cfg;
         let bridge: Map<String, Value> = FILES.iter().map(|(name, text)| (name.to_string(), json!(text))).collect();
         Ok(json!({
@@ -177,10 +182,12 @@ impl Simulator {
             "browser": cfg.sim.browser,
             "daemon": cfg.daemon.listen,
             "work": cfg.dir.join(".sim"),
+            "joining": joining.map(Player::number),
         }))
     }
 
-    pub async fn start(&self, seed: Seed) -> Result<String> {
+    /// `joining`: quem vai entrar assim que ele subir; a janela dele já vai abrindo.
+    pub async fn start(&self, seed: Seed, joining: Option<Player>) -> Result<String> {
         let mut guard = self.child.lock().await;
         if port_open(&self.cfg.sim.listen).await {
             return Ok("o emulador já estava rodando".into());
@@ -201,7 +208,7 @@ impl Simulator {
             .spawn()
             .with_context(|| format!("não rodei {}: o emulador precisa do Node 22 ou mais novo (sim.node)", self.cfg.sim.node.display()))?;
         tie(&child);
-        child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings(&seed)?).as_bytes()).await?;
+        child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings(&seed, joining)?).as_bytes()).await?;
         let mut line = String::new();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let read = timeout(START, out.read_line(&mut line)).await;

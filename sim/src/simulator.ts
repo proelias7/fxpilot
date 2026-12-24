@@ -16,15 +16,22 @@ import {
 import { normalizePath } from '../engine/src/core/engine/glob.ts'
 import { LuaFatalError } from '../engine/src/core/lua/index.ts'
 import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
-import { Database, readable } from './database.ts'
+import { aside, type Portable } from './aside.ts'
+import { Database } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap } from './geometry/map.ts'
+import { findMask } from './geometry/textures.ts'
 import { carryColors, type Entry, Log } from './log.ts'
+import { props } from './props.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
 import { ServerNatives } from './game/server.ts'
 import { learnWeapons } from './game/weapons.ts'
 import { learnVehicles, ModelNames } from './models.ts'
+import { before } from './natives.ts'
+import { Outfits } from './outfits.ts'
+import { performanceReport, type Source } from './performance.ts'
+import { Profile } from './profile.ts'
 import { Body, describeWorld } from './world.ts'
 
 const FRAME = 1000 / 60
@@ -81,6 +88,7 @@ export interface Client {
   readonly log: Log
   readonly body: Body
   readonly loading: Loading
+  readonly profile: Profile
 }
 
 /** O que build.mjs acrescenta ao motor. */
@@ -127,7 +135,9 @@ function identifiersOf(name: string, number: number, real: readonly string[]): s
  */
 export class Simulator {
   readonly engine: Engine
-  readonly map: GameMap
+  readonly map = new GameMap()
+  /** Os mapas das resources já foram lidos. */
+  mapped: Promise<void> = Promise.resolve()
   readonly database: Database
   readonly tables: Tables
   readonly serverLog: Log
@@ -137,9 +147,13 @@ export class Simulator {
   readonly #options: SimulatorOptions
   readonly #files: ServerFiles
   readonly #clients = new Map<number, Client>()
+  readonly #outfits = new Outfits()
   #models: ModelNames | undefined
   readonly #natives: ServerNatives
   readonly #clientLogs = new Map<string, Log>()
+  readonly #profile: Profile
+  /** O texto dos scripts citados no relatório de desempenho, relido depois de um tempo. */
+  readonly #sources = new Map<string, { at: number; found: ReturnType<Source> }>()
   /** O que o servidor espera de fora: respostas HTTP e o banco abrindo. */
   readonly #pending: Set<Promise<unknown>>
   readonly #waits = new Map<symbol, Pace>()
@@ -151,9 +165,8 @@ export class Simulator {
   skipped = 0
   crash: string | undefined
 
-  private constructor(engine: Engine, map: GameMap, parts: Parts, options: SimulatorOptions) {
+  private constructor(engine: Engine, parts: Parts, options: SimulatorOptions) {
     this.engine = engine
-    this.map = map
     this.database = parts.database
     const tables = parts.tables
     this.tables = tables
@@ -172,6 +185,7 @@ export class Simulator {
     this.#pending = parts.pending
     this.#files = parts.files
     this.#options = options
+    this.#profile = this.#watch(engine.server)
     this.#natives = new ServerNatives(engine.server, () => [...this.#clients.values()].map(({ manager, player }) => ({ manager, netId: player.netId })))
   }
 
@@ -215,6 +229,11 @@ export class Simulator {
       log?.push(entryOf(line))
     })
     const open = sqliteDatabase(assets.sqlite)
+    const { seed } = options
+    // Importar o dump leva segundos: começa já, e o banco abre com ele pronto.
+    const seeded = () => (seed === undefined ? undefined : aside('database', { sqlite: assets.sqlite, path: seed }))
+    let seeding = seeded()
+    seeding?.catch(() => {})
     const http: HttpClient = options.http
       ? (request) => track(fetchHttpClient(request))
       : async ({ url }) => {
@@ -241,12 +260,15 @@ export class Simulator {
         http,
         watchdog: { timeoutMs: 15_000 },
         oneSync: !lines.some((line) => /^set\s+onesync\s+"?(off|false|0)\b/i.test(line)),
-        database: (connection) =>
-          track(
-            open(connection).then((client) => {
+        database: (connection) => {
+          const ready = seeding ?? seeded()
+          seeding = undefined
+          return track(
+            Promise.all([open(connection), ready]).then(([client, copy]) => {
               database.opened(client)
-              if (options.seed === undefined) return tables.wrap(client)
-              seedErrors.push(...client.seed([{ path: 'seed', sql: readable(readFileSync(options.seed, 'utf8')) }]))
+              if (copy === undefined) return tables.wrap(client)
+              ;(client as typeof client & Portable).adopt(copy)
+              seedErrors.push(...copy.errors)
               notes.push({
                 channel: 'server oxmysql',
                 text: options.createTables
@@ -256,13 +278,13 @@ export class Simulator {
               Object.assign(client, { seeded: true })
               return tables.wrap(client)
             }),
-          ),
+          )
+        },
       },
     })
     const { server } = engine
     const simulator = new Simulator(
       engine,
-      new GameMap(),
       { database, tables, serverLog, notes, clientLogs, pending, files },
       options,
     )
@@ -278,8 +300,12 @@ export class Simulator {
       run('ensure agent_bridge')
       server.endInitialConfiguration()
     })
-    const map = options.map ? GameMap.load(simulator.#started(), join(options.dir, 'resources')) : simulator.map
-    ;(simulator as { map: GameMap }).map = map
+    if (options.map) {
+      simulator.mapped = aside('map', { resources: simulator.#started(), root: join(options.dir, 'resources') }).then(
+        (index) => simulator.map.fill(index),
+        (error: Error) => notes.push({ channel: 'map', text: `the maps of the resources were not read: ${error.message}` }),
+      )
+    }
     while (engine.clock.now < STARTUP && simulator.crash === undefined) {
       await Promise.allSettled([...pending])
       simulator.#survive(() => engine.advance(50))
@@ -287,6 +313,8 @@ export class Simulator {
     const folders = simulator.#started().map(({ path }) => path)
     learnVehicles(folders)
     learnWeapons(folders)
+    // Uma resource parada ainda diz como é o modelo que o script de outra cria.
+    props.learn(() => [...simulator.#started(), ...simulator.#placed([...engine.server.resources])].map(({ path }) => path))
     simulator.#survey(false)
     simulator.started.seedErrors.push(...seedErrors)
     simulator.started.resources = simulator.#started().length
@@ -302,9 +330,12 @@ export class Simulator {
 
   /** Resources no ar (e, com `starting`, as que estão subindo), com a pasta delas no disco. */
   #started(starting = false): { name: string; path: string }[] {
-    return [...this.engine.server.resources]
-      .filter(({ state }) => state === 'started' || (starting && state === 'starting'))
-      .map(({ name, path }) => ({ name, path: join(this.#options.dir, normalizePath(path)) }))
+    return this.#placed([...this.engine.server.resources].filter(({ state }) => state === 'started' || (starting && state === 'starting')))
+  }
+
+  /** Resources com o caminho delas no disco. */
+  #placed(resources: readonly { name: string; path: string }[]): { name: string; path: string }[] {
+    return resources.map(({ name, path }) => ({ name, path: join(this.#options.dir, normalizePath(path)) }))
   }
 
   /**
@@ -320,9 +351,12 @@ export class Simulator {
       { watchdog: { timeoutMs: 15_000 } },
     )
     const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
-    const playerOf = (netId: number | undefined) => (netId === undefined ? number : [...this.#clients.values()].find((other) => other.player.netId === netId)?.number)
-    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf)
-    const client: Client = { number, manager, player, log, body, loading: new Loading(manager, this.engine.server) }
+    const playerOf = (netId: number | undefined) => {
+      const other = netId === undefined ? undefined : [...this.#clients.values()].find(({ player }) => player.netId === netId)
+      return netId === undefined ? { number } : other && { number: other.number, posture: other.body.posture }
+    }
+    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, this.#outfits, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
+    const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
     // Esperando a entrada, o relógio pode correr; esperando a tela, não: quem já está no jogo o veria acelerar.
@@ -332,7 +366,8 @@ export class Simulator {
     starting.beforeStart = (run) => {
       starting.beforeStart = undefined
       done()
-      void Promise.race([cover().catch(() => {}), sleep(COVER)]).then(() =>
+      const covered = Promise.race([cover().catch(() => {}), sleep(COVER)])
+      void Promise.all([covered, this.mapped]).then(() =>
         manager.enqueue(() => {
           run()
           started = true
@@ -411,6 +446,8 @@ export class Simulator {
   #reload(name: string | undefined): void {
     const { server } = this.engine
     const resource = name === undefined ? undefined : server.getResource(name)
+    // Um modelo novo na pasta stream também vale depois do restart.
+    props.forget()
     this.tables.forget(resource === undefined ? undefined : join(this.#options.dir, normalizePath(resource.path)))
     const changed = this.#files.changed(resource === undefined ? '' : normalizePath(resource.path))
     if (server.files instanceof MemoryFileSystem) for (const path of changed) server.files.refresh(path)
@@ -473,6 +510,47 @@ export class Simulator {
       for (const command of down ? input.keyDown(key) : input.keyUp(key)) console.commands.invoke(command, '')
     })
     this.#touch()
+  }
+
+  /** Passa a medir um processo, antes de as resources dele subirem. */
+  #watch(manager: ResourceManager): Profile {
+    const profile = new Profile(manager, () => this.#clients.size)
+    const names = manager.side === 'server' ? { client: ['TriggerClientEventInternal', 'TriggerLatentClientEventInternal'] } : { server: ['TriggerServerEventInternal', 'TriggerLatentServerEventInternal'] }
+    for (const [way, natives] of Object.entries({ ...names, local: ['TriggerEventInternal'] })) {
+      for (const native of natives) before(manager, native, (event: string) => profile.event(way as 'client' | 'server' | 'local', String(event)))
+    }
+    return profile
+  }
+
+  /** As resources com problema de desempenho, onde está cada um, e quanto cada uma custa. */
+  performance(only: string | undefined, reset: boolean) {
+    const clients = [...this.#clients.values()]
+    const report = performanceReport(
+      [{ reading: this.#profile.read() }, ...clients.map(({ number, profile }) => ({ reading: profile.read(), player: number }))],
+      (file) => this.#source(file),
+      only,
+    )
+    if (reset) for (const profile of [this.#profile, ...clients.map((client) => client.profile)]) profile.reset()
+    return report
+  }
+
+  /** Um arquivo `resource/caminho`, como os scripts o chamam, no disco. */
+  #source(file: string): ReturnType<Source> {
+    const known = this.#sources.get(file)
+    if (known !== undefined && performance.now() - known.at < 10_000) return known.found
+    const slash = file.indexOf('/')
+    const resource = this.engine.server.getResource(file.slice(0, slash))
+    let found: ReturnType<Source>
+    if (resource !== undefined) {
+      const path = join(this.#options.dir, normalizePath(resource.path), file.slice(slash + 1))
+      try {
+        found = { path, lines: readFileSync(path, 'utf8').split('\n') }
+      } catch {
+        found = undefined
+      }
+    }
+    this.#sources.set(file, { at: performance.now(), found })
+    return found
   }
 
   stop(): void {
