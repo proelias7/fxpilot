@@ -5,7 +5,7 @@ import { drawFigure, hsl } from './figure.js'
 import { drawItem, layered } from './hud.js'
 import { markerLayers } from './markers.js'
 import { drawTriangle, pictureOf, tinted } from './pictures.js'
-import { drawProps, shapeOf } from './props.js'
+import { drawHoles, drawProps, pagesOn, shapeOf } from './props.js'
 
 const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
@@ -56,7 +56,7 @@ const rgba = ([r, g, b, a], most = 1) => `rgba(${r},${g},${b},${Math.min(most, a
  * @param {number} ratio pixels do canvas por pixel da tela, para os textos
  * @param {() => void} arrived a forma de um objeto ou uma textura chegou, e há o que desenhar de novo
  */
-export function drawScene(g, { scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, hud } }, backdrop, ratio, arrived) {
+export function drawScene(g, { scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, hud, replaced } }, backdrop, ratio, arrived) {
   const { width, height } = g.canvas
   const zoom = height / 2 / Math.tan((camera.fov * Math.PI) / 360)
   const c = camera.m
@@ -277,7 +277,18 @@ export function drawScene(g, { scene: { camera, floor, actors }, plan, entities,
   // Do mais longe para o mais perto. Os objetos com forma que vêm seguidos vão juntos para a placa de vídeo.
   let run = []
   const flush = () => {
-    if (run.length > 0) g.drawImage(drawProps(run, camera, zoom, width, height), 0, 0)
+    if (run.length === 0) return
+    g.drawImage(drawProps(run, camera, zoom, width, height, replaced, arrived), 0, 0)
+    const holes = replaced.length > 0 ? drawHoles(run, camera, replaced) : undefined
+    if (holes !== undefined) {
+      g.globalCompositeOperation = 'destination-out'
+      g.drawImage(holes, 0, 0)
+      g.globalCompositeOperation = 'source-over'
+      for (const { x, y, z, m, shape } of run) {
+        const at = ([a, b, h]) => see(x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h)
+        for (const { image, planes } of pagesOn(shape, replaced, arrived)) for (const { corners, uv, piece } of planes) showDui(g, image, corners.map((p) => lens(at(p))), uv, 1, piece, true)
+      }
+    }
     run = []
   }
   for (const { draw, prop } of layers.filter(({ wall }) => !wall || room-- > 0).reverse()) {

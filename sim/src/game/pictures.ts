@@ -1,5 +1,6 @@
 import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
 import type { Texture as Streamed } from '../geometry/drawable.ts'
+import { joaat } from '../geometry/meta.ts'
 import { contextSetterOf, setterOf, vector } from '../natives.ts'
 import { Duis } from './dui.ts'
 import { props } from '../props.ts'
@@ -35,6 +36,8 @@ export class Pictures {
   readonly #dicts = new Map<number, string>()
   readonly #named = new Map<string, Texture>()
   readonly #textures = new Map<number, Texture>()
+  /** O que os scripts puseram no lugar das texturas de um modelo (AddReplaceTexture), pela que saiu. */
+  readonly #replaced = new Map<string, { readonly dict: number; readonly name: string; readonly by: readonly [dict: string | null, name: string | null] }>()
   /** As páginas que os scripts usam como textura. */
   readonly duis: Duis
   #last = 0
@@ -54,6 +57,21 @@ export class Pictures {
     if (texture?.dui !== undefined) return `dui.${texture.dui}`
     if (texture !== undefined) return `${texture.id}.${texture.version}`
     return dict && name && props.brings(dict) ? `${keyOf(dict, name)}.0` : undefined
+  }
+
+  /** Troca a textura `name` do modelo ou do .ytd `dict`; sem `by`, volta a de antes. */
+  replace(dict: string | null, name: string | null, by?: readonly [dict: string | null, name: string | null]): void {
+    const key = keyOf(dict, name)
+    if (by === undefined || keyOf(...by) === key) this.#replaced.delete(key)
+    else this.#replaced.set(key, { dict: joaat(dict ?? ''), name: (name ?? '').toLowerCase(), by })
+  }
+
+  /** As trocas que valem agora, com a imagem de cada uma como a página a pede. */
+  get replaced() {
+    return [...this.#replaced.values()].flatMap(({ dict, name, by }) => {
+      const image = this.find(...by)
+      return image === undefined ? [] : [{ dict, name, image }]
+    })
   }
 
   read(id: string): Picture | undefined {

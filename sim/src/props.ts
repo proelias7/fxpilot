@@ -60,7 +60,9 @@ export class Props {
     return attempt(() => {
       const { rsc, at } = found
       const parts = partsOf(rsc, at)
-      return parts.length === 0 ? undefined : pack(parts, this.#textures(name, rsc, at, new Set(parts.flatMap(({ texture }) => texture ?? []))))
+      if (parts.length === 0) return undefined
+      const { textures = 0, dictionary = 0 } = this.#files().archetypes.get(name) ?? {}
+      return pack(parts, this.#textures(name, rsc, at, new Set(parts.flatMap(({ texture }) => texture ?? []))), [name, textures, dictionary])
     })
   }
 
@@ -152,7 +154,8 @@ function* streamed(folder: string): Generator<[file: string, name: string, exten
   }
 }
 
-function pack(parts: ReturnType<typeof partsOf>, textures: readonly Texture[]): Uint8Array {
+/** `dicts` são os .ytd em que o jogo procura as texturas do modelo: por eles e pelo nome, um script as troca. */
+function pack(parts: ReturnType<typeof partsOf>, textures: readonly Texture[], dicts: readonly number[]): Uint8Array {
   const pieces: Uint8Array[] = []
   let size = 0
   const put = (bytes: Uint8Array) => {
@@ -166,7 +169,8 @@ function pack(parts: ReturnType<typeof partsOf>, textures: readonly Texture[]): 
   }
   const head = Buffer.from(
     JSON.stringify({
-      parts: parts.map(({ points, indices, texture, blend }) => ({ points: put(points), indices: put(indices), texture: textures.findIndex(({ name }) => name === texture), blend })),
+      dicts,
+      parts: parts.map(({ points, indices, texture, blend }) => ({ name: texture, points: put(points), indices: put(indices), texture: textures.findIndex(({ name }) => name === texture), blend })),
       textures: textures.map(({ format, width, height, data }) => ({ format, width, height, data: put(data) })),
     }),
   )

@@ -1,5 +1,8 @@
 // Os objetos dos scripts com a forma e as texturas do modelo que a resource traz (sim/src/props.ts), pela placa de vídeo.
 // Ela desenha numa tela à parte, que scene.js põe por cima do que está mais longe.
+import { isDui } from './duis.js'
+import { pictureOf } from './pictures.js'
+import { planesOf } from './planes.js'
 
 /** Quantos bytes de modelos ficam na placa: passando disto, saem os que não aparecem há mais tempo. */
 const BUDGET = 48 * 1024 * 1024
@@ -38,7 +41,10 @@ uniform float cut;
 uniform float alpha;
 out vec4 color;
 void main() {
-  vec4 base = textured > 0.0 ? texture(image, at) : vec4(0.66, 0.6, 0.52, 1.0);
+  // Sem textura, a cor de um objeto qualquer; no lugar de uma página, preto.
+  vec4 base = textured > 0.0 ? texture(image, at) : textured < 0.0 ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(0.66, 0.6, 0.52, 1.0);
+  // As imagens dos scripts chegam já multiplicadas pela transparência.
+  if (textured > 1.0) base.rgb /= max(base.a, 0.004);
   if (cut >= 0.0 && base.a < cut) discard;
   // Sem normal no arquivo vale a da própria face. As duas faces de cada triângulo aparecem.
   vec3 n = dot(normal, normal) > 0.01 ? normalize(normal) : normalize(cross(dFdx(ray), dFdy(ray)));
@@ -48,7 +54,12 @@ void main() {
   color = vec4(min(base.rgb * light, 1.0) * a, a);
 }`
 
-/** @typedef {{ state: 'loading' | 'ready' | 'missing', parts: any[], textures: WebGLTexture[], bytes: number, used: number }} Shape */
+/** Quantas imagens dos scripts ficam na placa. */
+const KEPT = 32
+
+/** @typedef {{ model: number, state: 'loading' | 'ready' | 'missing', dicts: number[], parts: any[], textures: WebGLTexture[], bytes: number, used: number, planes?: Promise<void> }} Shape */
+/** Uma textura que um script trocou (AddReplaceTexture): o .ytd ou o modelo dela, o nome, e a imagem que entrou no lugar.
+ * @typedef {{ dict: number, name: string, image: string }} Swap */
 /** @type {Map<number, Shape>} */
 const shapes = new Map()
 /** @type {WebGL2RenderingContext | null | undefined} */
@@ -56,6 +67,8 @@ let gl
 let uniforms
 let formats
 let sheet
+/** As imagens dos scripts que estão na placa. @type {Map<string, { image: ImageBitmap, texture: WebGLTexture }>} */
+const uploaded = new Map()
 let busy = 0
 let shrinking
 
@@ -66,6 +79,7 @@ function start() {
   sheet.addEventListener('webglcontextlost', () => {
     gl = undefined
     shapes.clear()
+    uploaded.clear()
   })
   const context = sheet.getContext('webgl2', { antialias: true, alpha: true })
   if (context === null) return null
@@ -97,12 +111,71 @@ export function shapeOf(model, arrived) {
   if (gl === null || !model) return undefined
   let shape = shapes.get(model)
   if (shape === undefined) {
-    shape = { state: 'loading', parts: [], textures: [], bytes: 0, used: performance.now() }
+    shape = { model, state: 'loading', dicts: [], parts: [], textures: [], bytes: 0, used: performance.now() }
     shapes.set(model, shape)
     void fetchShape(model, shape).then(arrived)
   }
   shape.used = performance.now()
   return shape.state === 'ready' ? shape : undefined
+}
+
+/** O cabeçalho de uma forma (Props.shapeOf) e como ler cada pedaço dela. */
+function opened(data) {
+  const length = new DataView(data).getUint32(0, true)
+  const start = 4 + ((length + 3) & ~3)
+  return { head: JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length))), piece: ([from, size]) => new Uint8Array(data, start + from, size) }
+}
+
+/** Onde as páginas caem nas partes que os scripts cobriram com elas: os pontos já não estão aqui, e a forma é lida de novo. */
+async function findPlanes(shape, arrived) {
+  busy++
+  const data = await fetch(`prop/${shape.model}`).then((response) => (response.ok ? response.arrayBuffer() : undefined)).finally(() => busy--)
+  if (data === undefined) return
+  const { head, piece } = opened(data)
+  shape.parts.forEach((part, i) => {
+    const { points, indices } = head.parts[i]
+    // Um modelo inteiro coberto por uma página não é uma tela.
+    const { buffer, byteOffset, length } = piece(points)
+    part.planes = indices[1] > 12_000 ? [] : planesOf(new DataView(buffer, byteOffset, length), new Uint16Array(piece(indices).slice().buffer))
+  })
+  arrived()
+}
+
+/** A imagem que um script pôs no lugar da textura de uma parte. */
+const swapOf = (swaps, shape, { name }) => swaps.find((swap) => swap.name === name && shape.dicts.includes(swap.dict))?.image
+
+/** Uma imagem de script na placa, ou undefined enquanto ela não chega. */
+function uploadedOf(id, arrived) {
+  const image = pictureOf(id, arrived)
+  if (image === undefined) return undefined
+  const key = id.slice(0, id.lastIndexOf('.'))
+  let kept = uploaded.get(key)
+  if (kept?.image !== image) {
+    if (kept !== undefined) gl.deleteTexture(kept.texture)
+    else if (uploaded.size >= KEPT) {
+      const [oldest, { texture }] = uploaded.entries().next().value
+      gl.deleteTexture(texture)
+      uploaded.delete(oldest)
+    }
+    kept = { image, texture: gl.createTexture() }
+    gl.bindTexture(gl.TEXTURE_2D, kept.texture)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image)
+    gl.generateMipmap(gl.TEXTURE_2D)
+  } else uploaded.delete(key)
+  // A última usada fica no fim da fila.
+  uploaded.set(key, kept)
+  return kept.texture
+}
+
+/**
+ * As páginas que cobrem partes de um objeto, e os planos do modelo em que elas estão, se já se sabe.
+ * @param {Shape} shape
+ * @param {Swap[]} swaps
+ */
+export function pagesOn(shape, swaps, arrived) {
+  const covered = swaps.length === 0 ? [] : shape.parts.map((part) => ({ part, image: swapOf(swaps, shape, part) })).filter(({ image }) => isDui(image))
+  if (covered.length > 0) shape.planes ??= findPlanes(shape, arrived).catch((error) => console.debug(error))
+  return covered.map(({ part, image }) => ({ image, planes: part.planes ?? [] }))
 }
 
 async function fetchShape(model, shape) {
@@ -127,11 +200,9 @@ async function fetchShape(model, shape) {
 }
 
 function upload(shape, data) {
-  const length = new DataView(data).getUint32(0, true)
-  const { parts, textures } = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length)))
-  const start = 4 + ((length + 3) & ~3)
-  const piece = ([from, size]) => new Uint8Array(data, start + from, size)
+  const { head: { dicts, parts, textures }, piece } = opened(data)
   shape.bytes = data.byteLength
+  shape.dicts = dicts
   shape.textures = textures.map(({ format, width, height, data }) => {
     const bytes = piece(data)
     const texture = gl.createTexture()
@@ -151,7 +222,7 @@ function upload(shape, data) {
     }
     return texture
   })
-  shape.parts = parts.map(({ points, indices, texture, blend }) => {
+  shape.parts = parts.map(({ name, points, indices, texture, blend }) => {
     const array = gl.createVertexArray()
     gl.bindVertexArray(array)
     const buffers = [gl.createBuffer(), gl.createBuffer()]
@@ -164,7 +235,7 @@ function upload(shape, data) {
     gl.vertexAttribPointer(2, 3, gl.BYTE, true, 24, 20)
     for (const at of [0, 1, 2]) gl.enableVertexAttribArray(at)
     gl.bindVertexArray(null)
-    return { array, buffers, count: indices[1] / 2, texture: shape.textures[texture], blend }
+    return { name, array, buffers, count: indices[1] / 2, texture: shape.textures[texture], blend }
   })
 }
 
@@ -196,8 +267,9 @@ export async function shapesSettled() {
  * @param {{ x: number, y: number, z: number, m: readonly number[], alpha: number, shape: Shape }[]} list
  * @param {{ x: number, y: number, z: number, m: readonly number[] }} camera
  * @param {number} zoom pixels da tela por metro a um metro da câmera
+ * @param {Swap[]} swaps
  */
-export function drawProps(list, camera, zoom, width, height) {
+export function drawProps(list, camera, zoom, width, height, swaps, arrived) {
   if (sheet.width !== width || sheet.height !== height) {
     sheet.width = width
     sheet.height = height
@@ -223,8 +295,12 @@ export function drawProps(list, camera, zoom, width, height) {
       gl.uniformMatrix3fv(uniforms.turn, true, m)
       gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)
       gl.uniform1f(uniforms.alpha, alpha)
-      for (const { array, count, texture, blend } of parts) {
-        gl.uniform1f(uniforms.textured, texture ? 1 : 0)
+      for (const part of parts) {
+        const { array, count, blend } = part
+        const swap = swaps.length === 0 ? undefined : swapOf(swaps, shape, part)
+        const placed = swap === undefined || isDui(swap) ? undefined : uploadedOf(swap, arrived)
+        const texture = isDui(swap) ? undefined : (placed ?? part.texture)
+        gl.uniform1f(uniforms.textured, isDui(swap) ? -1 : placed ? 2 : texture ? 1 : 0)
         gl.uniform1f(uniforms.cut, blend === 'glass' ? -1 : blend === 'cutout' ? 0.5 : 0)
         gl.bindTexture(gl.TEXTURE_2D, texture ?? null)
         gl.bindVertexArray(array)
@@ -232,5 +308,30 @@ export function drawProps(list, camera, zoom, width, height) {
       }
     }
   }
+  return sheet
+}
+
+/**
+ * Depois de `drawProps`: só o que se vê das partes cobertas por páginas, que é o furo por onde elas aparecem. undefined se
+ * nenhuma está coberta.
+ */
+export function drawHoles(list, camera, swaps) {
+  const covered = list.flatMap((prop) => prop.shape.parts.filter((part) => isDui(swapOf(swaps, prop.shape, part))).map((part) => ({ ...prop, part })))
+  if (covered.length === 0) return undefined
+  // A profundidade fica: o que está na frente delas continua na frente.
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  gl.disable(gl.BLEND)
+  gl.depthMask(false)
+  gl.depthFunc(gl.LEQUAL)
+  gl.uniform1f(uniforms.alpha, 1)
+  gl.uniform1f(uniforms.textured, -1)
+  gl.uniform1f(uniforms.cut, -1)
+  for (const { x, y, z, m, part } of covered) {
+    gl.uniformMatrix3fv(uniforms.turn, true, m)
+    gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)
+    gl.bindVertexArray(part.array)
+    gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_SHORT, 0)
+  }
+  gl.depthFunc(gl.LESS)
   return sheet
 }

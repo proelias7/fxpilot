@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { boxYdr } from './ydr.ts'
 import { ytd } from './ytd.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -18,6 +19,8 @@ cpSync(join(here, 'server'), join(dir, 'server'), { recursive: true })
 // O recorte do minimapa que um HUD põe no lugar do jogo: aqui, só a metade de cima.
 mkdirSync(join(dir, 'server/resources/[demo]/painel/stream'))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/recorte.ytd'), ytd('radarmasksm', 64, 32, (_x, y) => (y < 4 ? 255 : 0)))
+// Uma caixa azul de 2 m, com a mesma textura nas seis faces: a máquina em que um script põe a tela.
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/maquina.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0x001f))
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
@@ -671,6 +674,20 @@ await test('sprites, markers com textura e textos chegam à tela como o script p
   equal(alphas, [64, 32, 255, 0])
   if (process.env.SIM_SHOTS) writeFileSync(join(process.env.SIM_SHOTS, 'desenhos.jpg'), Buffer.from((await call('game_screenshot')).data, 'base64'))
 })
+/** As cores da captura em alguns pontos dela, em frações da tela: verde, vermelho, azul ou o que houver do mundo. */
+const colors = async (name, ...points) => {
+  const { data } = await call('game_screenshot')
+  if (process.env.SIM_SHOTS) writeFileSync(join(process.env.SIM_SHOTS, `${name}.jpg`), Buffer.from(data, 'base64'))
+  return page.evaluate(`fetch('data:image/jpeg;base64,${data}').then(async (r) => {
+    const image = await createImageBitmap(await r.blob())
+    const g = new OffscreenCanvas(image.width, image.height).getContext('2d')
+    g.drawImage(image, 0, 0)
+    return ${JSON.stringify(points)}.map(([x, y]) => {
+      const [r, green, b] = g.getImageData(Math.round(x * image.width), Math.round(y * image.height), 1, 1).data
+      return green > 150 && r < 60 && b < 120 ? 'verde' : r > 150 && green < 60 && b < 60 ? 'vermelho' : b > 120 && r < 40 && green < 40 ? 'azul' : 'mundo'
+    })
+  })`)
+}
 await test('uma página de CreateDui aparece onde o script a desenha, atrás de quem está na frente, e recebe mensagens e cliques', async () => {
   const [size, handle] = await lua(`
     SetGameplayCamRelativeHeading(0.0)
@@ -698,20 +715,6 @@ await test('uma página de CreateDui aparece onde o script a desenha, atrás de 
     Wait(300)
     return { GetTextureResolution('telas', 'tela'), GetDuiHandle(dui) }`)
   equal([size.x, size.y, handle !== ''], [256, 128, true])
-  /** As cores da captura em alguns pontos dela, em frações da tela: verde, vermelho ou o que houver do mundo. */
-  const colors = async (name, ...points) => {
-    const { data } = await call('game_screenshot')
-    if (process.env.SIM_SHOTS) writeFileSync(join(process.env.SIM_SHOTS, `${name}.jpg`), Buffer.from(data, 'base64'))
-    return page.evaluate(`fetch('data:image/jpeg;base64,${data}').then(async (r) => {
-      const image = await createImageBitmap(await r.blob())
-      const g = new OffscreenCanvas(image.width, image.height).getContext('2d')
-      g.drawImage(image, 0, 0)
-      return ${JSON.stringify(points)}.map(([x, y]) => {
-        const [r, green, b] = g.getImageData(Math.round(x * image.width), Math.round(y * image.height), 1, 1).data
-        return green > 150 && r < 60 && b < 120 ? 'verde' : r > 200 && green < 60 && b < 60 ? 'vermelho' : 'mundo'
-      })
-    })`)
-  }
   const at = (a, b) => lua(`
     local o, h = GetEntityCoords(PlayerPedId()), math.rad(GetEntityHeading(PlayerPedId()))
     local p = o + vector3(-math.sin(h), math.cos(h), 0.0) * 2.0 + vector3(math.cos(h), math.sin(h), 0.0) * ${a} + vector3(0.0, 0.0, ${b})
@@ -727,6 +730,36 @@ await test('uma página de CreateDui aparece onde o script a desenha, atrás de 
   equal(await colors('dui-vidro', [0.8, 0.25], [0.8, 0.18], [0.6, 0.25]), ['vermelho', 'mundo', 'mundo'])
   equal(await lua("local antes = IsDuiAvailable(_G.Dui) DestroyDui(_G.Dui) local depois = IsDuiAvailable(_G.Dui) _G.Dui = nil Wait(200) return { antes, depois }"), [1, false])
   equal(await page.evaluate("document.querySelectorAll('iframe.dui').length"), 0)
+})
+await test('AddReplaceTexture troca a textura de um modelo por uma página ou por uma imagem, e o player na frente a cobre', async () => {
+  const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
+  await lua(`
+    SetGameplayCamRelativeHeading(0.0)
+    RequestModel('maquina') while not HasModelLoaded('maquina') do Wait(0) end
+    local o = GetOffsetFromEntityInWorldCoords(PlayerPedId(), 0.0, 3.0, -1.0)
+    _G.Maquina = CreateObject(GetHashKey('maquina'), o.x, o.y, o.z, false, false, false)
+    SetEntityHeading(_G.Maquina, GetEntityHeading(PlayerPedId()))
+    _G.Dui = CreateDui('nui://controles/web/tela.html', 256, 128)
+    CreateRuntimeTextureFromDuiHandle(CreateRuntimeTxd('maquina_tela'), 'tela', GetDuiHandle(_G.Dui))
+    CreateRuntimeTextureFromImage(CreateRuntimeTxd('maquina_foto'), 'foto', '${dot}')
+    Wait(500)`)
+  // Os cantos da face virada para quem olha, o peito do player e um ponto fora dela.
+  const points = await lua(`
+    local out = {}
+    for _, c in ipairs({ { -0.85, 1.8 }, { 0.85, 1.8 }, { 0.85, 0.4 }, { -0.85, 0.4 }, { -1.6, 1.0 } }) do
+      local p = GetOffsetFromEntityInWorldCoords(_G.Maquina, c[1], -1.0, c[2])
+      local _, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) out[#out + 1] = { x, y }
+    end
+    local p = GetPedBoneCoords(PlayerPedId(), 24818, 0.0, 0.0, 0.0) local _, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) out[#out + 1] = { x, y }
+    return out`)
+  equal(await colors('maquina-antes', ...points), ['azul', 'azul', 'azul', 'azul', 'mundo', 'mundo'])
+  await lua("AddReplaceTexture('Maquina', 'pintura', 'maquina_tela', 'tela') Wait(500)")
+  equal(await colors('maquina-dui', ...points), ['verde', 'verde', 'verde', 'verde', 'mundo', 'mundo'])
+  await lua("AddReplaceTexture('maquina', 'PINTURA', 'maquina_foto', 'foto') Wait(300)")
+  equal(await colors('maquina-foto', ...points), ['vermelho', 'vermelho', 'vermelho', 'vermelho', 'mundo', 'mundo'])
+  await lua("RemoveReplaceTexture('maquina', 'pintura') Wait(300)")
+  equal(await colors('maquina-depois', ...points), ['azul', 'azul', 'azul', 'azul', 'mundo', 'mundo'])
+  await lua('DeleteEntity(_G.Maquina) DestroyDui(_G.Dui) _G.Dui = nil')
 })
 await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {
   equal((await page.world()).scene.game, true)
@@ -875,9 +908,9 @@ await test('o minimapa: aparece no canto, e os scripts o escondem, movem, afasta
   const [hidden, rendering] = await lua('return { IsRadarHidden(), IsMinimapRendering() }')
   equal([hidden, rendering, first.at.x < 0.01, first.at.y + first.at.h > 0.98, first.tilted, first.north], [false, 1, true, true, false, 1])
   /** A cor média de uma faixa do canto, de 0 a 1 na altura do minimapa, com ele e sem ele. */
-  const color = (top) =>
+  const color = async (top) =>
     page.evaluate(`(async () => {
-      const image = await createImageBitmap(await (await fetch(await __picture())).blob())
+      const image = await createImageBitmap(await (await fetch('data:image/jpeg;base64,${(await call('game_screenshot')).data}')).blob())
       const g = new OffscreenCanvas(1, 1).getContext('2d')
       g.drawImage(image, image.width * 0.03, image.height * (0.82 + 0.17 * ${top}), 8, 4, 0, 0, 1, 1)
       return [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)]

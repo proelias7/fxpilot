@@ -136,6 +136,9 @@ export class Body {
       jump: () => this.#jump(),
     })
     this.radar = new Radar(client, this.scene, this.pause, texture)
+    // O radar olha só para a máscara dele; as outras são dos modelos.
+    before(client, 'AddReplaceTexture', (dict: string | null, name: string | null, ...by: [string | null, string | null]) => this.drawn.pictures.replace(dict, name, by))
+    before(client, 'RemoveReplaceTexture', (dict: string | null, name: string | null) => this.drawn.pictures.replace(dict, name))
     const tick = this.#world.tick.bind(this.#world)
     // Quem está caído não anda, nem quem está no menu de pausa ou na porta de um carro.
     this.#world.tick = (now, keysInGame = true) =>
