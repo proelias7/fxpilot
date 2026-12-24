@@ -75,6 +75,11 @@ const FIXES = {
         },`,
     ],
   ],
+  // As teclas dos controles vêm de sim/src/controls.ts: o motor só conhece parte delas.
+  'core/engine/world/input.ts': [
+    [`return CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`, `return this.keys?.get(control) ?? this.axes?.get(control) ?? CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`],
+    [`const axis = AXES.get(control)`, `const axis = (this.axes ?? AXES).get(control)`],
+  ],
   // O hook de contagem parava a VM antes de cada instrução, e um campo que o motor não zera ligava junto o de linhas: uma
   // ida ao JavaScript por linha de Lua. Quem o liga agora é o próprio módulo (watchdog.mjs).
   'core/lua/state.ts': [[`    this.runtime.exports.fr_sethook(this.L, interval)\n`, ``]],

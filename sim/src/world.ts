@@ -10,11 +10,13 @@ import { type GameMap, PED_HEIGHT, STEP } from './geometry/map.ts'
 import type { Vec3 } from './geometry/rsc.ts'
 import type { Mask } from './geometry/textures.ts'
 import { Drawn } from './drawn.ts'
+import { learnControls } from './controls.ts'
+import { Actions } from './game/actions.ts'
 import { anims } from './game/anims.ts'
 import { entities } from './game/entities.ts'
 import { Motion } from './game/motion.ts'
 import { ofMenus, Pause } from './game/pause.ts'
-import { peds, ragdolled } from './game/peds.ts'
+import { crouched, peds, ragdolled } from './game/peds.ts'
 import { colorOf, Radar } from './game/radar.ts'
 import { screen } from './game/screen.ts'
 import { vehicles } from './game/vehicles.ts'
@@ -29,6 +31,9 @@ import { missing } from './state.ts'
 const MOVE_X = 30
 const MOVE_Y = 31
 const GRAVITY = 9.8
+/** A velocidade com que um pulo sai do chão, em m/s: uns 0,9 m de altura. Agachado, anda-se à metade. */
+const LEAP = 4.2
+const CROUCHED = 0.5
 /** Metros por segundo de cada ritmo das tasks: 1 anda, 2 corre, 3 dispara. */
 const PACES = [1.4, 1.4, 5, 7]
 /** Metros em volta de alguém em pé, onde o chão dele vale para um lugar sem mapa. */
@@ -81,6 +86,7 @@ export class Body {
   readonly drawn: Drawn
   readonly scene: Scene
   readonly pause: Pause
+  readonly actions: Actions
   readonly radar: Radar
   readonly #client: ResourceManager
   readonly #world: ClientWorld
@@ -97,7 +103,10 @@ export class Body {
   #previous = new Map<number, number>()
   /** Para onde a câmera olhava quando o movimento injetado começou: "frente" é em relação a ela. */
   #camera = 0
+  /** A velocidade da queda, em m/s; na subida de um pulo, negativa. */
   #fall = 0
+  /** Um pulo em curso: a altura dos pés de onde ele saiu, que é o chão onde não há mapa, e a do ped no último frame. */
+  #leap: { readonly floor: number; z: number } | undefined
   #last = 0
   /** Duração do último frame. */
   #seconds = 1 / 60
@@ -119,10 +128,18 @@ export class Body {
     entities(client, this.scene, { boxOf, nameOf })
     screen(client, this.scene)
     this.pause = new Pause(client)
+    this.actions = new Actions(client, {
+      map,
+      goTo: (ped, to) => this.#goTo(ped, to, 2, true),
+      walking: (ped) => this.#tasks.has(ped),
+      stop: (ped) => this.#stop(ped),
+      jump: () => this.#jump(),
+    })
     this.radar = new Radar(client, this.scene, this.pause, texture)
     const tick = this.#world.tick.bind(this.#world)
-    // Quem está caído não anda, nem quem está no menu de pausa.
-    this.#world.tick = (now, keysInGame = true) => this.#tick(now, () => tick(now, keysInGame && !this.pause.open && !ragdolled(this.#world.playerPed, now)))
+    // Quem está caído não anda, nem quem está no menu de pausa ou na porta de um carro.
+    this.#world.tick = (now, keysInGame = true) =>
+      this.#tick(now, () => this.actions.brake(() => tick(now, keysInGame && !this.pause.open && !this.actions.busy && !ragdolled(this.#world.playerPed, now))))
   }
 
   /** Se o ped do player está no ar. */
@@ -132,6 +149,7 @@ export class Body {
 
   #controlsOf(): void {
     const { input } = this.#world
+    learnControls(input)
     const bind = input.map.bind(input)
     input.map = (resource, command, description, mapper, key) => bind(resource, command, description, mapper, mapper.toLowerCase() === 'keyboard' ? mappedKey(key) : key)
     const { normal, pressed, justPressed, justReleased } = {
@@ -161,15 +179,18 @@ export class Body {
     this.drawn.turn()
     this.radar.turn()
     this.scene.turn(seconds)
+    // Antes do menu: a tecla que o fecha não é de mais ninguém.
+    this.actions.turn(now, this.pause.open)
     this.pause.turn(this.#world.input)
     const ped = this.#world.playerPed
     this.#previous = this.#controls
     this.#controls = this.#next
     this.#next = new Map()
-    const asked = this.pause.open ? ([0, 0] as const) : ([this.#controls.get(MOVE_X) ?? 0, this.#controls.get(MOVE_Y) ?? 0] as const)
+    const still = this.pause.open || this.actions.busy
+    const asked = still ? ([0, 0] as const) : ([this.#controls.get(MOVE_X) ?? 0, this.#controls.get(MOVE_Y) ?? 0] as const)
     const steering = asked[0] !== 0 || asked[1] !== 0
     // Pelo teclado, "frente" é para onde a câmera olha; com o mapa visto de cima na janela, o norte já é para cima.
-    const keyed = !steering && ped.vehicle === undefined && !this.scene.above
+    const keyed = !steering && !still && ped.vehicle === undefined && !this.scene.above
     const [x, y] = keyed ? [this.#world.input.normal(MOVE_X, false), this.#world.input.normal(MOVE_Y, false)] : asked
     const turned = x !== 0 || y !== 0
     if (turned) {
@@ -202,15 +223,23 @@ export class Body {
     }
     for (const [entity, task] of this.#tasks) this.#follow(entity, task, seconds)
     if (mover === ped) this.#drop(ped, seconds)
+    else [this.#fall, this.#leap] = [0, undefined]
     this.#motion.turn(now)
   }
 
   /** Leva o ped de `from` a (x, y) com colisão. */
   #walk(ped: ClientEntity, from: Vec3, x: number, y: number): void {
+    if (crouched(ped)) {
+      ped.speed *= CROUCHED
+      ;[x, y] = [from[0] + (x - from[0]) * CROUCHED, from[1] + (y - from[1]) * CROUCHED]
+    }
     const feet: Vec3 = [from[0], from[1], from[2] - PED_HEIGHT]
     if (this.#map.empty || !ped.collision) return ped.moveTo(Math.fround(x), Math.fround(y), Math.fround(from[2]))
     const { at } = this.#map.walk(feet, x, y)
-    ped.moveTo(Math.fround(at[0]), Math.fround(at[1]), Math.fround(at[2] + PED_HEIGHT))
+    // No ar ele só sobe com o chão, não desce até ele.
+    const z = this.#leap !== undefined && ped === this.#world.playerPed ? Math.max(at[2], feet[2]) : at[2]
+    ped.moveTo(Math.fround(at[0]), Math.fround(at[1]), Math.fround(z + PED_HEIGHT))
+    if (this.#leap !== undefined && ped === this.#world.playerPed) this.#leap.z = ped.z
   }
 
   #drive(vehicle: ClientEntity, from: Vec3): void {
@@ -261,21 +290,35 @@ export class Body {
     if (this.#tasks.delete(ped)) ped.speed = 0
   }
 
+  #jump(): void {
+    const ped = this.#world.playerPed
+    if (this.#fall !== 0 || this.#leap !== undefined) return
+    this.#tasks.delete(ped)
+    this.#leap = { floor: ped.z - PED_HEIGHT, z: ped.z }
+    this.#fall = -LEAP
+  }
+
   #drop(ped: ClientEntity, seconds: number): void {
-    if (this.#map.empty || ped.frozen || !ped.collision || ped.attachedTo !== undefined) {
+    // Um script o pôs noutro lugar no meio do pulo.
+    if (this.#leap !== undefined && this.#leap.z !== ped.z) this.#leap = undefined
+    if ((this.#map.empty && this.#leap === undefined) || ped.frozen || !ped.collision || ped.attachedTo !== undefined) {
       this.#fall = 0
+      this.#leap = undefined
       return
     }
     const feet = ped.z - PED_HEIGHT
-    const ground = this.#map.ground(ped.x, ped.y, feet + 0.55)
+    const ground = this.#map.ground(ped.x, ped.y, feet + 0.55) ?? this.#leap?.floor
     // Sem chão conhecido embaixo (o mapa base do GTA não está aqui), fica na altura em que o script o pôs.
-    if (ground === undefined || feet - ground < 0.02) {
+    if (this.#fall >= 0 && (ground === undefined || feet - ground < 0.02)) {
       if (ground !== undefined && ground !== feet) ped.moveTo(ped.x, ped.y, Math.fround(ground + PED_HEIGHT))
       this.#fall = 0
+      this.#leap = undefined
       return
     }
     this.#fall += GRAVITY * seconds
-    ped.moveTo(ped.x, ped.y, Math.fround(Math.max(ground, feet - this.#fall * seconds) + PED_HEIGHT))
+    const next = feet - this.#fall * seconds
+    ped.moveTo(ped.x, ped.y, Math.fround((this.#fall < 0 || ground === undefined ? next : Math.max(ground, next)) + PED_HEIGHT))
+    if (this.#leap !== undefined) this.#leap.z = ped.z
   }
 
   /**
@@ -422,7 +465,8 @@ export class Body {
     // Scripts multiplicam por ela: com zero, a animação e o temporizador deles não andam.
     set('GetFrameTime', 'float', '', () => Math.fround(this.#seconds))
     set('IsPedFalling', 'BOOL', 'Ped ped', (handle: number) => entity(handle) === world.playerPed && this.falling)
-    set('IsEntityInAir', 'BOOL', 'Entity entity', (handle: number) => entity(handle) === world.playerPed && this.falling)
+    set('IsPedJumping', 'BOOL', 'Ped ped', (handle: number) => entity(handle) === world.playerPed && this.#leap !== undefined)
+    set('IsEntityInAir', 'BOOL', 'Entity entity', (handle: number) => entity(handle) === world.playerPed && (this.falling || this.#leap !== undefined))
 
     const start = (from: Vec3, to: Vec3, flags: number, ignore: number) => {
       // Um script que nunca lê o resultado não acumula raios.

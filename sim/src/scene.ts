@@ -6,7 +6,7 @@ import { apply, fromEuler, headingOf, IDENTITY, toEuler } from '../engine/src/co
 import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import { Attachments } from './game/attachments.ts'
-import { ragdolled } from './game/peds.ts'
+import { crouched, ragdolled } from './game/peds.ts'
 import { placeOfPart } from './game/vehicles.ts'
 import type { Motion } from './game/motion.ts'
 import { vehicleBox, vehicleModel } from './models.ts'
@@ -249,6 +249,7 @@ export class Scene {
       type: 'ped' as const,
       dead: entity.health < 100 || ragdolled(entity, this.#client.time()),
       ...this.#motion.step(entity),
+      low: crouched(entity),
       female: entity.model === FEMALE,
       freemode: FREEMODE.has(entity.model),
       components: Object.fromEntries([...components].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),

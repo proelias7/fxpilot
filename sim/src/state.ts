@@ -33,9 +33,7 @@ export function missing(client: ResourceManager): void {
     wanted.next = Math.min(wanted.next, wanted.most)
   })
 
-  // Ninguém pula nem troca de arma com animação aqui: false é a resposta certa.
-  set('IsPedJumping', 'BOOL', 'Ped ped', () => false)
-  set('IsPedJumpingOutOfVehicle', 'BOOL', 'Ped ped', () => false)
+  // Ninguém troca de arma com animação aqui: false é a resposta certa.
   set('IsPedSwappingWeapon', 'BOOL', 'Ped ped', () => false)
   set('IsPedInAnyPoliceVehicle', 'BOOL', 'Ped ped', (ped: number) => {
     const vehicle = entity(ped)?.vehicle

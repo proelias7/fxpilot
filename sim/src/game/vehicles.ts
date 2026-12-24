@@ -9,8 +9,8 @@ import { kept, quiet, setterOf, vector } from '../natives.ts'
 
 type Vec = readonly [number, number, number]
 
-const DEFAULT_BOX: Box = [-1, -2.3, -0.6, 1, 2.3, 0.9]
-const TWO_WHEELS = new Set<VehicleKind>(['BIKE', 'BICYCLE'])
+export const DEFAULT_BOX: Box = [-1, -2.3, -0.6, 1, 2.3, 0.9]
+export const TWO_WHEELS = new Set<VehicleKind>(['BIKE', 'BICYCLE'])
 
 /**
  * As partes de um veículo, na ordem dos índices delas aqui, com o lugar de cada uma em frações da caixa do modelo
@@ -219,7 +219,7 @@ export function vehicles(client: ResourceManager): void {
 
   quiet(client, `
     SetVehicleCanBeVisiblyDamaged SetVehicleEngineCanDegrade SetVehicleEnginePowerMultiplier SetVehicleEngineTorqueMultiplier SetVehicleCanBreak SetVehicleWheelsCanBreak
-    SetVehicleReduceGrip SetVehicleRocketBoostActive SetVehicleExclusiveDriver SetVehicleExclusiveDriver_2 IsHornActive SetVehicleHasMutedSirens SetVehicleLightMultiplier SetVehicleCanBeTargetted
+    SetVehicleReduceGrip SetVehicleRocketBoostActive SetVehicleExclusiveDriver SetVehicleExclusiveDriver_2 SetVehicleHasMutedSirens SetVehicleLightMultiplier SetVehicleCanBeTargetted
     SetVehicleExplodesOnHighExplosionDamage EnableVehicleExhaustPops SetHeliBladesSpeed SetGlobalPassengerMassMultiplier
   `)
 }
