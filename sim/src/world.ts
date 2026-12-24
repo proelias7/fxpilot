@@ -389,8 +389,7 @@ export class Body {
   }
 
   /** O chão de quem está mais perto de uma entidade, a pé e pouco acima ou abaixo da base dela. */
-  #near(entity: ClientEntity): number | undefined {
-    const base = entity.z + baseOf(entity)
+  #near(entity: ClientEntity, base = entity.z + baseOf(entity)): number | undefined {
     let found: number | undefined
     let near = TOGETHER
     for (const other of this.#world.entities) {
@@ -544,7 +543,8 @@ export class Body {
     set('GetGroundZAndNormalFor_3dCoord', 'BOOL', `${TO}, float* ground, Vector3* normal`, ground)
     const settle = (handle: number) => {
       const object = entity(handle)
-      const found = object && (this.#map.ground(object.x, object.y, object.z + 1) ?? this.#near(object))
+      // Um modelo pendurado tem a base bem acima da origem, que é o que o script pôs na altura do player.
+      const found = object && (this.#map.ground(object.x, object.y, object.z + 1) ?? this.#near(object) ?? this.#near(object, object.z))
       if (object !== undefined && found !== undefined) object.moveTo(object.x, object.y, Math.fround(found - baseOf(object)))
       return object !== undefined
     }
