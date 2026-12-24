@@ -18,12 +18,16 @@ import icons from '../engine/src/dev/ui/map-icons.ts?script'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
+import { reader } from './aside.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
 import { props as models } from './props.ts'
 import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
 
-/** Metros à volta do player cujas paredes a página desenha. */
-const RADIUS = 200
+/** As resources cuja NUI carregou calada na tela de algum player (root.js). */
+const silent = new Set<string>()
+
+/** Metros à volta do player cujas paredes a página desenha: no mapa, e pela câmera, com folga para ele andar antes de pedir outras. */
+const [WHOLE, BARE] = [200, 125]
 /** Sem a janela do fxpilot perguntando pela tela por este tempo, a página para de desenhar o mundo. */
 export const UNWATCHED = 3000
 
@@ -183,6 +187,8 @@ type Told =
   | { readonly type: 'command'; readonly line: string }
   /** Quantos quadros por segundo a tela passou a desenhar. */
   | { readonly type: 'pace'; readonly fps: number }
+  /** Uma NUI que ninguém usou saiu da memória. */
+  | { readonly type: 'silent'; readonly name: string }
   /** A loading screen do servidor já carregou e está à vista. */
   | { readonly type: 'covered' }
   | { readonly type: 'look'; readonly right: number; readonly down: number; readonly zoom: number }
@@ -232,6 +238,8 @@ export class Screen {
   /** A janela tem o teclado: quem testa está jogando nela. */
   #playing = false
   #watched: NodeJS.Timeout | undefined
+  /** As NUIs que já chamaram os scripts. */
+  readonly #heardFrom = new Set<string>()
   /** Teclas do jogo que estão seguradas. */
   readonly #held = new Set<string>()
 
@@ -311,7 +319,7 @@ export class Screen {
       this.#simulator.touch()
       this.#tell(event)
     }
-    const create = (frame: NuiFrame) => tell({ type: 'create', name: frame.resource, url: hosted(frame.url) })
+    const create = (frame: NuiFrame) => tell({ type: 'create', name: frame.resource, url: hosted(frame.url), silent: silent.has(frame.resource) })
     for (const frame of nui.frames) create(frame)
     const { duis } = this.#client.body.drawn.pictures
     duis.onEvent = (event) => tell({ type: 'dui', event: 'url' in event ? { ...event, url: hosted(event.url) } : event })
@@ -337,6 +345,24 @@ export class Screen {
     this.#served = names.length
     const hosts = ['https://cfx-nui-*', ...names.flatMap((name) => [`http://${name}/*`, `https://${name}/*`])]
     await this.#call('Fetch.enable', { patterns: hosts.map((urlPattern) => ({ urlPattern })) })
+  }
+
+  /** Uma NUI que carregou calada: a dos próximos players só carrega quando for usada, até a resource reiniciar. */
+  #silent(name: string): void {
+    const resource = [...this.#simulator.engine.server.resources].find((resource) => resource.name === name)
+    if (resource === undefined || silent.has(name)) return
+    silent.add(name)
+    // Sem devolver o resultado: um `false` impediria a resource de parar.
+    resource.onStop.connect(() => void silent.delete(name))
+  }
+
+  /** Uma NUI chamou os scripts: ela não é das caladas. */
+  #asked(headers: Record<string, string>): void {
+    const from = headers.Origin ?? headers.origin ?? headers.Referer ?? headers.referer ?? ''
+    const frame = this.#client.manager.nui!.frames.find(({ url }) => URL.canParse(hosted(url)) && from.startsWith(new URL(hosted(url)).origin))
+    if (frame === undefined || this.#heardFrom.has(frame.resource)) return
+    this.#heardFrom.add(frame.resource)
+    this.#tell({ type: 'asked', name: frame.resource })
   }
 
   /** Uma coisa para a página raiz fazer (`__sim`, em sim/src/page/root.js). */
@@ -386,6 +412,7 @@ export class Screen {
   #heard(told: Told): void {
     const nui = this.#client.manager.nui!
     if (told.type === 'view') this.#view = told.view
+    else if (told.type === 'silent') this.#silent(told.name)
     else if (told.type === 'pace') this.#simulator.pace(this.#client, Math.max(20, Math.min(240, told.fps)))
     else if (told.type === 'covered') this.#covered()
     else if (told.type === 'command') void this.#simulator.typed(this.#client, told.line).then((lines) => this.#tell({ type: 'said', lines }))
@@ -415,8 +442,7 @@ export class Screen {
     scene.above = query.has('above')
     const scale = Number(query.get('scale'))
     if (scale > 0) drawn.scale = Math.max(4, Math.min(100, scale))
-    const known = query.get('known')?.split(',').map(Number)
-    return this.#simulator.world(this.#client, RADIUS, known)
+    return this.#simulator.world(this.#client)
   }
 
   /** Solta o que estiver segurado: a janela perdeu o teclado. */
@@ -511,13 +537,16 @@ export class Screen {
       if (file === 'root.html') return void (await fulfill(200, HTML, page))
       if (SCRIPTS[file] !== undefined) return void (await fulfill(200, SCRIPT, SCRIPTS[file]))
       if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
-      if (file.startsWith('prop/')) {
-        const shape = models.shapeOf(Number.parseInt(file.slice(5), 10))
-        return void (await fulfill(shape === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], shape ?? ''))
-      }
+      const bytes = (read: Uint8Array | undefined) => fulfill(read === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], read ?? '')
+      if (file.startsWith('prop/')) return void (await bytes(await reader.read('shape', models.shapeOrder(Number.parseInt(file.slice(5), 10)))))
       if (file.startsWith('paint/')) {
-        const paint = models.paintOf(decodeURIComponent(file.slice(6)))
-        return void (await fulfill(paint === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], paint ?? ''))
+        const order = models.paintOrder(decodeURIComponent(file.slice(6)))
+        return void (await bytes(order && (await reader.read('paint', order))))
+      }
+      if (file === 'plan.json') {
+        const [x, y, feet] = ['x', 'y', 'feet'].map((name) => Number(url.searchParams.get(name)))
+        const whole = url.searchParams.has('whole')
+        return void (await bytes(await reader.read('plan', this.#simulator.map.planOrder(x!, y!, feet!, whole ? WHOLE : BARE, whole), true)))
       }
       if (file === 'built.json') {
         const [x, y, z, margin] = ['x', 'y', 'z', 'margin'].map((name) => Number(url.searchParams.get(name)))
@@ -564,6 +593,7 @@ export class Screen {
         const data = JSON.stringify({ data: await this.shoot(false) })
         return void (await fulfill(200, [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }], data))
       }
+      this.#asked(request.headers)
       response = await this.#simulator.request(this.#client, url.host, {
         method: request.method,
         path: url.pathname,

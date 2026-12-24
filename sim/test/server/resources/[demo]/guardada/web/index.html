@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>guardada</title>
+<p hidden></p>
+<script>
+  addEventListener('message', ({ data }) => {
+    const p = document.querySelector('p')
+    p.hidden = !data.aberta
+    p.textContent = `Aberta ${data.vezes}`
+  })
+</script>

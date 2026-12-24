@@ -18,7 +18,7 @@ import {
 import { normalizePath } from '../engine/src/core/engine/glob.ts'
 import { LuaFatalError } from '../engine/src/core/lua/index.ts'
 import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
-import { aside, type Portable } from './aside.ts'
+import { aside, type Portable, reader } from './aside.ts'
 import { Database } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap, hasMaps } from './geometry/map.ts'
@@ -48,6 +48,8 @@ const clean = (() => {
 })()
 /** Quanto o relógio pode ficar para trás antes de desistir de alcançar a hora real. */
 const MAX_LAG = 250
+/** De quanto em quanto tempo, em ms, se procura que colisão está perto de cada player. */
+const SCOUT = 200
 /** Quanto tempo de máquina cada rajada do relógio acelerado usa antes de devolver a vez à NUI e à rede. */
 const BURST = 8
 /** Sem movimento da NUI, da rede ou do banco por este tempo real, o relógio pode acelerar. */
@@ -180,6 +182,7 @@ export class Simulator {
   readonly #frames = new WeakMap<Client, number>()
   #touched = 0
   #real = 0
+  #scouted = 0
   #timer: NodeJS.Timeout | NodeJS.Immediate | undefined
   #stopped = false
   /** Tempo simulado que passou além do real. */
@@ -559,11 +562,11 @@ export class Simulator {
   }
 
   /** O mundo de um client agora, para a tela dele. */
-  world(client: Client, radius: number, known?: readonly number[]) {
+  world(client: Client) {
     // O timer do Node no Windows só acorda a cada 16 ou 31 ms: sem isto o player andaria aos trancos na tela.
     if (!this.#stopped && this.crash === undefined && performance.now() - this.#real > this.#frame * 0.8) this.#turn()
     const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
-    return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names, radius, known)
+    return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names)
   }
 
   /** Quantos quadros por segundo o jogo de um client roda: o de quem joga pode ir além dos 60 de sempre. */
@@ -662,6 +665,10 @@ export class Simulator {
       this.#survive(() => this.engine.advance(Math.min(lag, MAX_LAG)))
     }
     this.#real = now
+    if (now > this.#scouted + SCOUT) {
+      this.#scouted = now
+      for (const { manager } of this.#clients.values()) this.map.approach(manager.world!.playerPed.x, manager.world!.playerPed.y, (source) => reader.read('cells', source, true))
+    }
     this.#schedule()
   }
 

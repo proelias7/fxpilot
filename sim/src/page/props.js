@@ -6,6 +6,8 @@ import { planesOf } from './planes.js'
 
 /** Quantos bytes de modelos de objetos ficam na placa: passando disto, saem os que não aparecem há mais tempo. Os dos mapas têm o limite deles (built.js). */
 const BUDGET = 48 * 1024 * 1024
+/** Quantos bytes a mais ficam, e por quantos ms, do que saiu de vista: quem se afasta de um mapa costuma voltar logo. */
+const [SPARE, HOLD] = [96 * 1024 * 1024, 60_000]
 /** Sem nenhum objeto à vista por este tempo, em ms, a tela à parte encolhe e devolve a memória. */
 const IDLE = 10_000
 /** A distância do que está mais perto e mais longe que ela desenha, em metros. */
@@ -46,6 +48,8 @@ void main() {
   // As imagens dos scripts chegam já multiplicadas pela transparência.
   if (textured > 1.0) base.rgb /= max(base.a, 0.004);
   if (cut >= 0.0 && base.a < cut) discard;
+  // Uma grade sem a textura seria uma parede: um pixel sim, outro não, ela deixa ver atrás.
+  if (textured == 0.0 && cut > 0.0 && mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) > 0.5) discard;
   // Sem normal no arquivo vale a da própria face. As duas faces de cada triângulo aparecem.
   vec3 n = dot(normal, normal) > 0.01 ? normalize(normal) : normalize(cross(dFdx(ray), dFdy(ray)));
   if (dot(n, ray) > 0.0) n = -n;
@@ -71,16 +75,20 @@ void main() {
   color = vec4(1.0);
 }`
 
-/** Quantos arquivos são pedidos de cada vez: ler um para o jogo por um instante. */
+/** Quantos arquivos são pedidos de cada vez. */
 const LANES = 4
+/** Quanto de um quadro, em ms, vai para pôr na placa o que chegou: tudo de uma vez pararia a tela. */
+const SLICE = 3
+/** E quantos bytes, que a placa também leva tempo para receber. */
+const PORTION = 4 * 1024 * 1024
 
 /** Quantas imagens dos scripts ficam na placa. */
 const KEPT = 32
 
-/** Uma textura na placa. As de um .ytd servem a vários modelos, e saem com o último deles.
- * @typedef {{ key?: string, texture?: WebGLTexture, bytes: number, users: number }} Paint */
-/** `kept` diz que é de uma peça de mapa à vista, e não conta no limite dos objetos.
- * @typedef {{ model: string, state: 'loading' | 'ready' | 'missing', dicts: number[], parts: any[], paints: Paint[], bytes: number, used: number, kept: boolean, planes?: Promise<void> }} Shape */
+/** Uma textura na placa. As de um .ytd servem a vários modelos, e saem com o último deles. `asked` muda a cada pedido.
+ * @typedef {{ key: string, texture?: WebGLTexture, bytes: number, users: number, asked?: symbol }} Paint */
+/** `kept` diz que é de uma peça de mapa à vista, e não conta no limite dos objetos; `dressed`, que as texturas já foram pedidas.
+ * @typedef {{ model: string, state: 'loading' | 'ready' | 'missing', dicts: number[], parts: any[], paints: Paint[], bytes: number, used: number, kept: boolean, dressed: boolean, planes?: Promise<void> }} Shape */
 /** Uma textura que um script trocou (AddReplaceTexture): o .ytd ou o modelo dela, o nome, e a imagem que entrou no lugar.
  * @typedef {{ dict: number, name: string, image: string }} Swap */
 /** @type {Map<string, Shape>} */
@@ -146,56 +154,114 @@ function start() {
   return context
 }
 
-/** A forma de um modelo, se já chegou; na primeira vez, pede. `arrived` avisa que há o que desenhar de novo. */
-export function shapeOf(model, arrived) {
+/** A forma de um modelo, se já chegou; na primeira vez, pede. `arrived` avisa que há o que desenhar de novo. Com `plain`, sem as texturas. */
+export function shapeOf(model, arrived, plain = false) {
   if (gl === undefined) gl = start()
   if (gl === null || !model) return undefined
   let shape = shapes.get(model)
   if (shape === undefined) {
-    shape = { model, state: 'loading', dicts: [], parts: [], paints: [], bytes: 0, used: performance.now(), kept: false }
+    shape = { model, state: 'loading', dicts: [], parts: [], paints: [], bytes: 0, used: performance.now(), kept: false, dressed: false }
     shapes.set(model, shape)
-    void fetchShape(model, shape, arrived).then(arrived)
+    void fetchShape(model, shape, arrived, plain).then(arrived)
   }
   shape.used = performance.now()
-  return shape.state === 'ready' ? shape : undefined
+  if (shape.state !== 'ready') return undefined
+  if (!plain && !shape.dressed) dress(shape, arrived)
+  return shape
 }
 
-/** O que uma forma ocupa na placa, com as texturas que só ela usa, ou undefined enquanto não chegou. */
-export function weightOf(model) {
+/** O que uma forma ocupa na placa, com a parte dela nas texturas, ou undefined enquanto não chegou. */
+export function weightOf(model, plain = false) {
   const shape = shapes.get(model)
-  return shape === undefined || shape.state === 'loading' ? undefined : shape.bytes + shape.paints.reduce((sum, { bytes, users }) => sum + bytes / users, 0)
+  return shape === undefined || shape.state === 'loading' ? undefined : shape.bytes + (plain ? [] : shape.paints).reduce((sum, { bytes, users }) => sum + bytes / users, 0)
 }
 
 /** Quais formas são de peças de mapa à vista; as que deixam de ser saem quando faltar lugar. */
 export function keepShapes(models) {
   for (const [model, shape] of shapes) shape.kept = models.has(model)
   clean()
-  // As que acabaram de sair de vista ainda não podiam ir.
-  clearTimeout(cleaning)
-  cleaning = setTimeout(clean, 1500)
+}
+
+/** Tira da placa as texturas de tudo; quem ainda as quer pede de novo. */
+export function undress() {
+  for (const shape of shapes.values()) shape.dressed = false
+  for (const paint of paints.values()) {
+    if (paint.texture) gl.deleteTexture(paint.texture)
+    paint.texture = paint.asked = undefined
+  }
 }
 
 let lanes = 0
-/** @type {(() => void)[]} */
-const waiting = []
+/** Quem espera a vez: as texturas só depois das formas. @type {[(() => void)[], (() => void)[]]} */
+const waiting = [[], []]
 
-/** Um arquivo do emulador, poucos de cada vez e na ordem em que foram pedidos. */
-export async function load(path) {
+/** Um arquivo do emulador, poucos de cada vez e na ordem em que foram pedidos. `late` espera por todos os outros, e desiste se na vez dele `late` disser que não. */
+export async function load(path, late) {
   busy++
-  if (lanes >= LANES) await new Promise((done) => waiting.push(done))
+  if (lanes >= LANES) await new Promise((done) => waiting[late ? 1 : 0].push(done))
   else lanes++
   try {
+    if (late?.() === false) return undefined
     const response = await fetch(path)
     return response.ok ? await response.arrayBuffer() : undefined
   } finally {
     busy--
     // A vez passa direto para o próximo.
-    if (waiting.length > 0) waiting.shift()()
+    const next = waiting[0].shift() ?? waiting[1].shift()
+    if (next) next()
     else lanes--
   }
 }
 
-/** O cabeçalho de uma forma (Props.shapeOf) e como ler cada pedaço dela. */
+/** Faz `run` daqui a `ms`; até lá, uma captura espera. */
+export function later(run, ms) {
+  busy++
+  setTimeout(() => {
+    busy--
+    run()
+  }, ms)
+}
+
+/** O que chegou e ainda não foi para a placa. @type {{ run: () => void, bytes: number }[]} */
+const poured = []
+
+/** Põe na placa o que chegou, um pouco em cada quadro. */
+function pour(bytes, put) {
+  busy++
+  return new Promise((done, failed) => {
+    const run = () => {
+      busy--
+      try {
+        put()
+        done()
+      } catch (error) {
+        failed(error)
+      }
+    }
+    if (poured.push({ run, bytes }) === 1) nextSlice()
+  })
+}
+
+function nextSlice() {
+  // Com a janela minimizada não há quadros.
+  const timer = setTimeout(() => run(), 50)
+  const frame = requestAnimationFrame(() => run())
+  const run = () => {
+    clearTimeout(timer)
+    cancelAnimationFrame(frame)
+    const end = performance.now() + SLICE
+    let left = PORTION
+    while (poured.length > 0 && left > 0 && performance.now() < end) {
+      left -= poured[0].bytes
+      // Sai da fila só depois: quem entra enquanto ela não está vazia não pede outra vez.
+      poured[0].run()
+      poured.shift()
+    }
+    if (poured.length > 0) nextSlice()
+  }
+}
+
+/** O cabeçalho de uma forma (readShape) e como ler cada pedaço dela. */
 function opened(data) {
   const length = new DataView(data).getUint32(0, true)
   const start = 4 + ((length + 3) & ~3)
@@ -253,33 +319,50 @@ export function pagesOn(shape, swaps, arrived) {
   return covered.map(({ part, image }) => ({ image, planes: part.planes ?? [] }))
 }
 
-async function fetchShape(model, shape, arrived) {
+/** Pede as texturas de uma forma, que chegam depois dela. */
+function dress(shape, arrived) {
+  shape.dressed = true
+  for (const paint of shape.paints) if (paint.asked === undefined) void fetchPaint(paint, arrived).catch((error) => console.debug(error))
+}
+
+async function fetchShape(model, shape, arrived, plain) {
+  // Enquanto chega, a placa pode sumir.
+  const wanted = () => shapes.get(model) === shape && gl
   try {
     const data = await load(`prop/${model}`)
-    // Enquanto chegava, a placa pode ter sumido.
-    if (shapes.get(model) !== shape || !gl) return
     if (data === undefined) shape.state = 'missing'
-    else {
-      upload(shape, data, arrived)
-      shape.state = 'ready'
-      clean()
-    }
+    else await pour(data.byteLength, () => wanted() && upload(shape, data))
+    if (!wanted() || data === undefined) return
+    shape.state = 'ready'
+    if (!plain) dress(shape, arrived)
+    clean()
   } catch (error) {
     console.debug(error)
     shape.state = 'missing'
   }
 }
 
+async function fetchPaint(paint, arrived) {
+  const asked = (paint.asked = Symbol())
+  const wanted = () => gl && paint.asked === asked && paints.get(paint.key) === paint
+  const data = await load(`paint/${encodeURIComponent(paint.key)}`, wanted)
+  if (data === undefined) return
+  await pour(data.byteLength, () => {
+    if (!wanted()) return
+    const { head, piece } = opened(data)
+    paint.texture = painted(head, piece(head.data))
+    paint.bytes = head.data[1]
+  })
+  arrived()
+}
+
 /** Põe uma textura na placa; undefined se ela não conhece o formato. */
 function painted({ format, width, height, levels }, bytes) {
-  if (format !== 'bgra' && formats[format] === undefined) return undefined
+  if (format !== 'rgba' && formats[format] === undefined) return undefined
   const texture = gl.createTexture()
   gl.bindTexture(gl.TEXTURE_2D, texture)
-  if (format === 'bgra') {
-    // O arquivo tem azul, verde e vermelho; a placa espera o contrário.
-    const pixels = bytes.slice(0, width * height * 4)
-    for (let i = 0; i < pixels.length; i += 4) [pixels[i], pixels[i + 2]] = [pixels[i + 2], pixels[i]]
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+  if (format === 'rgba') {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes)
     gl.generateMipmap(gl.TEXTURE_2D)
   } else {
     let from = 0
@@ -297,32 +380,20 @@ function painted({ format, width, height, levels }, bytes) {
   return texture
 }
 
-/** Uma textura de um .ytd, que os modelos dividem; ela chega depois. */
-function paintOf(key, arrived) {
-  let paint = paints.get(key)
-  if (paint === undefined) {
-    paint = { key, texture: undefined, bytes: 0, users: 0 }
-    paints.set(key, paint)
-    void load(`paint/${encodeURIComponent(key)}`).then((data) => {
-      if (data === undefined || paints.get(key) !== paint || !gl) return
-      const { head: { textures: [head] }, piece } = opened(data)
-      paint.texture = painted(head, piece(head.data))
-      paint.bytes = head.data[1]
-      arrived()
-    }).catch((error) => console.debug(error))
-  }
-  paint.users++
-  return paint
-}
-
-function upload(shape, data, arrived) {
-  const { head: { dicts, parts, textures }, piece } = opened(data)
+function upload(shape, data) {
+  const { head: { dicts, parts }, piece } = opened(data)
   shape.dicts = dicts
-  const own = textures.map((head) => ({ texture: painted(head, piece(head.data)), bytes: head.data[1], users: 1 }))
-  const shared = new Map([...new Set(parts.flatMap(({ paint }) => paint ?? []))].map((key) => [key, paintOf(key, arrived)]))
-  shape.paints = [...own, ...shared.values()]
+  const used = new Map()
+  for (const { paint: key, weight = 0 } of parts) {
+    if (key === undefined || used.has(key)) continue
+    let paint = paints.get(key)
+    if (paint === undefined) paints.set(key, (paint = { key, bytes: weight, users: 0 }))
+    paint.users++
+    used.set(key, paint)
+  }
+  shape.paints = [...used.values()]
   shape.bytes = parts.reduce((sum, { points, indices }) => sum + points[1] + indices[1], 0)
-  shape.parts = parts.map(({ name, points, indices, texture, paint, blend }) => {
+  shape.parts = parts.map(({ name, points, indices, paint, blend }) => {
     const array = gl.createVertexArray()
     gl.bindVertexArray(array)
     const buffers = [gl.createBuffer(), gl.createBuffer()]
@@ -335,19 +406,21 @@ function upload(shape, data, arrived) {
     gl.vertexAttribPointer(2, 3, gl.BYTE, true, 24, 20)
     for (const at of [0, 1, 2]) gl.enableVertexAttribArray(at)
     gl.bindVertexArray(null)
-    return { name, array, buffers, count: indices[1] / 2, paint: own[texture] ?? shared.get(paint), blend }
+    return { name, array, buffers, count: indices[1] / 2, paint: used.get(paint), blend }
   })
 }
 
 /** Tira da placa os modelos que não aparecem há mais tempo, até o resto caber. */
 function clean() {
-  let total = [...shapes].reduce((sum, [model, { kept }]) => sum + (kept ? 0 : (weightOf(model) ?? 0)), 0)
-  const now = performance.now()
+  clearTimeout(cleaning)
   if (!gl) return
-  for (const [model, shape] of [...shapes].sort(([, a], [, b]) => a.used - b.used)) {
+  const now = performance.now()
+  // O que está na tela fica, mesmo que não caiba: tirá-lo seria pedi-lo de novo no quadro seguinte.
+  const loose = [...shapes].filter(([, { kept, state }]) => !kept && state === 'ready').sort(([, a], [, b]) => a.used - b.used)
+  let total = loose.reduce((sum, [model]) => sum + weightOf(model), 0)
+  for (const [model, shape] of loose) {
     if (total <= BUDGET) return
-    // O que está na tela fica, mesmo que não caiba: tirá-lo seria pedi-lo de novo no quadro seguinte.
-    if (shape.kept || shape.state !== 'ready' || now - shape.used < 1000) continue
+    if (now - shape.used < (total > BUDGET + SPARE ? 1000 : HOLD)) break
     total -= weightOf(model)
     for (const { array, buffers } of shape.parts) {
       gl.deleteVertexArray(array)
@@ -356,10 +429,12 @@ function clean() {
     for (const paint of shape.paints) {
       if (--paint.users > 0) continue
       if (paint.texture) gl.deleteTexture(paint.texture)
-      if (paints.get(paint.key) === paint) paints.delete(paint.key)
+      paints.delete(paint.key)
     }
     shapes.delete(model)
   }
+  // O resto ainda pode voltar a aparecer.
+  if (total > BUDGET) cleaning = setTimeout(clean, 1500)
 }
 
 /** Espera as formas pedidas, para uma captura. */
@@ -399,7 +474,7 @@ function forgetDepth() {
 function drawParts(list, camera, swaps, arrived, glass) {
   let bound
   for (let i = 0; i < list.length; ) {
-    const { shape, alpha } = list[i]
+    const { shape, alpha, plain } = list[i]
     let end = i + 1
     while (end < list.length && list[end].shape === shape && list[end].alpha === alpha) end++
     for (const part of shape.parts) {
@@ -407,7 +482,7 @@ function drawParts(list, camera, swaps, arrived, glass) {
       if ((blend === 'glass' || alpha < 1) !== glass) continue
       const swap = swaps.length === 0 ? undefined : swapOf(swaps, shape, part)
       const placed = swap === undefined || isDui(swap) ? undefined : uploadedOf(swap, arrived)
-      const texture = isDui(swap) ? undefined : (placed ?? part.paint?.texture)
+      const texture = isDui(swap) || plain ? undefined : (placed ?? part.paint?.texture)
       gl.uniform1f(uniforms.alpha, alpha)
       gl.uniform1f(uniforms.textured, isDui(swap) ? -1 : placed ? 2 : texture ? 1 : 0)
       gl.uniform1f(uniforms.cut, blend === 'glass' ? -1 : blend === 'cutout' ? 0.5 : 0)

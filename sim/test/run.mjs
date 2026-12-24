@@ -474,6 +474,17 @@ await test('numa janela pequena, clique, digitação, controle, lista, rolagem e
   equal([await focus(), (await page.world()).scene.game], [false, true])
   await page.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
 })
+await test('a NUI que ninguém usou sai da memória e volta no primeiro uso, com a mensagem e o foco', async () => {
+  const there = (name) => page.evaluate(`[...document.querySelectorAll('iframe')].some(({ name }) => name === '${name}')`)
+  // Carregou como no jogo e ficou calada.
+  for (let i = 0; (await there('guardada')) && i < 80; i++) await pause(250)
+  equal([await there('guardada'), await there('avisa'), await there('painel')], [false, true, true])
+  await run({ do: 'command', command: 'guardada' }, { do: 'nui_wait', resource: 'guardada', text: 'Aberta 7' })
+  equal(await page.evaluate('document.activeElement.name'), 'guardada')
+  await run({ do: 'command', command: 'guardada' })
+  // Uma tool do agente também a traz.
+  equal(await call('nui_eval', { resource: 'guardada', player: 2, code: 'document.title' }), 'guardada')
+})
 await test('sem ninguém olhando, as NUIs desenham a metade dos quadros e os scripts seguem', async () => {
   /** Quadros de uma NUI em meio segundo; o pedido cancelado não conta. */
   const frames = () =>
@@ -702,8 +713,6 @@ await test('a planta traz veículos no tamanho deles e o que os scripts desenham
   const [on, x, y] = await lua('SetGameplayCamRelativeHeading(0.0) local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }')
   equal([on, Math.round(x * 100), y > 0.5 && y < 0.7], [1, 50, true])
   equal(await lua("local a, b = GetModelDimensions(GetHashKey('adder')) return b.y > a.y"), true)
-  // Quem já tem as paredes daqui não as recebe de novo.
-  equal([!!world.plan, 'plan' in (await page.evaluate(`fetch('world.json?known=${world.plan.at.join()}').then((r) => r.json())`))], [true, false])
 })
 await test('sprites, markers com textura e textos chegam à tela como o script pediu', async () => {
   const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
@@ -875,6 +884,11 @@ await test('as construções de um mapa aparecem com o modelo, escondem o que es
     return out`)
   equal(await colors('predio', ...points), ['azul', 'vermelho', 'azul', 'azul', 'azul', 'verde'])
   equal(await lua('return GetEntityCoords(PlayerPedId()).z'), 11)
+  // Sem as texturas fica a forma, que esconde do mesmo jeito; os objetos dos scripts continuam com as deles.
+  await page.evaluate(`__sim([{ type: 'view', textures: false }])`)
+  equal(await colors('predio-sem-textura', ...points), ['mundo', 'vermelho', 'mundo', 'mundo', 'mundo', 'mundo'])
+  await page.evaluate(`__sim([{ type: 'view', textures: true }])`)
+  equal(await colors('predio-com-textura', ...points), ['azul', 'vermelho', 'azul', 'azul', 'azul', 'verde'])
   // A parede muda de lugar no arquivo: aparece o que estava atrás dela.
   writeFileSync(mapFile, mapa([3015, 3005, 10]))
   await call('server_command', { command: 'refresh' })
@@ -1372,6 +1386,9 @@ await test('até 4 players no emulador, cada um com a sua conta, cor, tela e log
 
   // As telas dividem um navegador, e o que uma guarda as outras não veem.
   const pages = await Promise.all([1, 2, 3, 4].map(open))
+  // A NUI que já se mostrou calada nem carrega para quem entra depois; a que chama os scripts, sim.
+  const framed = (name) => Promise.all([2, 3].map((i) => pages[i].evaluate(`document.querySelector('iframe[name=${name}]') !== null`)))
+  equal([await framed('guardada'), await framed('avisa')], [[false, false], [true, true]])
   const note = "new URLSearchParams(location.search).get('player')"
   for (const it of pages) await it.evaluate(`localStorage.setItem('quem', ${note}), document.cookie = 'quem=' + ${note}`)
   equal(await Promise.all(pages.map((it) => it.evaluate("localStorage.getItem('quem') + document.cookie"))), ['1quem=1', '2quem=2', '3quem=3', '4quem=4'])
