@@ -1,4 +1,4 @@
-import type { Engine, NativeContext, ResourceManager } from '../engine/src/core/engine/index.ts'
+import type { Engine, ResourceManager } from '../engine/src/core/engine/index.ts'
 import type { ClientEntity, ClientWorld } from '../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf, NetObjType } from '../engine/src/core/engine/world/entity.ts'
 import { fromSector } from '../engine/src/core/engine/world/quantize.ts'
@@ -9,9 +9,15 @@ import type { Hit } from './geometry/collision.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import type { Vec3 } from './geometry/rsc.ts'
 import { Drawn } from './drawn.ts'
+import { anims } from './game/anims.ts'
+import { entities } from './game/entities.ts'
+import { peds, ragdolled } from './game/peds.ts'
+import { screen } from './game/screen.ts'
+import { vehicles } from './game/vehicles.ts'
+import { weapons } from './game/weapons.ts'
 import { type Box, type ModelNames, vehicleBox } from './models.ts'
 import { mappedKey } from './keys.ts'
-import { setterOf } from './natives.ts'
+import { before, kept, setterOf } from './natives.ts'
 import { Scene } from './scene.ts'
 import { missing } from './state.ts'
 
@@ -71,7 +77,7 @@ export class Body {
   /** Duração do último frame. */
   #seconds = 1 / 60
 
-  constructor(client: ResourceManager, map: GameMap) {
+  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
@@ -80,8 +86,15 @@ export class Body {
     missing(client)
     this.#controlsOf()
     this.#natives()
+    vehicles(client)
+    weapons(client)
+    anims(client)
+    peds(client, (ped) => this.#tasks.has(ped))
+    entities(client, this.scene, { boxOf, nameOf })
+    screen(client, this.scene)
     const tick = this.#world.tick.bind(this.#world)
-    this.#world.tick = (now, keysInGame) => this.#tick(now, () => tick(now, keysInGame))
+    // Quem está caído não anda.
+    this.#world.tick = (now, keysInGame = true) => this.#tick(now, () => tick(now, keysInGame && !ragdolled(this.#world.playerPed, now)))
   }
 
   /** Se o ped do player está no ar. */
@@ -150,6 +163,8 @@ export class Body {
       this.#controls.delete(MOVE_X)
       this.#controls.delete(MOVE_Y)
     }
+    const fastest = kept.get(mover, 'fastest', 0)
+    if (fastest > 0) mover.speed = Math.max(-fastest, Math.min(fastest, mover.speed))
     const walking = mover.x !== from[0] || mover.y !== from[1]
     if (walking) {
       if (mover === ped) this.#walk(ped, from, mover.x, mover.y)
@@ -265,20 +280,11 @@ export class Body {
   }
 
   #natives(): void {
-    const { natives } = this.#client
     const world = this.#world
     const entity = (handle: unknown) => world.byHandle(handle as number)
     const set = setterOf(this.#client)
     const TO = 'float x, float y, float z'
     const SEGMENT = 'float x1, float y1, float z1, float x2, float y2, float z2'
-    /** Roda `run` antes do que o motor já faz na native. */
-    const before = (name: string, run: (handle: number) => void) => {
-      const original = natives.byName(name)?.impl as ((ctx: NativeContext, ...args: unknown[]) => unknown) | undefined
-      natives.mock(name, (ctx, ...args) => {
-        run(args[0] as number)
-        return original?.(ctx, ...args)
-      })
-    }
 
     set('SetControlNormal', 'BOOL', 'int pad, int control, float amount', (_pad: number, control: number, value: number) => {
       this.#next.set(control, value)
@@ -298,8 +304,14 @@ export class Body {
       const to = entity(target)
       if (to !== undefined) this.#goTo(entity(ped), [to.x, to.y, to.z], speed, true)
     })
+    set('TaskFollowToOffsetOfEntity', 'void', `Ped ped, Entity target, ${TO}, float speed, int time, float distance, BOOL keep`, (ped: number, target: number, x: number, y: number, z: number, speed: number) => {
+      const to = entity(target)
+      if (to === undefined) return
+      const [dx, dy, dz] = apply(to.rotation, x, y, z)
+      this.#goTo(entity(ped), [to.x + dx, to.y + dy, to.z + dz], speed, true)
+    })
     for (const name of ['ClearPedTasks', 'ClearPedTasksImmediately', 'SetEntityCoords', 'SetEntityCoordsNoOffset']) {
-      before(name, (handle) => {
+      before(this.#client, name, (handle: number) => {
         const ped = entity(handle)
         if (ped !== undefined) this.#stop(ped)
       })
@@ -314,12 +326,13 @@ export class Body {
     }
     set('GetGroundZFor_3dCoord', 'BOOL', `${TO}, float* ground, BOOL water`, (x: number, y: number, z: number, out: NativePointer<number>) => ground(x, y, z, out))
     set('GetGroundZAndNormalFor_3dCoord', 'BOOL', `${TO}, float* ground, Vector3* normal`, ground)
-    set('PlaceObjectOnGroundProperly', 'BOOL', 'Object object', (handle: number) => {
+    const settle = (handle: number) => {
       const object = entity(handle)
       const found = object && this.#map.ground(object.x, object.y, object.z + 1)
       if (object !== undefined && found !== undefined) object.moveTo(object.x, object.y, Math.fround(found))
       return object !== undefined
-    })
+    }
+    for (const name of ['PlaceObjectOnGroundProperly', 'PlaceObjectOnGroundProperly_2']) set(name, 'BOOL', 'Object object', settle)
     set('GetEntityHeightAboveGround', 'float', 'Entity entity', (handle: number) => {
       const found = entity(handle)
       const below = found && this.#map.ground(found.x, found.y, found.z)
@@ -327,8 +340,6 @@ export class Body {
     })
     // Scripts multiplicam por ela: com zero, a animação e o temporizador deles não andam.
     set('GetFrameTime', 'float', '', () => Math.fround(this.#seconds))
-    set('GetPlayerMaxArmour', 'int', 'Player player', () => 100)
-    set('GetPlayerMaxStamina', 'float', 'Player player', () => 100)
     set('IsPedFalling', 'BOOL', 'Ped ped', (handle: number) => entity(handle) === world.playerPed && this.falling)
     set('IsEntityInAir', 'BOOL', 'Entity entity', (handle: number) => entity(handle) === world.playerPed && this.falling)
 

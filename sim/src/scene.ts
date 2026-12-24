@@ -1,13 +1,14 @@
-import type { NativeContext, ResourceManager } from '../engine/src/core/engine/index.ts'
+import type { ResourceManager } from '../engine/src/core/engine/index.ts'
 import { type Camera, DEFAULT_FOV } from '../engine/src/core/engine/world/cameras.ts'
 import type { ClientEntity, ClientWorld } from '../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf } from '../engine/src/core/engine/world/entity.ts'
 import { apply, fromEuler, headingOf, IDENTITY, toEuler } from '../engine/src/core/engine/world/rotation.ts'
-import { LuaVector } from '../engine/src/core/lua/index.ts'
 import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
+import { ragdolled } from './game/peds.ts'
+import { placeOfPart } from './game/vehicles.ts'
 import { vehicleBox } from './models.ts'
-import { setterOf } from './natives.ts'
+import { before, setterOf, vector } from './natives.ts'
 
 type Vec = readonly [number, number, number]
 
@@ -59,6 +60,7 @@ interface Link {
 export class Scene {
   /** Se quem olha trocou a câmera pelo mapa visto de cima, com o norte para cima. */
   above = false
+  readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
   readonly #links = new Map<Camera, Link>()
@@ -70,6 +72,7 @@ export class Scene {
   #seen: Vec = [0, 0, 0]
 
   constructor(client: ResourceManager, map: GameMap) {
+    this.#client = client
     this.#world = client.world!
     this.#map = map
     this.#natives(client)
@@ -154,6 +157,15 @@ export class Scene {
     return { ...at, visible: at.x >= 0 && at.x <= 1 && at.y >= 0 && at.y <= 1 }
   }
 
+  /** Para onde vai, da câmera, o ponto da tela em (x, y), em frações dela: um vetor de tamanho 1. */
+  ray(x: number, y: number): Vec {
+    const { rotation, fov } = this.camera
+    const tall = 2 * Math.tan((fov * Math.PI) / 360)
+    const [dx, dy, dz] = apply(rotation, (x - 0.5) * tall * RATIO, 1, (0.5 - y) * tall)
+    const length = Math.hypot(dx, dy, dz)
+    return [dx / length, dy / length, dz / length]
+  }
+
   /**
    * Quem a câmera mostra, do mais perto para o mais longe. Quem um script escondeu a janela desenha translúcido: na
    * câmera do jogo só o player vem assim, para nunca sumir de quem testa; na de um script, qualquer ped, que pode ser
@@ -210,7 +222,7 @@ export class Scene {
         return {
           ...place,
           type: 'ped' as const,
-          dead: entity.health < 100,
+          dead: entity.health < 100 || ragdolled(entity, this.#client.time()),
           moving: entity.speed > 0.2,
           female: entity.model === FEMALE,
           freemode: FREEMODE.has(entity.model),
@@ -240,7 +252,6 @@ export class Scene {
 
   #natives(client: ResourceManager): void {
     const set = setterOf(client)
-    const { natives } = client
     const cameras = this.#world.cameras
     const link = (handle: number, change: Link) => {
       const camera = cameras.get(handle)
@@ -276,13 +287,8 @@ export class Scene {
     )
     set('DetachCam', 'void', 'Cam cam', (cam: number) => link(cam, { on: undefined }))
     // Quem põe a rotação à mão não quer mais que a câmera aponte sozinha.
-    const original = natives.byName('SetCamRot')!.impl as (ctx: NativeContext, ...args: unknown[]) => unknown
-    natives.mock('SetCamRot', (ctx, ...args) => {
-      link(args[0] as number, { at: undefined })
-      return original(ctx, ...args)
-    })
+    before(client, 'SetCamRot', (cam: number) => link(cam, { at: undefined }))
 
-    const vector = (values: readonly number[]) => new LuaVector('vector3', ...(values.map(Math.fround) as [number, number, number]))
     const player = () => headingOf((this.#world.playerPed.vehicle ?? this.#world.playerPed).rotation)
     const views = { GetGameplayCam: () => this.#game, GetFinalRenderedCam: () => this.camera }
     for (const [name, camera] of Object.entries(views)) {
@@ -309,5 +315,7 @@ export class Scene {
 const hidden = (entity: ClientEntity): boolean => !entity.visible || entity.alpha === 0
 
 function boneOf(entity: ClientEntity, bone: number): Vec {
-  return (entityTypeOf(entity.type) === EntityType.ped ? BONES[bone] : undefined) ?? [0, 0, 0]
+  const type = entityTypeOf(entity.type)
+  if (type === EntityType.vehicle) return placeOfPart(entity, bone)
+  return (type === EntityType.ped ? BONES[bone] : undefined) ?? [0, 0, 0]
 }

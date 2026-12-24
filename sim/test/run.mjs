@@ -414,6 +414,52 @@ await test('natives que guardam estado o devolvem, e o que não faz nada fica no
   equal([lines.length, lines[0].includes('FiveRunner')], [1, false])
   equal((await call('logs', { source: 'client', contains: 'SetVisualSettingFloat' })).lines, [])
 })
+await test('a garagem sabe que carro é cada um, e onde fica cada parte dele', async () => {
+  const [a, b, ...rest] = await lua(`
+    local model = GetHashKey('kuruma')
+    local a, b = GetModelDimensions(model)
+    return { a, b, IsModelAVehicle(model), IsThisModelACar(model), IsThisModelABike(GetHashKey('bati')), GetLabelText(GetDisplayNameFromVehicleModel(model)), GetVehicleClassFromName(model), GetVehicleModelNumberOfSeats(model), IsModelAVehicle('nao_existe') }`)
+  equal([b.y - a.y > 4 && b.y - a.y < 6, ...rest], [true, 1, 1, 1, 'Kuruma', 6, 4, false])
+  const [engine, none, forward, back] = await lua(`
+    local p = GetEntityCoords(PlayerPedId())
+    RequestModel('kuruma') while not HasModelLoaded('kuruma') do Wait(0) end
+    kuruma = CreateVehicle('kuruma', p.x, p.y + 8.0, p.z, 0.0, true, false)
+    local at = function(part) return (GetWorldPositionOfEntityBone(kuruma, GetEntityBoneIndexByName(kuruma, part)) - GetEntityCoords(kuruma)).y end
+    return { GetEntityBoneIndexByName(kuruma, 'engine') >= 0, GetEntityBoneIndexByName(kuruma, 'nada'), at('engine') > 1.0, at('boot') < -1.0 }`)
+  equal([engine, none, forward, back], [true, -1, true, true])
+})
+await test('o servidor lê o que o client fez no veículo, e o blip dele aparece no client', async () => {
+  const net = await lua("SetVehicleBodyHealth(kuruma, 640.0) SetVehicleDoorOpen(kuruma, 0, false, false) SetVehicleColours(kuruma, 12, 27) Wait(300) return VehToNet(kuruma)")
+  const seen = await lua(
+    `
+      local car = NetworkGetEntityFromNetworkId(${net})
+      local p = GetEntityCoords(car)
+      blip = AddBlipForCoord(100.0, 200.0, 30.0) SetBlipSprite(blip, 357)
+      return { GetVehicleBodyHealth(car), GetVehicleDoorStatus(car, 0), GetVehicleDoorStatus(car, 1), { GetVehicleColours(car) }, GetEntitiesInRadius(p.x, p.y, p.z, 1.0, 2, true, { GetHashKey('kuruma') })[1] == car, IsPedAPlayer(GetPlayerPed(GetPlayers()[1])) }`,
+    { side: 'server' },
+  )
+  equal(seen, [640, 7, 0, [12, 27], true, 1])
+  equal(await lua('return DoesBlipExist(GetFirstBlipInfoId(357))'), 1)
+  await lua('RemoveBlip(blip) DeleteEntity(NetworkGetEntityFromNetworkId(' + net + '))', { side: 'server' })
+  equal(await lua('return DoesBlipExist(GetFirstBlipInfoId(357))'), false)
+})
+await test('queda, munição, partículas e cenas começam e acabam', async () => {
+  equal(
+    await lua(`
+      local ped = PlayerPedId()
+      SetPedToRagdoll(ped, 500, 500, 0, false, false, false)
+      GiveWeaponToPed(ped, 'WEAPON_PISTOL', 50, false, true)
+      local _, clip = GetAmmoInClip(ped, 'WEAPON_PISTOL')
+      local fx = StartParticleFxLoopedAtCoord('x', 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0, false, false, false, false)
+      local scene = NetworkCreateSynchronisedScene(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2, false, false, 1.0, 0.0, 1.0)
+      NetworkAddPedToSynchronisedScene(ped, scene, 'dict', 'clip', 1.0, 1.0, 1, 0, 1.0, 0)
+      NetworkStartSynchronisedScene(scene)
+      local during = { IsPedRagdoll(ped), DoesParticleFxLoopedExist(fx), IsEntityPlayingAnim(ped, 'dict', 'clip', 3), clip }
+      StopParticleFxLooped(fx, false) RemoveAllPedWeapons(ped, true) Wait(1100)
+      return { during, { IsPedRagdoll(ped), DoesParticleFxLoopedExist(fx), IsSynchronizedSceneRunning(NetworkGetLocalSceneFromNetworkId(scene)) } }`),
+    [[1, 1, 1, 12], [false, false, false]],
+  )
+})
 await test('coords_check sem mapa ali responde desconhecido', async () => {
   const { points } = await call('coords_check', { points: [{ x: 0, y: 0, z: 70 }] })
   equal([points[0].status, points[0].nearest], ['unknown', null])

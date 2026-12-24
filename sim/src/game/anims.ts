@@ -1,0 +1,116 @@
+import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
+import type { ClientEntity, PedAnim } from '../../engine/src/core/engine/world/client.ts'
+import { setterOf, quiet, vector } from '../natives.ts'
+
+/** Quanto dura um clipe, em ms: os .ycd não são lidos, e é o que GetAnimDuration responde. */
+const CLIP = 1000
+
+/** Uma cena sincronizada: vários atores que tocam, juntos, cada um o seu clipe. */
+interface Scene {
+  /** Quando ela começou, ou undefined se NetworkStartSynchronisedScene ainda não a começou. */
+  start: number | undefined
+  looped: boolean
+  /** Se fica no último quadro quando acaba. */
+  held: boolean
+  rate: number
+  readonly cast: { entity: ClientEntity; dict: string; name: string }[]
+}
+
+/** As animações de entidades, e as cenas sincronizadas, de que o motor só tem as dos peds. */
+export function anims(client: ResourceManager): void {
+  const set = setterOf(client)
+  const world = client.world!
+  const now = () => client.time()
+  const lower = (text: string | null) => (text ?? '').toLowerCase()
+
+  const slotOf = (handle: number, dict: string | null, name: string | null) => {
+    const entity = world.byHandle(handle)
+    const plays = (anim: PedAnim | undefined) => anim !== undefined && anim.until > now() && anim.dict === lower(dict) && anim.name === lower(name)
+    const slot = plays(entity?.anim) ? ('anim' as const) : plays(entity?.secondaryAnim) ? ('secondaryAnim' as const) : undefined
+    return slot && { entity: entity!, slot, anim: entity![slot]! }
+  }
+  // Um clipe que repete volta ao começo: quem espera por um ponto dele sempre chega lá.
+  const phaseOf = (until: number) => (until === Infinity ? now() % CLIP : (CLIP - ((until - now()) % CLIP)) % CLIP) / CLIP
+
+  const ANIM = 'Entity entity, char* dict, char* name'
+  set('PlayEntityAnim', 'BOOL', 'Entity entity, char* name, char* dict, float blend, BOOL loop, BOOL stay, BOOL p6, float delta, int flags', (handle: number, name: string | null, dict: string | null, _blend: number, loop: boolean, stay: boolean) => {
+    const entity = world.byHandle(handle)
+    if (entity !== undefined) entity.anim = { dict: lower(dict), name: lower(name), until: loop || stay ? Infinity : now() + CLIP }
+    return entity !== undefined
+  })
+  set('StopEntityAnim', 'BOOL', 'Entity entity, char* name, char* dict, float blend', (handle: number, name: string | null, dict: string | null) => {
+    const found = slotOf(handle, dict, name)
+    if (found !== undefined) found.entity[found.slot] = undefined
+    return found !== undefined
+  })
+  set('GetEntityAnimCurrentTime', 'float', ANIM, (handle: number, dict: string | null, name: string | null) => {
+    const found = slotOf(handle, dict, name)
+    return found === undefined ? 0 : phaseOf(found.anim.until)
+  })
+  set('SetEntityAnimCurrentTime', 'void', `${ANIM}, float time`, (handle: number, dict: string | null, name: string | null, time: number) => {
+    const found = slotOf(handle, dict, name)
+    if (found === undefined || found.anim.until === Infinity) return
+    found.entity[found.slot] = { ...found.anim, until: now() + (1 - time) * CLIP }
+  })
+  set('GetEntityAnimTotalTime', 'float', ANIM, () => CLIP)
+  set('HasAnimEventFired', 'BOOL', 'Entity entity, Hash event', () => false)
+  quiet(client, 'SetEntityAnimSpeed SetFacialIdleAnimOverride ClearFacialIdleAnimOverride PlayFacialAnim')
+
+  const scenes = new Map<number, Scene>()
+  let last = 0
+  const create = (start: number | undefined, looped = false, held = false) => {
+    // Um script que nunca para as cenas dele não as acumula.
+    if (scenes.size > 64) scenes.delete(scenes.keys().next().value!)
+    scenes.set(++last, { start, looped, held, rate: 1, cast: [] })
+    return last
+  }
+  const progress = ({ start, looped, rate }: Scene) => {
+    const at = start === undefined ? 0 : ((now() - start) / CLIP) * rate
+    return looped ? at % 1 : Math.max(0, Math.min(1, at))
+  }
+  const perform = (scene: Scene) => {
+    const until = scene.looped || scene.held ? Infinity : scene.start! + CLIP / (scene.rate || 1)
+    for (const { entity, dict, name } of scene.cast) entity.anim = { dict, name, until }
+  }
+  const join = (id: number, handle: number, dict: string | null, name: string | null) => {
+    const [scene, entity] = [scenes.get(id), world.byHandle(handle)]
+    if (scene === undefined || entity === undefined) return false
+    scene.cast.push({ entity, dict: lower(dict), name: lower(name) })
+    if (scene.start !== undefined) perform(scene)
+    return true
+  }
+  const change = (run: (scene: Scene, value: never) => void) => (id: number, value: never) => {
+    const scene = scenes.get(id)
+    if (scene !== undefined) run(scene, value)
+    if (scene?.start !== undefined) perform(scene)
+  }
+  const AT = 'float x, float y, float z, float rx, float ry, float rz'
+  set('CreateSynchronizedScene', 'int', `${AT}, int order`, () => create(now()))
+  set('TaskSynchronizedScene', 'void', 'Ped ped, int scene, char* dict, char* name, float blendIn, float blendOut, int flags, int ragdoll, float delta, int ik', (ped: number, id: number, dict: string | null, name: string | null) => void join(id, ped, dict, name))
+  set('PlaySynchronizedEntityAnim', 'BOOL', 'Entity entity, int scene, char* name, char* dict, float blendIn, float blendOut, int flags, float delta', (entity: number, id: number, name: string | null, dict: string | null) => join(id, entity, dict, name))
+  set('IsSynchronizedSceneRunning', 'BOOL', 'int scene', (id: number) => {
+    const scene = scenes.get(id)
+    return scene?.start !== undefined && (scene.looped || scene.held || progress(scene) < 1)
+  })
+  set('GetSynchronizedScenePhase', 'float', 'int scene', (id: number) => (scenes.has(id) ? progress(scenes.get(id)!) : 0))
+  set('SetSynchronizedScenePhase', 'void', 'int scene, float phase', change((scene, phase: number) => (scene.start = now() - (phase * CLIP) / (scene.rate || 1))))
+  set('SetSynchronizedSceneLooped', 'void', 'int scene, BOOL on', change((scene, on: boolean) => (scene.looped = on)))
+  set('SetSynchronizedSceneRate', 'void', 'int scene, float rate', change((scene, rate: number) => (scene.rate = rate)))
+  set('GetSynchronizedSceneRate', 'float', 'int scene', (id: number) => scenes.get(id)?.rate ?? 0)
+
+  set('NetworkCreateSynchronisedScene', 'int', `${AT}, int order, BOOL hold, BOOL loop, float p9, float phase, float rate`, (_x: number, _y: number, _z: number, _rx: number, _ry: number, _rz: number, _order: number, hold: boolean, loop: boolean) => create(undefined, loop, hold))
+  set('NetworkAddPedToSynchronisedScene', 'void', 'Ped ped, int scene, char* dict, char* name, float blendIn, float blendOut, int duration, int flag, float rate, int p9', (ped: number, id: number, dict: string | null, name: string | null) => void join(id, ped, dict, name))
+  set('NetworkAddEntityToSynchronisedScene', 'void', 'Entity entity, int scene, char* dict, char* name, float blendIn, float blendOut, int flag', (entity: number, id: number, dict: string | null, name: string | null) => void join(id, entity, dict, name))
+  set('NetworkStartSynchronisedScene', 'void', 'int scene', change((scene) => (scene.start ??= now())))
+  set('NetworkStopSynchronisedScene', 'void', 'int scene', (id: number) => {
+    for (const { entity } of scenes.get(id)?.cast ?? []) entity.anim = undefined
+    scenes.delete(id)
+  })
+  set('NetworkGetLocalSceneFromNetworkId', 'int', 'int scene', (id: number) => (scenes.has(id) ? id : -1))
+  quiet(client, 'DetachSynchronizedScene AttachSynchronizedSceneToEntity')
+
+  // Sem o clipe, o ator começa na origem da cena.
+  const START = `char* dict, char* name, ${AT}, float phase, int order`
+  set('GetAnimInitialOffsetPosition', 'Vector3', START, (_dict: string, _name: string, x: number, y: number, z: number) => vector([x, y, z]))
+  set('GetAnimInitialOffsetRotation', 'Vector3', START, (_dict: string, _name: string, _x: number, _y: number, _z: number, ...turn: number[]) => vector(turn.slice(0, 3)))
+}

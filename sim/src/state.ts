@@ -1,7 +1,7 @@
-import type { NativeContext, ResourceManager } from '../engine/src/core/engine/index.ts'
+import type { ResourceManager } from '../engine/src/core/engine/index.ts'
 import type { ClientEntity } from '../engine/src/core/engine/world/client.ts'
 import { hashString } from '../engine/src/core/natives/index.ts'
-import { setterOf } from './natives.ts'
+import { callerOf, contextSetterOf, setterOf } from './natives.ts'
 
 /** Veículos que IsPedInAnyPoliceVehicle reconhece no jogo. */
 const POLICE = new Set(
@@ -41,22 +41,13 @@ export function missing(client: ResourceManager): void {
     const vehicle = entity(ped)?.vehicle
     return vehicle !== undefined && POLICE.has(vehicle.model >>> 0)
   })
-  const create = client.natives.byName('CreatePed')!.impl as (ctx: NativeContext, ...args: unknown[]) => number
-  const inside = client.natives.byName('CreatePedInsideVehicle')!
-  client.natives.register({
-    ...inside,
-    result: 'Ped',
-    params: ['Vehicle vehicle', 'int pedType', 'Hash model', 'int seat', 'BOOL networked', 'BOOL script'].map((param) => {
-      const [type, name] = param.split(' ') as [never, string]
-      return { type, name }
-    }),
-    impl: (ctx: NativeContext, vehicle: number, type: number, model: number, seat: number, networked: boolean, script: boolean) => {
-      const car = entity(vehicle)
-      if (car === undefined) return 0
-      const handle = create(ctx, type, model, car.x, car.y, car.z, 0, networked, script)
-      entity(handle)?.enterVehicle(car, seat)
-      return handle
-    },
+  const create = callerOf(client, 'CreatePed')
+  contextSetterOf(client)('CreatePedInsideVehicle', 'Ped', 'Vehicle vehicle, int type, Hash model, int seat, BOOL networked, BOOL script', (ctx, vehicle, type, model, seat, networked, script) => {
+    const car = entity(vehicle)
+    if (car === undefined) return 0
+    const handle = create(ctx, type, model, car.x, car.y, car.z, 0, networked, script) as number
+    entity(handle)?.enterVehicle(car, seat)
+    return handle
   })
 
   let bigmap = { on: false, full: false }

@@ -390,12 +390,13 @@ What it does:
 - Shows the map from above, too: **Map** has the player in the middle, **City** the whole map with every player, vehicle and blip, and **Camera** goes back.
 - Shows the script interfaces (NUI) over that view. Click it and the keyboard and mouse go to the simulated game, or to the interface that has the focus; **Interfaces** hides them.
 - Shows what a script camera sees while one is on (character selection and creation, clothes, barber, garage). The colours of a figure change with its clothes, but it is not the real model or outfit. A character the script hid is see-through.
+- Keeps the state scripts set and read back: vehicle models, parts, damage and paint, weapons and ammo, ragdoll, scenarios, synchronized scenes, particles, relationship groups, the HUD. The server reads what each client did to its entities. The models are those of GTA V, plus the ones in the `vehicles.meta` and `weapons.meta` of your resources.
 - Lists the natives that do nothing in it, and return zero, in `logs` with `source: simulator`.
 - Checks coordinates. `coords_check` says whether a ped fits at a position, whether it is inside a wall, under the ground or in the air, and the nearest free spot. Where no resource brings a map it answers `unknown`, never free: the GTA base map is not read.
 - Skips waiting: while a call waits on the game (`Wait`, `go_to`, `wait_until`) and nothing else is going on, its clock runs as fast as the machine allows.
 - Keeps the database in memory, starting from a copy of the real one made at every start. The real database is only read; if it is stopped, fxpilot starts it for the copy and stops it again. The copy stays in `.sim/database.sql`, next to `fxpilot.toml`, and holds the same data as your database, so do not share it. To always start from the same data, point `sim.seed` at a `db_snapshot`. Your server folder is only read.
 
-What it does not do: the base map of GTA V, physics, traffic, animations and 3D images. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and are listed in the `simulator` log. Check the work in the real game before calling it done.
+What it does not do: the base map of GTA V and its roads, physics, traffic, sound and 3D images. An animation or scene counts as playing, always for one second, but moves nobody. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and are listed in the `simulator` log. Check the work in the real game before calling it done.
 
 It needs Node 22 or newer. The optional `[sim]` section of `fxpilot.toml` is described in `fxpilot.example.toml`.
 

@@ -20,7 +20,9 @@ import { Database, readable } from './database.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap } from './geometry/map.ts'
 import { carryColors, type Entry, Log } from './log.ts'
-import { ModelNames } from './models.ts'
+import { ServerNatives } from './game/server.ts'
+import { learnWeapons } from './game/weapons.ts'
+import { learnVehicles, ModelNames } from './models.ts'
 import { Body, describeWorld } from './world.ts'
 
 const FRAME = 1000 / 60
@@ -91,6 +93,7 @@ export class Simulator {
   readonly #files: ServerFiles
   readonly #clients = new Map<number, Client>()
   #models: ModelNames | undefined
+  readonly #natives: ServerNatives
   readonly #clientLogs = new Map<string, Log>()
   /** O que o servidor espera de fora: respostas HTTP e o banco abrindo. */
   readonly #pending: Set<Promise<unknown>>
@@ -113,6 +116,7 @@ export class Simulator {
     this.#pending = parts.pending
     this.#files = parts.files
     this.#options = options
+    this.#natives = new ServerNatives(engine.server, () => [...this.#clients.values()].map(({ manager, player }) => ({ manager, netId: player.netId })))
   }
 
   static async start(options: SimulatorOptions, assets: Assets): Promise<Simulator> {
@@ -205,6 +209,9 @@ export class Simulator {
       await Promise.allSettled([...pending])
       simulator.#survive(() => engine.advance(50))
     }
+    const folders = simulator.#started().map(({ path }) => path)
+    learnVehicles(folders)
+    learnWeapons(folders)
     simulator.started.seedErrors.push(...seedErrors)
     simulator.started.resources = simulator.#started().length
     simulator.started.ms = Math.round(performance.now() - begin)
@@ -234,8 +241,9 @@ export class Simulator {
       { watchdog: { timeoutMs: 15_000 } },
     )
     const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
-    const client: Client = { number, manager, player, log, body: new Body(manager, this.map) }
+    const client: Client = { number, manager, player, log, body: new Body(manager, this.map, (model) => this.#names.of(model)) }
     this.#clients.set(number, client)
+    this.#natives.join(manager)
     ready(client)
     const done = this.expect('wait')
     try {
@@ -319,10 +327,14 @@ export class Simulator {
     this.#touched = performance.now()
   }
 
+  /** Os nomes dos modelos que os scripts citam, lidos na primeira vez que alguém pergunta. */
+  get #names(): ModelNames {
+    return (this.#models ??= new ModelNames(this.#started().map(({ path }) => path)))
+  }
+
   world(client: Client, radius: number, known?: readonly number[]) {
     const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
-    this.#models ??= new ModelNames(this.#started().map(({ path }) => path))
-    return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#models, radius, known)
+    return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names, radius, known)
   }
 
   /** Uma tecla do teclado de um client, pelo nome dela no FiveM: aperta os controles e roda os comandos do RegisterKeyMapping. */
