@@ -114,19 +114,36 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
     });
   };
 
+  const place = world && `${[world.x, world.y, world.z].map((n) => n.toFixed(2)).join(", ")}, ${world.heading.toFixed(0)}°`;
+
   return (
     <section className="slot" aria-label="Simulator" data-docked={world ? "" : undefined}>
-      <header className="slot-bar">
+      <header className="slot-bar sim-bar">
         <span className="slot-name">Simulator</span>
-        <span className="slot-tools sim-tools">
-          <span className="segmented" role="group" aria-label="Player">
+        {world && (
+          <span className="sim-place">
+            <span className="sim-coords" title={`Player position (x, y, z, heading): ${place}`}>
+              {place}
+            </span>
+            {!world.map && (
+              <span
+                className="sim-unknown"
+                role="img"
+                aria-label="No collision here"
+                title="No collision here: no resource brings a readable map for this place, so walls and floors are unknown"
+              />
+            )}
+          </span>
+        )}
+        <span className="sim-tools">
+          <span role="group" aria-label="Player">
             {([1, 2] as const).map((n) => (
-              <button key={n} aria-pressed={player === n} onClick={() => setPlayer(n)}>
-                Player {n}
+              <button key={n} aria-pressed={player === n} aria-label={`Player ${n}`} title={`Player ${n}`} onClick={() => setPlayer(n)}>
+                P{n}
               </button>
             ))}
           </span>
-          <span className="segmented" role="group" aria-label="View">
+          <span role="group" aria-label="View">
             <button aria-pressed={follow} onClick={toggleFollow} disabled={!world} title="Keep the player in the middle of the plan">
               Follow
             </button>
@@ -146,27 +163,6 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
           onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
           onPointerMove={drag}
         />
-        {world && (
-          <div className="sim-status">
-            <dl>
-              {(["x", "y", "z"] as const).map((axis) => (
-                <div key={axis}>
-                  <dt>{axis}</dt>
-                  <dd>{world[axis].toFixed(2)}</dd>
-                </div>
-              ))}
-              <div className="sim-heading">
-                <dt title="Heading">h</dt>
-                <dd>{world.heading.toFixed(0)}°</dd>
-              </div>
-            </dl>
-            {!world.map && (
-              <span className="sim-note" title="No resource brings a readable map for this place, so walls and floors are unknown">
-                No collision here
-              </span>
-            )}
-          </div>
-        )}
         {world === null && (
           <div className="stage-empty">
             <h2>Player {player} is not in the simulator</h2>
