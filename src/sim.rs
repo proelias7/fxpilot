@@ -101,6 +101,13 @@ impl Simulator {
     }
 
     pub async fn status(&self) -> Value {
+        let mut status = self.running().await;
+        // Quantos players cabem: a janela oferece criar outro até este número.
+        status["max_players"] = Player::ALL.len().into();
+        status
+    }
+
+    async fn running(&self) -> Value {
         if !port_open(&self.cfg.sim.listen).await {
             return json!({ "running": false });
         }

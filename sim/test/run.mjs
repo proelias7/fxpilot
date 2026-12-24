@@ -816,6 +816,53 @@ await test('F8 abre o console do player: Enter roda o comando e ESC fecha só el
   await pause(300)
   equal([await focus(), (await page.world()).paused], [false, false])
 })
+await test('até 4 players no emulador, cada um com a sua conta, cor, tela e log; o Game fica com 2', async () => {
+  const daemon = async (path, body) => {
+    const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
+    const r = await fetch(`http://127.0.0.1:30925${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'x-fxpilot-token': token, 'content-type': 'application/json' },
+      body: body && JSON.stringify(body),
+    })
+    return { status: r.status, ...(await r.json().catch(() => ({}))) }
+  }
+  const inside = async () => (await daemon('/status')).sim
+  equal((await inside()).max_players, 4)
+  // Ao mesmo tempo, como dois cliques seguidos no botão de criar.
+  equal((await Promise.all([3, 4].map((n) => daemon(`/sim/connect?player=${n}`, {})))).map(({ ok }) => ok), [true, true])
+  equal((await inside()).players.toSorted(), [1, 2, 3, 4])
+  equal((await daemon('/sim/connect?player=5', {})).status, 400)
+  const licenses = () => lua('(function() local all = {} for _, id in ipairs(GetPlayers()) do all[GetPlayerName(id)] = GetPlayerIdentifierByType(id, "license") end return all end)()', { side: 'server' })
+  const before = await licenses()
+  equal([Object.keys(before).toSorted(), new Set(Object.values(before)).size], [['Agente', 'Agente 2', 'Agente 3', 'Agente 4'], 4])
+
+  // Lado a lado na câmera do 1.
+  await run(
+    ...[2, 3, 4].map((player) => ({ do: 'lua', player, code: `SetEntityCoords(PlayerPedId(), ${497 + player}.0, 503.0, 30.0)` })),
+    { do: 'lua', code: 'SetEntityCoords(PlayerPedId(), 500.0, 500.0, 30.0) SetEntityHeading(PlayerPedId(), 0.0) Wait(600) SetGameplayCamRelativeHeading(0.0) Wait(100)' },
+  )
+  equal((await page.world()).scene.actors.map(({ player }) => player).toSorted(), [1, 2, 3, 4])
+
+  const { state, state3, state4, state2 } = await call('game_run', { steps: [{ do: 'lua', code: 'print("daqui o 3")', player: 3 }, { do: 'sleep', ms: 100, player: 4 }] })
+  equal([state, state3, state4].map((it) => typeof it?.serverId), ['number', 'number', 'number'])
+  equal([new Set([state.serverId, state3.serverId, state4.serverId]).size, state2], [3, undefined])
+  await pause(300)
+  const said = async (name) => (await daemon(`/logs/${name}?env=sim&raw=1`)).lines.some((line) => line.includes('daqui o 3'))
+  equal([await said('client3'), await said('client4'), (await daemon('/logs/nui4?env=sim')).status], [true, false, 200])
+  equal((await daemon('/client-command?env=sim&player=4', { command: 'nada' })).status, 200)
+  const real = await daemon('/logs/client3')
+  equal([real.status, real.error?.includes('só tem os players 1 e 2')], [500, true])
+  const error = await call('game_state', { env: 'game', player: 3 }).then(() => '', (error) => error.message)
+  if (!error.includes('só tem os players 1 e 2')) throw new Error(error)
+
+  // Quem sai deixa a vaga, e quem volta a ela é a mesma conta.
+  await daemon('/sim/disconnect?player=2', {})
+  equal((await inside()).players.toSorted(), [1, 3, 4])
+  await daemon('/sim/connect?player=2', {})
+  equal(await licenses(), before)
+  for (const n of [3, 4]) await daemon(`/sim/disconnect?player=${n}`, {})
+  equal((await inside()).players.toSorted(), [1, 2])
+})
 await test('a janela acompanha o modo de quem foi iniciado', async () => {
   const mode = async () => (await call('env_status')).mode
   equal(await mode(), 'emulator')

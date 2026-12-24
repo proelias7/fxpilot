@@ -56,7 +56,7 @@ fn kill_script(dir: &str, player: Option<Player>) -> String {
     let filter = match player {
         None => String::new(),
         Some(Player::One) => format!(" -and -not {SECOND}"),
-        Some(Player::Two) => format!(" -and {SECOND}"),
+        Some(_) => format!(" -and {SECOND}"),
     };
     format!(
         "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', 'OrdinalIgnoreCase'){filter} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
@@ -309,7 +309,7 @@ impl Supervisor {
         if port_open(&devtools).await {
             let msg = match player {
                 Player::One => "o FiveM já estava aberto (use game_connect para entrar no servidor)",
-                Player::Two => "o FiveM do player 2 já estava aberto (use game_connect com player 2 para entrar no servidor)",
+                _ => "o FiveM do player 2 já estava aberto (use game_connect com player 2 para entrar no servidor)",
             };
             return Ok((msg, None, interface));
         }
@@ -319,7 +319,7 @@ impl Supervisor {
         }
         let msg = match player {
             Player::One => "FiveM aberto (use game_connect para entrar no servidor)",
-            Player::Two => "FiveM do player 2 aberto (use game_connect com player 2 para entrar no servidor)",
+            _ => "FiveM do player 2 aberto (use game_connect com player 2 para entrar no servidor)",
         };
         Ok((msg, Some(light), interface))
     }
@@ -329,14 +329,14 @@ impl Supervisor {
         if !port_open(&devtools).await {
             return Ok(match player {
                 Player::One => "o FiveM já estava fechado",
-                Player::Two => "o FiveM do player 2 já estava fechado",
+                _ => "o FiveM do player 2 já estava fechado",
             });
         }
         kill_under(&self.cfg.client.exe.parent().context("client.exe sem pasta")?.to_string_lossy(), Some(player)).await?;
         wait_port(&devtools, false, 15).await;
         Ok(match player {
             Player::One => "FiveM fechado",
-            Player::Two => "FiveM do player 2 fechado",
+            _ => "FiveM do player 2 fechado",
         })
     }
 

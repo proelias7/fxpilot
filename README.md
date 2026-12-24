@@ -362,7 +362,7 @@ fxpilot has two modes. The agent picks one by context and prefers Emulator; the 
 
 | Mode | `env` | What runs | Use it for |
 |---|---|---|---|
-| **Emulator** | `"sim"` (default) | An emulated server (**Server**) with a player inside it (**Player**). No FiveM, FXServer or MariaDB | Logic, events, commands, NUI and database |
+| **Emulator** | `"sim"` (default) | An emulated server (**Server**) with up to 4 players inside it. No FiveM, FXServer or MariaDB | Logic, events, commands, NUI and database |
 | **Game** | `"game"` | The real database, FXServer and FiveM, with player 2 | Physics, vehicles, animations, visuals and the GTA map |
 
 ### Emulator: test without the game
@@ -376,7 +376,7 @@ Every game, NUI, server, log and database tool takes `env`, and acts on the emul
 ]}
 ```
 
-1. `game_connect` starts it and joins. `player: 2` joins a second player.
+1. `game_connect` starts it and joins. `player: 2`, `3` or `4` joins another player, up to four.
 2. Use the same tools you would use on the game. For the real one, pass `env: "game"`.
 3. After editing a script, `server_command` with `restart <resource>` reads it from disk again.
 4. `env_control` with `target: sim` starts, stops or restarts it. It is not part of `all`.
@@ -392,7 +392,7 @@ What it does:
 - Joins as the game does: with the window open, the loading screen of the server (`loadscreen` in a manifest) covers the view until the scripts shut it down, with its progress, its cursor and what `deferrals.handover` sent. Then come the character selection and the spawn.
 - Has the F8 console: **F8** opens a field over the view that runs a command as that player and shows the answer. The arrows bring back earlier commands, and **Esc** closes only the field.
 - Shows the script interfaces (NUI) over that view. Click it and the keyboard and mouse go to the emulated game, or to the interface that has the focus; **Interfaces** hides them.
-- Shows what a script camera sees while one is on (character selection and creation, clothes, barber, garage). Player 1 wears blue and player 2 purple, in shades that change with the clothes; everyone else gets a colour from each piece, and all share one skin tone. It is not the real model or outfit. A character the script hid is see-through.
+- Shows what a script camera sees while one is on (character selection and creation, clothes, barber, garage). Player 1 wears blue, 2 purple, 3 teal and 4 pink, in shades that change with the clothes; everyone else gets a colour from each piece, and all share one skin tone. It is not the real model or outfit. A character the script hid is see-through.
 - Keeps the state scripts set and read back: vehicle models, parts, damage and paint, weapons and ammo, ragdoll, scenarios, synchronized scenes, particles, relationship groups, the HUD. The server reads what each client did to its entities. The models are those of GTA V, plus the ones in the `vehicles.meta` and `weapons.meta` of your resources.
 - Lists the natives that do nothing in it, and return zero, in `logs` with `source: simulator`.
 - Checks coordinates. `coords_check` says whether a ped fits at a position, whether it is inside a wall, under the ground or in the air, and the nearest free spot. Where no resource brings a map it answers `unknown`, never free: the GTA base map is not read.
@@ -400,7 +400,7 @@ What it does:
 - Keeps the database in memory, starting from a copy of the real one made at every start. The real database is only read; if it is stopped, fxpilot starts it for the copy and stops it again. The copy stays in `.sim/database.sql`, next to `fxpilot.toml`, and holds the same data as your database, so do not share it. To always start from the same data, point `sim.seed` at a `db_snapshot`. Your server folder is only read.
 - Creates the tables your scripts use and the real database lacks, in memory only, and says so in the server console. The structure comes from a `.sql` of the resources, from the `CREATE TABLE` of a script or, with neither, from a guess by the queries, adjusted to the values the scripts send. Tables with a definition are created at start; one that would be a guess only when a script first queries it, and `db_tables` shows it as `pending` until then. `db_tables` lists them, and `define` replaces a wrong guess. The real database still lacks them: run the SQL there yourself. `sim.create_tables = false` turns it off.
 
-It does not stay behind: closing the fxpilot window stops the emulator and the screen of each player, unless an agent used it in the last two minutes. An agent can also use it with no window; it then stops 10 minutes after the last tool call. Player 2 is always a new account, with its own license, so it sees its own characters.
+It does not stay behind: closing the fxpilot window stops the emulator and the screen of each player, unless an agent used it in the last two minutes. An agent can also use it with no window; it then stops 10 minutes after the last tool call. Players 2 to 4 are new accounts, each with its own license, so they see their own characters. Each number is always the same account.
 
 What it does not do: the base map of GTA V and its roads, physics, traffic, sound and 3D images. An animation or scene counts as playing, always for one second, but moves nobody. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and are listed in the `simulator` log. Check the work in the real game before calling it done.
 
@@ -423,6 +423,8 @@ A remote agent (for example one that reaches your PC through Portspace and runs 
 - It may use another `fxpilot.toml`: if a daemon of the same `server.dir` is already on the same `daemon.listen` (found through the file above, under the same user), it shares that daemon's token and drawings, and never restarts or stops it over a version difference.
 
 ## Testing multiplayer with a second player
+
+In the emulator, `game_connect` with `player` 2, 3 or 4 is all it takes, and each one is its own account. The rest of this section is about the real game.
 
 FiveM can run a second client on the same PC (`FiveM.exe -cl2`), and fxpilot drives both.
 

@@ -248,7 +248,7 @@ fn newest_log(dir: &Path, player: Player) -> Result<PathBuf> {
         })
         .with_context(|| match player {
             Player::One => format!("nenhum log do client em {}", dir.display()),
-            Player::Two => {
+            _ => {
                 format!("nenhum log do player 2 (FiveM -cl2) em {}; abra-o com game_connect com player 2", dir.display())
             }
         })

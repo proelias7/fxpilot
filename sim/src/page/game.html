@@ -19,14 +19,17 @@
   iframe.closing { pointer-events: none }
   .shot iframe.closing { visibility: hidden }
   /* De quem é a tela, nas cores que as abas de log usam. Fica fora das capturas. À direita do ícone Draw, que a janela do fxpilot põe no canto; do tamanho dele em qualquer escala do monitor. */
+  body { --who: #6cb6ff }
+  body[data-player="2"] { --who: #c39bff }
+  body[data-player="3"] { --who: #4fd1c5 }
+  body[data-player="4"] { --who: #ff8fc7 }
   body[data-player]::after {
     --px: calc(var(--ratio, 1) * 1px);
     content: "Player " attr(data-player); position: fixed; z-index: 2147483647; top: calc(15 * var(--px)); left: calc(52 * var(--px));
-    padding: 0 calc(10 * var(--px)); border-radius: 999px; background: #6cb6ff; color: #0d1117;
+    padding: 0 calc(10 * var(--px)); border-radius: 999px; background: var(--who); color: #0d1117;
     font: 700 calc(12 * var(--px))/calc(22 * var(--px)) system-ui, sans-serif;
     box-shadow: 0 1px 4px rgb(0 0 0 / .45); pointer-events: none;
   }
-  body[data-player="2"]::after { background: #c39bff }
   body.shot::after { display: none }
   /* O console do F8, abaixo do ícone Draw e da etiqueta. */
   #console {
@@ -38,8 +41,7 @@
   #console[hidden], .shot #console { display: none }
   #console output { display: block; max-height: 32vh; overflow: auto; padding: 0 calc(12 * var(--px)); white-space: pre-wrap; overflow-wrap: anywhere; color: #9da7b3 }
   #console output:not(:empty) { padding-top: calc(8 * var(--px)) }
-  #console label { display: flex; gap: calc(8 * var(--px)); padding: calc(8 * var(--px)) calc(12 * var(--px)); color: #6cb6ff }
-  [data-player="2"] #console label { color: #c39bff }
+  #console label { display: flex; gap: calc(8 * var(--px)); padding: calc(8 * var(--px)) calc(12 * var(--px)); color: var(--who) }
   #console input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: #e6edf3; font: inherit }
 </style>
 <canvas></canvas>

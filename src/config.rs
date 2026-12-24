@@ -125,7 +125,7 @@ impl Default for Update {
 pub struct Sim {
     /// Endereço do servidor simulado (HTTP das resources e RCON).
     pub listen: String,
-    /// DevTools do player 1 simulado; o do player 2 fica na porta seguinte.
+    /// DevTools do player 1 simulado; os dos players 2 a 4 ficam nas portas seguintes.
     pub devtools: String,
     /// Só estas resources, com as dependências delas. Vazio: as do cfg do servidor.
     pub resources: Vec<String>,
@@ -171,7 +171,6 @@ impl Config {
         cfg.simulated = true;
         cfg.server.endpoint = self.sim.listen.clone();
         cfg.client.devtools = self.sim.devtools.clone();
-        cfg.client.devtools2 = self.sim.devtools.rsplit_once(':').map(|(host, _)| format!("{host}:{}", self.sim_port(Player::Two)));
         cfg
     }
 
@@ -206,9 +205,14 @@ impl Config {
     /// Endereço do DevTools da NUI do player. Os dois FiveM usam a mesma porta: o primeiro fica com o
     /// IPv4 e o segundo, achando a porta ocupada, com o IPv6.
     pub fn devtools(&self, player: Player) -> String {
+        if self.simulated {
+            let host = self.sim.devtools.rsplit_once(':').map_or("127.0.0.1", |(host, _)| host);
+            return format!("{host}:{}", self.sim_port(player));
+        }
         match player {
             Player::One => self.client.devtools.clone(),
-            Player::Two => self.client.devtools2.clone().unwrap_or_else(|| {
+            // O Game não tem os players 3 e 4 (Players::get).
+            _ => self.client.devtools2.clone().unwrap_or_else(|| {
                 let port = self.client.devtools.rsplit_once(':').map_or("13172", |(_, port)| port);
                 format!("[::1]:{port}")
             }),

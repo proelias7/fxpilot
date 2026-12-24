@@ -3,7 +3,7 @@
 
 const SKIN = [226, 178, 140]
 /** A cor de cada player, a mesma das etiquetas dele na tela e na janela (game.html e ui/src/app.css), mais forte. */
-const PLAYERS = { 1: [58, 142, 240], 2: [150, 88, 236] }
+const PLAYERS = { 1: [58, 142, 240], 2: [150, 88, 236], 3: [30, 172, 158], 4: [240, 92, 160] }
 /** Quanto da cor do player fica em cada peça: a camisa clara, a calça e o sapato escuros. As outras ficam no meio. */
 const SHADES = { 4: 0.5, 6: 0.3, 11: 1 }
 /** De onde vem a luz, na câmera: da esquerda, de cima e de trás dela. Assim todo lado do boneco tem faces claras e escuras. */

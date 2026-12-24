@@ -107,7 +107,7 @@ function cardText(json: string | undefined): string | undefined {
 }
 
 /**
- * O player 1 é a pessoa da config, com um inventado de cada tipo que falte. O 2 é sempre uma conta nova, com os mesmos
+ * O player 1 é a pessoa da config, com um inventado de cada tipo que falte. Os outros são sempre contas novas, com os mesmos
  * tipos: com a do 1, ele veria os personagens dele, e o mesmo personagem nos dois derruba um.
  */
 function identifiersOf(name: string, number: number, real: readonly string[]): string[] {
