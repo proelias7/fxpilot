@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { ReactNode, memo, useCallback, useEffect, useState } from "react";
 import { Perf, PerfProblem, PerfResource, getPerf, resetPerf } from "./api";
 import { Icon, Tool } from "./Icon";
 
@@ -128,7 +128,11 @@ function Trouble({ problem, onNotice }: { problem: PerfProblem; onNotice: Props[
   );
 }
 
-const SIDE = { client: "Client", server: "Server" } as const;
+type Side = PerfResource["side"];
+const SIDES: { id: Side; label: string; title: string }[] = [
+  { id: "server", label: "Server", title: "What the scripts cost on the server" },
+  { id: "client", label: "Client", title: "What the scripts cost in the game of each player" },
+];
 
 const COLUMNS: { key: keyof PerfResource; label: string; title: string }[] = [
   { key: "ms", label: "ms", title: "Time per frame (client) or tick (server) in the emulator. Not the resmon of FiveM: use it to compare resources" },
@@ -140,14 +144,12 @@ const COLUMNS: { key: keyof PerfResource; label: string; title: string }[] = [
 ];
 
 function Costs({ rows }: { rows: PerfResource[] }) {
-  const most = { client: 0, server: 0 };
-  for (const { side, ms } of rows) most[side] = Math.max(most[side], ms);
+  const most = Math.max(0, ...rows.map(({ ms }) => ms));
   return (
     <table className="perf-table">
       <thead>
         <tr>
           <th scope="col">Resource</th>
-          <th scope="col">Side</th>
           {COLUMNS.map(({ key, label, title }) => (
             <th key={key} scope="col" title={title} data-column={key}>
               {label}
@@ -157,13 +159,12 @@ function Costs({ rows }: { rows: PerfResource[] }) {
       </thead>
       <tbody>
         {rows.map((row) => (
-          <tr key={`${row.side} ${row.resource}`}>
+          <tr key={row.resource}>
             <th scope="row" title={row.resource}>
               {row.resource}
             </th>
-            <td>{SIDE[row.side]}</td>
             {COLUMNS.map(({ key }) => (
-              <td key={key} data-column={key} style={key === "ms" ? { ["--part" as string]: most[row.side] ? (row.ms / most[row.side]) * 100 : 0 } : undefined}>
+              <td key={key} data-column={key} style={key === "ms" ? { ["--part" as string]: most ? (row.ms / most) * 100 : 0 } : undefined}>
                 {key === "ms" ? row.ms.toFixed(2) : row[key] || "–"}
               </td>
             ))}
@@ -174,52 +175,31 @@ function Costs({ rows }: { rows: PerfResource[] }) {
   );
 }
 
-type Props = {
-  perf: Perf | null;
-  /** O emulador está no ar. */
-  up: boolean;
-  open: boolean;
-  size: number;
-  lead: ReactNode;
-  trail: ReactNode;
-  onBarDown: (e: React.PointerEvent) => void;
-  onNotice: (text: string, error: boolean) => void;
-  onReset: () => Promise<void>;
-};
+type ReportProps = { perf: Perf; side: Side; needle: string; minor: boolean; onMinor: () => void; onNotice: Props["onNotice"] };
 
-/** O desempenho dos scripts no emulador: quem tem problema, onde e por quê; embaixo, quanto cada resource custa. */
-export default function PerfPane({ perf, up, open, size, lead, trail, onBarDown, onNotice, onReset }: Props) {
-  const [filter, setFilter] = useState("");
-  const [minor, setMinor] = useState(false);
-  const needle = filter.trim().toLowerCase();
-  // Pronto à parte: arrastar uma divisória desenha a janela a cada quadro, e o relatório é o mesmo.
-  const body = useMemo(() => {
-    if (!perf) return <p className="log-empty">{up ? "Measuring the scripts." : "Start the emulator to measure the scripts."}</p>;
-    const found = perf.problems.filter(({ resource }) => !needle || resource.toLowerCase().includes(needle));
-    const shown = found.filter(({ severity }) => minor || severity !== "low");
-    const hidden = found.length - shown.length;
-    const rows = perf.resources.filter(({ resource }) => !needle || resource.toLowerCase().includes(needle));
-    // Por resource, na ordem do pior problema de cada uma.
-    const groups = new Map<string, PerfProblem[]>();
-    for (const problem of shown) {
-      const key = `${problem.side} ${problem.resource}`;
-      groups.set(key, [...(groups.get(key) ?? []), problem]);
-    }
-    const early = perf.seconds < 20;
-    return (
-      <>
-        {[...groups].map(([key, problems]) => {
-          const { resource, side } = problems[0];
+/** Um lado: os problemas e, abaixo ou ao lado deles, quanto cada resource custa. À parte: arrastar uma divisória desenha a janela a cada quadro, e o relatório é o mesmo. */
+const Report = memo(function Report({ perf, side, needle, minor, onMinor, onNotice }: ReportProps) {
+  if (!perf.resources.some((row) => row.side === side))
+    return <p className="log-empty">{side === "client" ? "Join as a player to measure the client scripts." : "Measuring the server scripts."}</p>;
+  const mine = (row: { side: Side; resource: string }) => row.side === side && (!needle || row.resource.toLowerCase().includes(needle));
+  const found = perf.problems.filter(mine);
+  const shown = found.filter(({ severity }) => minor || severity !== "low");
+  const hidden = found.length - shown.length;
+  const rows = perf.resources.filter(mine);
+  // Por resource, na ordem do pior problema de cada uma.
+  const groups = new Map<string, PerfProblem[]>();
+  for (const problem of shown) groups.set(problem.resource, [...(groups.get(problem.resource) ?? []), problem]);
+  return (
+    <div className="perf-body">
+      <div className="perf-list">
+        {[...groups].map(([resource, problems]) => {
           const players = [...new Set(problems.flatMap(({ players = [] }) => players))].sort();
-          const cost = perf.resources.find((row) => row.resource === resource && row.side === side);
+          const cost = rows.find((row) => row.resource === resource);
           return (
-            <section key={key} className="perf-group" aria-label={resource}>
+            <section key={resource} className="perf-group" aria-label={resource}>
               <h3>
                 {resource}
-                <span className="perf-side">
-                  {SIDE[side]}
-                  {players.length > 0 && ` of player ${players.join(", ")}`}
-                </span>
+                {players.length > 0 && <span className="perf-side">Player {players.join(", ")}</span>}
                 {cost && (
                   <span className="perf-side" title={COLUMNS[0].title}>
                     {cost.ms.toFixed(2)} ms
@@ -238,21 +218,61 @@ export default function PerfPane({ perf, up, open, size, lead, trail, onBarDown,
           <p className="log-empty">
             {needle
               ? "No resource with a problem matches the filter."
-              : early
+              : perf.seconds < 20
                 ? "Nothing yet. Use the scripts you want to check for about 30 seconds."
-                : `No problems in the last ${perf.seconds} seconds. Only what ran in that time counts, so use the scripts you want to check.`}
+                : `No problems in the ${side} scripts in the last ${perf.seconds} seconds. Only what ran in that time counts, so use the scripts you want to check.`}
           </p>
         )}
-        {(hidden > 0 || minor) && (
-          <button className="link perf-minor" onClick={() => setMinor(!minor)}>
+        {(hidden > 0 || (minor && found.some(({ severity }) => severity === "low"))) && (
+          <button className="link perf-minor" onClick={onMinor}>
             {minor ? "Hide the minor ones" : `Show ${hidden} minor ${hidden === 1 ? "one" : "ones"}`}
           </button>
         )}
-        {rows.length > 0 && <Costs rows={rows} />}
+      </div>
+      {rows.length > 0 && (
+        <div className="perf-costs">
+          <Costs rows={rows} />
+        </div>
+      )}
+    </div>
+  );
+});
+
+type Props = {
+  perf: Perf | null;
+  /** O emulador está no ar. */
+  up: boolean;
+  open: boolean;
+  size: number;
+  lead: ReactNode;
+  trail: ReactNode;
+  onBarDown: (e: React.PointerEvent) => void;
+  onNotice: (text: string, error: boolean) => void;
+  onReset: () => Promise<void>;
+};
+
+/** O desempenho dos scripts no emulador: quem tem problema, onde e por quê; embaixo, quanto cada resource custa. */
+export default function PerfPane({ perf, up, open, size, lead, trail, onBarDown, onNotice, onReset }: Props) {
+  const [filter, setFilter] = useState("");
+  const [minor, setMinor] = useState(false);
+  const [side, setSide] = useState<Side>(() => (localStorage.getItem("perfSide") === "client" ? "client" : "server"));
+  const pickSide = (next: Side) => {
+    localStorage.setItem("perfSide", next);
+    setSide(next);
+  };
+  const name = (of: Side) => {
+    const count = perf?.problems.filter((problem) => problem.side === of && problem.severity !== "low").length ?? 0;
+    return (
+      <>
+        {SIDES.find(({ id }) => id === of)!.label}
+        <span className="perf-count" data-some={count > 0 || undefined} aria-label={`${count} ${count === 1 ? "problem" : "problems"}`}>
+          {count}
+        </span>
       </>
     );
-  }, [perf, up, needle, minor, onNotice]);
-
+  };
+  const needle = filter.trim().toLowerCase();
+  const toggleMinor = useCallback(() => setMinor((on) => !on), []);
   return (
     <div className="log-pane" role="group" aria-label="Performance" style={{ flexGrow: size }}>
       <div className="logs-bar" onPointerDown={onBarDown}>
@@ -270,9 +290,29 @@ export default function PerfPane({ perf, up, open, size, lead, trail, onBarDown,
           {trail}
         </div>
       </div>
-      <div hidden={!open} className="log perf" tabIndex={0}>
-        {body}
-      </div>
+      {perf ? (
+        <>
+          <div hidden={!open} className="perf-sides" role="group" aria-label="Side">
+            {SIDES.map(({ id, title }) => (
+              <button key={id} aria-pressed={side === id} title={title} onClick={() => pickSide(id)}>
+                {name(id)}
+              </button>
+            ))}
+          </div>
+          <div hidden={!open} className="log perf">
+            {SIDES.map(({ id, label }) => (
+              <section key={id} className="perf-half" aria-label={label} data-picked={side === id || undefined}>
+                <h2>{name(id)}</h2>
+                <Report perf={perf} side={id} needle={needle} minor={minor} onMinor={toggleMinor} onNotice={onNotice} />
+              </section>
+            ))}
+          </div>
+        </>
+      ) : (
+        <div hidden={!open} className="log">
+          <p className="log-empty">{up ? "Measuring the scripts." : "Start the emulator to measure the scripts."}</p>
+        </div>
+      )}
     </div>
   );
 }
