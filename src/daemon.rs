@@ -250,6 +250,11 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
         let skip = lines.len().saturating_sub(limit);
         return Json(json!({ "lines": &lines[skip..], "cursor": cursor, "omitted": skip, "from": "process" })).into_response();
     }
+    // Fechado, a bridge insistiria por até 90 s: a interface consulta a cada segundo e ficaria sem conexão livre.
+    let endpoint = &app.cfg.server.endpoint;
+    if matches!(source, LogSource::Server) && !crate::supervisor::port_open(endpoint).await {
+        return reply(Err(anyhow::anyhow!("o servidor em {endpoint} não está rodando")));
+    }
     reply(app.game.get(player).logs(source, q.since, q.contains.as_deref(), limit).await)
 }
 
@@ -661,6 +666,17 @@ mod tests {
     use super::testing::temp;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A interface consulta o log a cada segundo: com o servidor fechado, a resposta não pode esperar por ele.
+    #[tokio::test]
+    async fn log_do_servidor_fechado_responde_logo() {
+        let root = temp("log-fechado");
+        let (cfg, listen) = testing::daemon(&root).await;
+        let request = reqwest::Client::new().get(format!("http://{listen}/logs/server")).header("x-fxpilot-token", cfg.token().unwrap());
+        let res = tokio::time::timeout(Duration::from_secs(3), request.send()).await.expect("ficou esperando o servidor").unwrap();
+        assert_eq!(res.status(), 500);
+        assert!(res.json::<Value>().await.unwrap()["error"].as_str().unwrap().contains("não está rodando"));
+    }
 
     #[tokio::test]
     async fn acha_o_daemon_do_mesmo_servidor_com_outra_config() {

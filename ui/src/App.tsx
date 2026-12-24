@@ -120,21 +120,25 @@ export default function App() {
   // Estado dos processos.
   useEffect(() => {
     let live = true;
-    const tick = () =>
-      getStatus()
+    let timer = 0;
+    // Uma consulta por vez: empilhadas, tomariam as conexões que o navegador abre com o daemon.
+    const tick = async () => {
+      await getStatus()
         .then((s) => live && (setStatus(s), setOffline(null)))
         .catch((e) => live && setOffline(String(e.message ?? e)));
-    tick();
-    const id = setInterval(tick, 2000);
+      if (live) timer = window.setTimeout(tick, 2000);
+    };
+    void tick();
     return () => {
       live = false;
-      clearInterval(id);
+      clearTimeout(timer);
     };
   }, []);
 
   // Logs da aba ativa, lidos de forma incremental pelo cursor.
   useEffect(() => {
     let live = true;
+    let timer = 0;
     let cursor: number | undefined;
     setLines([]);
     setFollow(true);
@@ -147,12 +151,12 @@ export default function App() {
       } catch {
         // O aviso de daemon fora do ar já vem do status.
       }
+      if (live) timer = window.setTimeout(tick, 1000);
     };
-    tick();
-    const id = setInterval(tick, 1000);
+    void tick();
     return () => {
       live = false;
-      clearInterval(id);
+      clearTimeout(timer);
     };
   }, [source]);
 
