@@ -14,6 +14,7 @@ import radar from './page/radar.js?raw'
 import root from './page/root.js?raw'
 import scene from './page/scene.js?raw'
 import tiles from './page/tiles.js?raw'
+import weapon from './page/weapon.js?raw'
 import icons from '../engine/src/dev/ui/map-icons.ts?script'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { LOADING } from './game/loading.ts'
@@ -31,7 +32,7 @@ const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
 const JSON_TYPE = [{ name: 'Content-Type', value: 'application/json' }]
 const SCRIPTS: Record<string, string> = {
-  'built.js': built, 'duis.js': duis, 'figure.js': figure, 'ground.js': ground, 'hud.js': hud, 'icons.js': icons, 'markers.js': markers, 'pictures.js': pictures, 'plan.js': plan, 'planes.js': planes, 'props.js': props, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles,
+  'built.js': built, 'duis.js': duis, 'figure.js': figure, 'ground.js': ground, 'hud.js': hud, 'icons.js': icons, 'markers.js': markers, 'pictures.js': pictures, 'plan.js': plan, 'planes.js': planes, 'props.js': props, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles, 'weapon.js': weapon,
 }
 
 /** O que o CEF do FiveM dá às páginas, e o que o simulador precisa saber de cada uma: o teclado e o mouse chegam direto a elas. */
@@ -169,6 +170,10 @@ const FRAME_SCRIPT = `(() => {
       })
       at = { x: clientX, y: clientY }
     }, true)
+    // Com SetNuiFocusKeepInput os botões também são do jogo. Quem decide é o #heard.
+    for (const [type, key] of [['mousedown', 'keydown'], ['mouseup', 'keyup']]) {
+      window.addEventListener(type, (event) => event.isTrusted && event.button < 3 && tell({ type: key, code: ['MouseLeft', 'MouseMiddle', 'MouseRight'][event.button] }), true)
+    }
   }
 })()`
 

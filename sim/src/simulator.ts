@@ -27,8 +27,9 @@ import { carryColors, type Entry, Log } from './log.ts'
 import { props } from './props.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
+import { Field } from './game/field.ts'
 import { ServerNatives } from './game/server.ts'
-import { learnWeapons } from './game/weapons.ts'
+import { learnWeapons } from './game/arsenal.ts'
 import { learnVehicles, ModelNames } from './models.ts'
 import { before } from './natives.ts'
 import { Outfits } from './outfits.ts'
@@ -169,6 +170,7 @@ export class Simulator {
   readonly #outfits = new Outfits()
   #models: ModelNames | undefined
   readonly #natives: ServerNatives
+  readonly #field: Field
   readonly #clientLogs = new Map<string, Log>()
   readonly #profile: Profile
   /** O texto dos scripts citados no relatório de desempenho, relido depois de um tempo. */
@@ -207,6 +209,7 @@ export class Simulator {
     this.#files = parts.files
     this.#options = options
     this.#profile = this.#watch(engine.server)
+    this.#field = new Field(engine.server, () => [...this.#clients.values()].map(({ manager, player, body }) => ({ manager, netId: player.netId, combat: body.combat })), () => engine.clock.now)
     this.#natives = new ServerNatives(engine.server, () => [...this.#clients.values()].map(({ manager, player }) => ({ manager, netId: player.netId })))
   }
 
@@ -374,7 +377,9 @@ export class Simulator {
       const other = netId === undefined ? undefined : [...this.#clients.values()].find(({ player }) => player.netId === netId)
       return netId === undefined ? { number } : other && { number: other.number, posture: other.body.posture }
     }
-    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, this.#outfits, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
+    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, this.#outfits, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name), this.#field, (text) =>
+      this.notes.push({ channel: `${added.process} game`, text }),
+    )
     const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)

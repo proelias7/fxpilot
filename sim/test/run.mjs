@@ -1266,6 +1266,100 @@ await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', a
   await second.press('Control', 'ControlLeft', 17)
   second.close()
 })
+const CENTER = [640, 360]
+/** Aperta e solta os botões do mouse no meio da tela: 1 é o esquerdo, 2 o direito. */
+const button = (from, which, down, held) => from.mouse(down ? 'mousePressed' : 'mouseReleased', CENTER, held, { button: which })
+await test('com a arma na mão, o botão direito mira, o esquerdo atira e o R recarrega', async () => {
+  await lua('SetEntityCoords(PlayerPedId(), 700.0, 700.0, 30.0) SetEntityHeading(PlayerPedId(), 0.0) RemoveAllPedWeapons(PlayerPedId(), true) GiveWeaponToPed(PlayerPedId(), `WEAPON_PISTOL`, 30, false, true) Wait(100) SetGameplayCamRelativeHeading(0.0) SetGameplayCamRelativePitch(0.0, 1.0)')
+  await lua('tiros = 0 CreateThread(function() while tiros do if IsPedShooting(PlayerPedId()) then tiros = tiros + 1 end Wait(0) end end)')
+  const gun = async () => lua('local ped = PlayerPedId() local _, clip = GetAmmoInClip(ped, `WEAPON_PISTOL`) return { clip, GetAmmoInPedWeapon(ped, `WEAPON_PISTOL`), IsPlayerFreeAiming(PlayerId()) and 1 or 0, IsPedReloading(ped) and 1 or 0 }')
+  // Só com alguém olhando a tela sabe que há uma arma na mão.
+  const looking = setInterval(() => api('/sim/screen?player=1'), 1000)
+  await api('/sim/screen?player=1')
+  await pause(300)
+  equal([await gun(), (await page.world()).sights.reticle], [[12, 30, 0, 0], false])
+  await button(page, 'right', true, 2)
+  await pause(500)
+  const aiming = await page.world()
+  equal([await gun(), aiming.sights, Math.round(aiming.scene.camera.fov)], [[12, 30, 1, 0], { reticle: true, hit: false, reloading: false, ammo: [12, 18] }, 45])
+  // Meio segundo de gatilho são dois tiros de pistola.
+  await button(page, 'left', true, 3)
+  await pause(500)
+  await button(page, 'left', false, 2)
+  const [clip, total] = await gun()
+  equal([clip === 10, total === 28, await lua('return tiros')], [true, true, 2])
+  // Um script que não deixa atirar, e o jogador ainda mira.
+  await lua('calado = true CreateThread(function() while calado do DisablePlayerFiring(PlayerId(), true) Wait(0) end end) Wait(50)')
+  await button(page, 'left', true, 3)
+  await pause(500)
+  await button(page, 'left', false, 2)
+  await lua('calado = false')
+  equal(await gun(), [10, 28, 1, 0])
+  await button(page, 'right', false, 0)
+  await page.press('r', 'KeyR', 82)
+  await pause(200)
+  equal((await gun())[3], 1)
+  await pause(1600)
+  equal([await gun(), await lua('local n = tiros tiros = false return n')], [[12, 28, 0, 0], 2])
+  clearInterval(looking)
+})
+await test('o tiro de um player tira a vida do outro conforme onde pega, e os scripts dos dois e do servidor ficam sabendo', async () => {
+  const watch = 'golpes = {} if not ouvindo then ouvindo = true AddEventHandler("gameEventTriggered", function(name, args) if name == "CEventNetworkEntityDamage" then golpes[#golpes + 1] = args end end) end'
+  await lua(`SetEntityCoords(PlayerPedId(), 700.0, 706.0, 30.0) SetEntityHeading(PlayerPedId(), 180.0) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0) ${watch}`, { player: 2 })
+  await lua(`${watch} SetGameplayCamRelativeHeading(0.0) SetGameplayCamRelativePitch(0.0, 1.0)`)
+  await lua('barra = false danos = {} AddEventHandler("weaponDamageEvent", function(sender, data) danos[#danos + 1] = { sender, data.weaponType, data.weaponDamage, data.willKill } if barra then CancelEvent() end end)', { side: 'server' })
+  const other = 'local ped for _, id in ipairs(GetActivePlayers()) do if id ~= PlayerId() then ped = GetPlayerPed(id) end end '
+  const shoot = (up) => lua(`${other} local at = GetEntityCoords(ped) SetPedShootsAtCoord(PlayerPedId(), at.x, at.y, at.z + ${up}, true) Wait(700)`)
+  const health = () => lua('return { GetEntityHealth(PlayerPedId()), GetPedArmour(PlayerPedId()) }', { player: 2 })
+  // Como no jogo, um player só fere outro depois que um script deixa.
+  await shoot(0.3)
+  equal([await health(), await lua('#danos', { side: 'server' })], [[200, 0], 0])
+  await lua('NetworkSetFriendlyFireOption(true) SetCanAttackFriendly(PlayerPedId(), true, false)')
+  await shoot(0.3)
+  equal(await health(), [174, 0])
+  await lua('SetPedArmour(PlayerPedId(), 20)', { player: 2 })
+  await shoot(0.3)
+  equal(await health(), [168, 0])
+  // Na perna dói menos.
+  await shoot(-0.5)
+  equal((await health())[0], 168)
+  await lua('barra = true', { side: 'server' })
+  await shoot(0.3)
+  await lua('barra = false', { side: 'server' })
+  equal(await health(), [168, 0])
+  await shoot(0.67)
+  equal(await health(), [116, 0])
+  await shoot(0.67)
+  const dead = await lua(`local killer = GetPedSourceOfDeath(PlayerPedId()) ${other} return { GetEntityHealth(PlayerPedId()), IsEntityDead(PlayerPedId()) and 1 or 0, killer == ped and 1 or 0, GetPedCauseOfDeath(PlayerPedId()) == GetHashKey("WEAPON_PISTOL") and 1 or 0 }`, { player: 2 })
+  equal(dead, [0, 1, 1, 1])
+  const seen = 'local last, ped = golpes[#golpes], PlayerPedId() return { #golpes, last[6], last[7] == GetHashKey("WEAPON_PISTOL") and 1 or 0, last[11] }'
+  equal([await lua(seen), await lua(seen, { player: 2 })], [[4, 1, 1, 1], [4, 1, 1, 1]])
+  const [sender, weapon, damage, kills] = await lua('danos[#danos]', { side: 'server' })
+  equal([sender === (await lua('return tostring(GetPlayerServerId(PlayerId()))')), weapon, damage, kills], [true, 453432689, 52, true])
+  await lua('NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) ClearPedTasksImmediately(PlayerPedId())', { player: 2 })
+  equal((await health())[0], 200)
+})
+await test('uma explosão fere os dois players, o servidor pode barrá-la para os outros, e a tela a mostra', async () => {
+  await lua('SetEntityCoords(PlayerPedId(), 700.0, 706.0, 30.0) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)', { player: 2 })
+  await lua('SetEntityCoords(PlayerPedId(), 700.0, 700.0, 30.0) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)')
+  await lua('barra = false explosoes = {} AddEventHandler("explosionEvent", function(sender, data) explosoes[#explosoes + 1] = { data.explosionType, math.floor(data.posY) } if barra then CancelEvent() end end)', { side: 'server' })
+  const health = async () => [await lua('return GetEntityHealth(PlayerPedId())'), await lua('return GetEntityHealth(PlayerPedId())', { player: 2 })]
+  // Por um comando digitado no jogo: com um do agente o relógio corre, e a explosão já teria sumido da tela.
+  await lua('RegisterCommand("bum", function() AddExplosion(700.0, 703.0, 30.0, 4, 0.2, true, false, 1.0) end)')
+  await page.evaluate(`__fxpilot(JSON.stringify({ type: 'command', line: 'bum' }))`)
+  let seen
+  for (let i = 0; i < 50 && seen === undefined; i++) {
+    seen = (await page.world()).marks[0]
+    await pause(20)
+  }
+  await pause(200)
+  equal([seen?.kind, seen?.radius, await health(), await lua('return explosoes', { side: 'server' })], ['blast', 8, [162, 162], [[4, 703]]])
+  await lua('barra = true', { side: 'server' })
+  await lua('AddExplosion(700.0, 703.0, 30.0, 4, 0.2, true, false, 1.0) Wait(200)')
+  equal(await health(), [124, 162])
+  await lua('barra = false', { side: 'server' })
+  for (const player of [1, 2]) await lua('SetEntityHealth(PlayerPedId(), 200) ClearPedTasksImmediately(PlayerPedId())', { player })
+})
 await test('dois players perto pisam no mesmo chão em todas as telas, e quem está noutro andar fica nele', async () => {
   const put = async (one, two) => {
     await lua(`SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, ${one}, false, false, false)`)

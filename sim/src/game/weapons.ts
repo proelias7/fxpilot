@@ -1,70 +1,29 @@
-import { readFileSync } from 'node:fs'
-
 import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
 import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
 import { UNARMED } from '../../engine/src/core/engine/world/weapons.ts'
-import { hashString } from '../../engine/src/core/natives/index.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
-import { walk } from '../models.ts'
 import { callerOf, contextSetterOf, kept, quiet, setterOf } from '../natives.ts'
-import table from '../weapons.json'
-
-const hash = (name: string) => (name === '' ? 0 : hashString(name) >>> 0)
-
-interface Weapon {
-  readonly group: string
-  readonly model: string
-  /** O tipo de munição dela, ou vazio para as que não usam. */
-  readonly ammo: string
-  readonly damage: string
-  readonly clip: number
-  readonly most: number
-  readonly components: readonly string[]
-}
+import { clipOf, clipOfComponent, hash, load, loaded, sharing, weaponOf } from './arsenal.ts'
 
 /** Os tipos de dano na ordem dos números que GetWeaponDamageType dá. */
 const DAMAGE = ['UNKNOWN', 'NONE', 'MELEE', 'BULLET', 'BULLET_RUBBER', 'EXPLOSIVE', 'FIRE', 'COLLISION', 'FALL', 'DROWN', 'ELECTRIC', 'BARBED_WIRE', 'FIRE_EXTINGUISHER', 'SMOKE', 'WATER_CANNON', 'TRANQUILIZER']
 
-/** As armas do GTA V, com os dados de https://github.com/DurtyFree/gta-v-data-dumps. */
-const WEAPONS = new Map<number, Weapon>()
-for (const [name, row] of Object.entries(table as unknown as Record<string, [string, string, string, string, number, number, string[]]>)) {
-  const [group, model, ammo, damage, clip, most, components] = row
-  WEAPONS.set(hash(name), { group, model, ammo, damage, clip, most, components })
-}
-
-/** Lê dos weapons.meta das resources as armas que elas acrescentam ao jogo. */
-export function learnWeapons(folders: readonly string[]): void {
-  for (const folder of folders) {
-    walk(folder, (path, file) => {
-      if (!/weapon[^/\\]*\.meta$/i.test(file)) return
-      for (const item of readFileSync(path, 'latin1').split(/<Item type="CWeaponInfo">/i).slice(1)) {
-        const text = (key: string) => new RegExp(`<${key}[^>]*?(?:ref="([^"]*)"|>\\s*([^<\\s]*))`, 'i').exec(item)?.slice(1).find(Boolean) ?? ''
-        const name = text('Name').toUpperCase()
-        if (!/^(WEAPON|GADGET)_/.test(name) || WEAPONS.has(hash(name))) continue
-        WEAPONS.set(hash(name), {
-          group: text('Group'), model: text('Model'), ammo: text('AmmoInfo').replace(/^NULL$/i, ''), damage: text('DamageType').toUpperCase(),
-          clip: Number(/<ClipSize value="(\d+)/i.exec(item)?.[1] ?? 0), most: 250,
-          components: [...item.matchAll(/<Name>\s*(COMPONENT_\w+)/gi)].map(([, component]) => component!),
-        })
-      }
-    })
-  }
-}
-
-/** As natives de armas que o motor não tem: o que é cada uma, a munição por tipo e o pente. */
+/** As natives de armas que o motor não tem: o que é cada uma, a munição por tipo e o pente. O tiro está em combat.ts. */
 export function weapons(client: ResourceManager): void {
   const set = setterOf(client)
   const withContext = contextSetterOf(client)
   const world = client.world!
-  const weaponOf = (weapon: number) => WEAPONS.get(weapon >>> 0)
   const of = (handle: number) => world.byHandle(handle)
+  const heldOf = (handle: number, weapon: number) => of(handle)?.weapons.get(weapon)
 
   set('IsWeaponValid', 'BOOL', 'Hash weapon', (weapon: number) => weaponOf(weapon) !== undefined)
   set('GetWeapontypeGroup', 'Hash', 'Hash weapon', (weapon: number) => hash(weaponOf(weapon)?.group ?? ''))
   set('GetWeapontypeModel', 'Hash', 'Hash weapon', (weapon: number) => hash(weaponOf(weapon)?.model ?? ''))
-  set('GetWeaponDamageType', 'int', 'Hash weapon', (weapon: number) => Math.max(0, DAMAGE.indexOf(weaponOf(weapon)?.damage ?? '')))
+  set('GetWeaponDamageType', 'int', 'Hash weapon', (weapon: number) => Math.max(0, DAMAGE.indexOf(weaponOf(weapon)?.kind ?? '')))
+  set('GetWeaponTimeBetweenShots', 'float', 'Hash weapon', (weapon: number) => (weaponOf(weapon)?.pause ?? 0) / 1000)
   set('GetWeaponClipSize', 'int', 'Hash weapon', (weapon: number) => weaponOf(weapon)?.clip ?? 0)
-  set('GetMaxAmmoInClip', 'int', 'Ped ped, Hash weapon, BOOL p2', (_ped: number, weapon: number) => weaponOf(weapon)?.clip ?? 0)
+  set('GetWeaponComponentClipSize', 'int', 'Hash component', clipOfComponent)
+  set('GetMaxAmmoInClip', 'int', 'Ped ped, Hash weapon, BOOL p2', (handle: number, weapon: number) => clipOf(heldOf(handle, weapon), weapon))
   set('GetWeaponTintCount', 'int', 'Hash weapon', (weapon: number) => (weaponOf(weapon)?.clip ? 8 : 0))
   set('DoesWeaponTakeWeaponComponent', 'BOOL', 'Hash weapon, Hash component', (weapon: number, component: number) => weaponOf(weapon)?.components.some((name) => hash(name) === component >>> 0) ?? false)
   set('IsPedArmed', 'BOOL', 'Ped ped, int kinds', (handle: number, kinds: number) => {
@@ -74,19 +33,14 @@ export function weapons(client: ResourceManager): void {
     const group = weaponOf(held)?.group
     return group === undefined || (kinds & (group === 'GROUP_MELEE' ? 1 : group === 'GROUP_THROWN' ? 2 : 4)) !== 0
   })
-  set('IsPedCurrentWeaponSilenced', 'BOOL', 'Ped ped', (handle: number) => {
-    const held = of(handle)?.weapon ?? 0
-    const on = of(handle)?.weapons.get(held)?.components
-    return weaponOf(held)?.components.some((name) => name.includes('_SUPP') && on?.has(hash(name))) ?? false
-  })
+  set('IsPedCurrentWeaponSilenced', 'BOOL', 'Ped ped', (handle: number) => silenced(of(handle)))
 
   // Munição: o motor a guarda por arma; por tipo, é a das armas que a usam.
-  const using = (ped: ClientEntity | undefined, ammo: number) => [...(ped?.weapons ?? [])].filter(([weapon]) => hash(weaponOf(weapon)?.ammo ?? '') === ammo >>> 0).map(([, held]) => held)
-  const total = (handle: number, ammo: number) => Math.max(0, ...using(of(handle), ammo).map((held) => held.ammo))
+  const total = (handle: number, ammo: number) => Math.max(0, ...sharing(of(handle), ammo).map((held) => held.ammo))
   const fill = (handle: number, ammo: number, count: number) => {
-    for (const held of using(of(handle), ammo)) held.ammo = Math.max(0, count)
+    for (const held of sharing(of(handle), ammo)) held.ammo = Math.max(0, count)
   }
-  set('GetPedAmmoTypeFromWeapon', 'Hash', 'Ped ped, Hash weapon', (_ped: number, weapon: number) => hash(weaponOf(weapon)?.ammo ?? ''))
+  for (const name of ['GetPedAmmoTypeFromWeapon', 'GetPedAmmoTypeFromWeapon_2']) set(name, 'Hash', 'Ped ped, Hash weapon', (_ped: number, weapon: number) => hash(weaponOf(weapon)?.ammo ?? ''))
   set('GetPedAmmoByType', 'int', 'Ped ped, Hash ammo', total)
   set('SetPedAmmoByType', 'void', 'Ped ped, Hash ammo, int count', fill)
   set('AddAmmoToPedByType', 'void', 'Ped ped, Hash ammo, int count', (handle: number, ammo: number, count: number) => fill(handle, ammo, total(handle, ammo) + count))
@@ -94,21 +48,17 @@ export function weapons(client: ResourceManager): void {
     most.set(weaponOf(weapon)?.most ?? 0)
     return weaponOf(weapon) !== undefined
   })
-  const loaded = (handle: number, weapon: number) => {
-    const held = of(handle)?.weapons.get(weapon)
-    return held === undefined ? 0 : Math.min(kept.get(of(handle), `clip:${weapon >>> 0}`, weaponOf(weapon)?.clip ?? Infinity), held.ammo)
-  }
   set('GetAmmoInClip', 'BOOL', 'Ped ped, Hash weapon, int* ammo', (handle: number, weapon: number, ammo: NativePointer<number>) => {
-    ammo.set(loaded(handle, weapon))
-    return of(handle)?.weapons.has(weapon) ?? false
+    ammo.set(loaded(heldOf(handle, weapon), weapon))
+    return heldOf(handle, weapon) !== undefined
   })
-  const load = (handle: number, weapon: number, ammo: number | undefined) => {
-    kept.set(of(handle), `clip:${weapon >>> 0}`, ammo)
-    return of(handle)?.weapons.has(weapon) ?? false
+  const reload = (handle: number, weapon: number, ammo?: number) => {
+    const held = heldOf(handle, weapon)
+    if (held !== undefined) load(held, ammo)
+    return held !== undefined
   }
-  set('SetAmmoInClip', 'BOOL', 'Ped ped, Hash weapon, int ammo', load)
-  for (const name of ['MakePedReload', 'RefillAmmoInstantly']) set(name, 'BOOL', 'Ped ped', (handle: number) => load(handle, of(handle)?.weapon ?? 0, undefined))
-  set('IsPedWeaponReadyToShoot', 'BOOL', 'Ped ped', (handle: number) => loaded(handle, of(handle)?.weapon ?? 0) > 0)
+  set('SetAmmoInClip', 'BOOL', 'Ped ped, Hash weapon, int ammo', reload)
+  set('RefillAmmoInstantly', 'BOOL', 'Ped ped', (handle: number) => reload(handle, of(handle)?.weapon ?? 0))
 
   const give = callerOf(client, 'GiveWeaponToPed')
   withContext('GiveDelayedWeaponToPed', 'void', 'Ped ped, Hash weapon, int ammo, BOOL inHand', (ctx, ped, weapon, ammo, inHand) => give(ctx, ped, weapon, ammo, false, inHand))
@@ -121,4 +71,10 @@ export function weapons(client: ResourceManager): void {
   set('SetPedWeaponLiveryColor', 'void', 'Ped ped, Hash weapon, Hash component, int colour', (handle: number, weapon: number, component: number, colour: number) => kept.set(of(handle), `livery:${weapon}:${component}`, colour))
   set('GetPedWeaponLiveryColor', 'int', 'Ped ped, Hash weapon, Hash component', (handle: number, weapon: number, component: number) => kept.get(of(handle), `livery:${weapon}:${component}`, -1))
   quiet(client, 'SetFlashLightKeepOnWhileMoving GetWeaponComponentVariantExtraComponentCount')
+}
+
+/** Se a arma na mão de um ped tem silenciador. */
+export function silenced(ped: ClientEntity | undefined): boolean {
+  const on = ped?.weapons.get(ped.weapon)?.components
+  return weaponOf(ped?.weapon ?? 0)?.components.some((name) => name.includes('_SUPP') && on?.has(hash(name))) ?? false
 }

@@ -10,6 +10,7 @@ import { shapesSettled } from './props.js'
 import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
 import { cityTile, forgetWanted, tilesSettled } from './tiles.js'
+import { drawSights } from './weapon.js'
 
 /** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/window.ts. */
 const WIDTH = 1920
@@ -211,6 +212,7 @@ function paint(shot) {
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   // O mapa inteiro na tela já mostra o que ele mostraria.
   if (filmed && world.radar && (shot || view.interfaces)) drawRadar(g, world.radar, tile, arrived, shot)
+  if (filmed && world.scene.game && world.sights) drawSights(g, world.sights, fit * Math.max(1, Math.min(2, text)))
   if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height }, arrived)
   settleDuis()
   if (shot) drawStatus(g, world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
@@ -340,6 +342,40 @@ canvas.addEventListener('pointermove', ({ buttons, movementX, movementY }) => {
     x: clamp(x - movementX / (zoom * fit), EDGE.left, EDGE.right),
     y: clamp(y + movementY / (zoom * fit), EDGE.bottom, EDGE.top),
   }
+})
+/** Os botões do mouse no jogo: o esquerdo atira ou bate, o direito mira (keys.ts). */
+const BUTTONS = ['MouseLeft', 'MouseMiddle', 'MouseRight']
+/** Sem arma de fogo, arrastar com o esquerdo é só olhar em volta: parado por tanto tempo, em ms, ou solto no lugar, ele é o do jogo. */
+const STEADY = 180
+/** Os botões que estão apertados e o que falta para o jogo saber de cada um. */
+const holding = new Map()
+canvas.addEventListener('mousedown', ({ button, clientX, clientY }) => {
+  const code = BUTTONS[button]
+  if (code === undefined || onMap()) return
+  const held = { clientX, clientY, sent: false }
+  held.send = () => {
+    clearTimeout(held.timer)
+    if (!held.sent) tell({ type: 'keydown', code })
+    held.sent = true
+  }
+  holding.set(button, held)
+  if (button === 2 || world?.sights) held.send()
+  else held.timer = setTimeout(held.send, STEADY)
+})
+canvas.addEventListener('mousemove', ({ clientX, clientY }) => {
+  for (const held of holding.values()) if (Math.hypot(clientX - held.clientX, clientY - held.clientY) > 4) clearTimeout(held.timer)
+})
+canvas.addEventListener('mouseup', ({ button, clientX, clientY }) => {
+  const held = holding.get(button)
+  if (!held) return
+  holding.delete(button)
+  clearTimeout(held.timer)
+  const up = () => tell({ type: 'keyup', code: BUTTONS[button] })
+  if (held.sent) return up()
+  if (Math.hypot(clientX - held.clientX, clientY - held.clientY) > 4) return
+  held.send()
+  // Um clique dura alguns quadros, para os scripts o verem.
+  setTimeout(up, 60)
 })
 canvas.addEventListener('wheel', (event) => {
   event.preventDefault()

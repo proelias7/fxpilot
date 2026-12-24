@@ -14,7 +14,9 @@ import { Drawn } from './drawn.ts'
 import { learnControls } from './controls.ts'
 import { Actions } from './game/actions.ts'
 import { anims } from './game/anims.ts'
+import { Combat } from './game/combat.ts'
 import { entities } from './game/entities.ts'
+import type { Field } from './game/field.ts'
 import { Motion, type Posture, type PostureOf } from './game/motion.ts'
 import { ofMenus, Pause } from './game/pause.ts'
 import { crouched, peds, ragdolled } from './game/peds.ts'
@@ -37,6 +39,8 @@ const GRAVITY = 9.8
 /** A velocidade com que um pulo sai do chão, em m/s: uns 0,9 m de altura. Agachado, anda-se à metade. */
 const LEAP = 4.2
 const CROUCHED = 0.5
+/** Quem anda com a arma apontada vai a passo. */
+const AIMING = 0.4
 /** A maior velocidade que um script dá ao ped, de lado ou para cima, em m/s. */
 const FASTEST = 60
 
@@ -110,6 +114,7 @@ export class Body {
   readonly scene: Scene
   readonly pause: Pause
   readonly actions: Actions
+  readonly combat: Combat
   readonly radar: Radar
   readonly #client: ResourceManager
   readonly #world: ClientWorld
@@ -143,7 +148,7 @@ export class Body {
   /** Duração do último frame. */
   #seconds = 1 / 60
 
-  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, outfits: Outfits, texture: (dict: string, name: string) => Mask | undefined) {
+  constructor(client: ResourceManager, map: GameMap, nameOf: (model: number) => string | undefined, playerOf: PlayerOf, outfits: Outfits, texture: (dict: string, name: string) => Mask | undefined, field: Field, note: (text: string) => void) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
@@ -165,9 +170,25 @@ export class Body {
     this.#forces()
     weapons(client)
     anims(client)
-    peds(client, (ped) => this.#tasks.has(ped) && this.#errands.task(ped) === undefined, (ped) => this.#errands.task(ped))
+    const errand = (ped: ClientEntity) => this.#errands.task(ped) ?? this.combat.task(ped)
+    peds(client, (ped) => this.#tasks.has(ped) && errand(ped) === undefined, errand)
     entities(client, this.scene, { boxOf, nameOf })
     screen(client, this.scene)
+    this.combat = new Combat(client, {
+      scene: this.scene,
+      field,
+      solid: (from, to, skip) => this.#solid(from, to, skip),
+      place: (entity) => [...this.#motion.place(entity)],
+      low: (entity) => crouched(entity) || (entity.owner !== undefined && playerOf(entity.owner)?.posture?.low === true),
+      goTo: (ped, to, pace) => this.#route(ped, to, pace, true),
+      walking: (ped) => this.#tasks.has(ped),
+      stop: (ped) => {
+        this.#errands.cancel(ped)
+        this.#stop(ped)
+      },
+      note,
+    })
+    this.scene.armed = (ped) => this.combat.look(ped)
     this.pause = new Pause(client)
     this.actions = new Actions(client, {
       map,
@@ -178,6 +199,7 @@ export class Body {
       jump: () => this.#jump(),
     })
     this.radar = new Radar(client, this.scene, this.pause, texture)
+    before(client, 'HideHudAndRadarThisFrame', () => this.combat.hide())
     // O radar olha só para a máscara dele; as outras são dos modelos.
     before(client, 'AddReplaceTexture', (dict: string | null, name: string | null, ...by: [string | null, string | null]) => this.drawn.pictures.replace(dict, name, by))
     before(client, 'RemoveReplaceTexture', (dict: string | null, name: string | null) => this.drawn.pictures.replace(dict, name))
@@ -244,6 +266,7 @@ export class Body {
     this.#controls = this.#next
     this.#next = new Map()
     const still = this.pause.open || this.actions.busy
+    this.combat.turn(!still)
     const asked = still ? ([0, 0] as const) : ([this.#controls.get(MOVE_X) ?? 0, this.#controls.get(MOVE_Y) ?? 0] as const)
     const steering = asked[0] !== 0 || asked[1] !== 0
     // Pelo teclado, "frente" é para onde a câmera olha; com o mapa visto de cima na janela, o norte já é para cima.
@@ -275,7 +298,7 @@ export class Body {
     const walking = mover.x !== from[0] || mover.y !== from[1]
     let [toX, toY] = [mover.x, mover.y]
     if (mover === ped && walking) {
-      const by = this.#sprint * this.#rate(ped)
+      const by = this.#sprint * this.#rate(ped) * (this.combat.aiming ? AIMING : 1)
       ;[toX, toY] = [from[0] + (toX - from[0]) * by, from[1] + (toY - from[1]) * by]
       ped.speed = paced(ped.speed, by)
     }
@@ -293,6 +316,7 @@ export class Body {
     if (mover === ped) this.#drop(ped, seconds)
     else [this.#fall, this.#leap, this.#under] = [0, undefined, undefined]
     if (this.#leap === undefined) this.#push = undefined
+    this.combat.face()
     this.#motion.turn(now, this.#under)
     this.scene.lift(this.#leap === undefined ? 0 : Math.max(0, ped.z - PED_HEIGHT - this.#leap.floor), seconds)
   }
@@ -579,14 +603,20 @@ export class Body {
     this.#tasks.set(ped, { points: find && !this.#map.empty ? this.#map.path(feet, target) : [target], speed })
   }
 
+  /** O que uma bala acerta primeiro no mapa, num veículo ou num objeto. O que alguém leva não a para. */
+  #solid(from: Vec3, to: Vec3, skip: (entity: ClientEntity) => boolean) {
+    const hit = this.#cast(from, to, FLAG.world | FLAG.vehicle | FLAG.object, (entity) => carried(entity) || skip(entity))
+    return hit && { point: hit.point, distance: hit.distance, entity: hit.entity === 0 ? undefined : this.#world.byHandle(hit.entity) }
+  }
+
   /** O que o segmento acerta primeiro: mapa ou entidade, conforme as flags. */
-  #cast(from: Vec3, to: Vec3, flags: number, ignore: number): RayHit | undefined {
+  #cast(from: Vec3, to: Vec3, flags: number, skip: (entity: ClientEntity) => boolean): RayHit | undefined {
     const map = flags & FLAG.world ? this.#map.ray(from, to) : undefined
     let best: RayHit | undefined = map === undefined ? undefined : { ...map, entity: 0 }
     const d: Vec3 = [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
     const length = Math.hypot(...d)
     for (const entity of this.#world.entities) {
-      if (entity.handle === ignore || !entity.collision) continue
+      if (!entity.collision || skip(entity)) continue
       const type = entityTypeOf(entity.type)
       const flag = type === EntityType.ped ? FLAG.ped : type === EntityType.vehicle ? FLAG.vehicle : FLAG.object
       if ((flags & flag) === 0) continue
@@ -691,7 +721,7 @@ export class Body {
     const start = (from: Vec3, to: Vec3, flags: number, ignore: number) => {
       // Um script que nunca lê o resultado não acumula raios.
       if (this.#rays.size > 256) this.#rays.delete(this.#rays.keys().next().value!)
-      this.#rays.set(++this.#lastRay, this.#cast(from, to, flags, ignore))
+      this.#rays.set(++this.#lastRay, this.#cast(from, to, flags, (entity) => entity.handle === ignore))
       return this.#lastRay
     }
     for (const name of ['StartShapeTestLosProbe', 'StartExpensiveSynchronousShapeTestLosProbe']) {
@@ -775,7 +805,7 @@ export function placeOf(client: ResourceManager, map: GameMap) {
 export function describeWorld(
   engine: Engine,
   client: ResourceManager,
-  { drawn, scene, pause, radar, floor }: Body,
+  { drawn, scene, pause, radar, combat, floor }: Body,
   name: string,
   players: ReadonlyMap<number, string>,
   map: GameMap,
@@ -854,6 +884,7 @@ export function describeWorld(
     radar: radar.describe(),
     scene: scene.describe(),
     built: map.stamp,
+    ...combat.describe(),
     ...(seen ? {} : { plan: { at, ...map.plan(ped.x, ped.y, floor, radius) } }),
   }
 }

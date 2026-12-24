@@ -28,6 +28,8 @@ const [CLOSEST, FARTHEST] = [0.4, 4]
 const [HOLD, CATCH_UP] = [0.7, 0.1]
 /** Para onde ela pode olhar, em graus, e a inclinação dela ao entrar. */
 const [LOWEST, HIGHEST, TILT] = [-70, 40, -9]
+/** Com a arma apontada, a câmera chega por cima do ombro direito: metros atrás, ao lado e acima, e quanto leva até lá, em segundos. */
+const [CLOSE, SHOULDER, ABOVE, DRAW] = [1.7, 0.48, 0.5, 0.09]
 /** Um salto maior que este num frame é um teleporte: a câmera recomeça atrás do player. */
 const JUMP = 25
 const DEGREES = 180 / Math.PI
@@ -67,6 +69,10 @@ interface Link {
 export class Scene {
   /** Se quem olha trocou a câmera pelo mapa visto de cima, com o norte para cima. */
   above = false
+  /** O campo de visão da arma que o player aponta, em graus; sem valor, ele não aponta nenhuma. */
+  zoomed: number | undefined
+  /** A arma na mão de cada ped e o que ele faz com ela, para o desenho. */
+  armed: (ped: ClientEntity) => object = () => ({})
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
@@ -80,6 +86,9 @@ export class Scene {
   #heading: number | undefined
   #pitch = TILT
   #zoom = 1
+  /** Quanto a câmera já foi para o ombro, de 0 a 1, e o último campo de visão que ela teve lá. */
+  #drawn = 0
+  #scope = DEFAULT_FOV
   #seen: Vec = [0, 0, 0]
   /** Quantos metros a câmera do jogo está abaixo de onde o player a levaria: os do pulo, e os que sobraram de um que acabou mais alto. */
   #below = 0
@@ -106,10 +115,20 @@ export class Scene {
     return this.#heading ?? headingOf(this.#world.playerPed.rotation)
   }
 
+  /** A câmera que o jogador gira, mesmo com a de um script no ar: é por ela que ele mira. */
+  get eye(): Readonly<Camera> {
+    return this.#game
+  }
+
+  /** Com a arma apontada o mesmo tanto de mouse gira menos, conforme o que a câmera aproxima. */
+  private get fine(): number {
+    return this.#game.fov / DEFAULT_FOV
+  }
+
   /** O mouse de quem testa gira a câmera do jogo, e a roda a aproxima. */
   look(right: number, down: number, zoom: number): void {
-    this.#heading = this.heading - right
-    this.#pitch = Math.max(LOWEST, Math.min(HIGHEST, this.#pitch - down))
+    this.#heading = this.heading - right * this.fine
+    this.#pitch = Math.max(LOWEST, Math.min(HIGHEST, this.#pitch - down * this.fine))
     this.#zoom = Math.max(CLOSEST, Math.min(FARTHEST, this.#zoom * zoom))
     this.#orbit()
   }
@@ -135,6 +154,9 @@ export class Scene {
       this.#heading = this.heading + wrap(headingOf(vehicle.rotation) - this.heading) * Math.min(1, seconds * 2.5)
     }
     this.#heading ??= headingOf((vehicle ?? this.#world.playerPed).rotation)
+    if (this.zoomed !== undefined) this.#scope = this.zoomed
+    const drawn = this.#drawn + ((this.zoomed === undefined ? 0 : 1) - this.#drawn) * (1 - Math.exp(-seconds / DRAW))
+    this.#drawn = drawn < 0.01 ? 0 : drawn > 0.99 ? 1 : drawn
     this.#orbit()
     for (const [camera, link] of this.#links) {
       if (this.#world.cameras.get(camera.handle) !== camera) this.#links.delete(camera)
@@ -149,14 +171,17 @@ export class Scene {
     const box = vehicle && (vehicleBox(vehicle.model) ?? [-1, -2.3, -0.6, 1, 2.3, 0.9])
     const { x, y } = vehicle ?? ped
     const z = (vehicle ?? ped).z - (vehicle === undefined ? Math.max(this.#below, this.#left) : 0)
-    const target: Vec = [x, y, z + (box ? box[5] : 0.35)]
-    const back = this.#zoom * (box ? 2.5 + (box[4] - box[1]) : BACK)
+    const near = box ? 0 : this.#drawn
+    const target: Vec = [x, y, z + (box ? box[5] : 0.35 + (ABOVE - 0.35 - (crouched(ped) ? 0.33 : 0)) * near)]
+    const usual = this.#zoom * (box ? 2.5 + (box[4] - box[1]) : BACK)
+    const back = usual + (Math.min(usual, CLOSE) - usual) * near
     const rotation = fromEuler(this.#pitch, 0, this.heading, 2)
-    const [bx, by, bz] = apply(rotation, 0, -back, 0)
+    const [bx, by, bz] = apply(rotation, SHOULDER * near, -back, 0)
     const free = this.#map.empty ? undefined : this.#map.ray([...target], [x + bx, y + by, target[2] + bz])
-    const k = free === undefined ? 1 : Math.max(0.1, (free.distance - 0.2) / back)
+    const k = free === undefined ? 1 : Math.max(0.1, (free.distance - 0.2) / Math.hypot(bx, by, bz))
     const feet = z + (box ? box[2] : -PED_HEIGHT)
-    Object.assign(this.#game, { x: x + bx * k, y: y + by * k, z: Math.max(feet + 0.15, target[2] + bz * k), rotation })
+    const fov = DEFAULT_FOV + (this.#scope - DEFAULT_FOV) * near
+    Object.assign(this.#game, { x: x + bx * k, y: y + by * k, z: Math.max(feet + 0.15, target[2] + bz * k), rotation, fov })
   }
 
   #follow(camera: Camera, { at, on }: Link): void {
@@ -269,6 +294,7 @@ export class Scene {
       air: Math.round(this.#motion.air(entity) * 1000) / 1000,
       landing: Math.round(this.#motion.landing(entity) * 100) / 100,
       low: crouched(entity) || owner?.posture?.low === true,
+      ...this.armed(entity),
       female: entity.model === FEMALE,
       player: owner?.number,
       /** Qual roupa ele veste, para a cor dela: a de um player conta as que ele já trocou. */
