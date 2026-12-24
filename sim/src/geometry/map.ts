@@ -2,7 +2,7 @@ import { closeSync, openSync, readdirSync, readFileSync, readSync } from 'node:f
 import { join, relative } from 'node:path'
 
 import { readYbn, readYdr } from './bounds.ts'
-import { type Cells, cellsOf, closestPoint, type Extent, extentOf, facingOf, heightAt, type Hit, normalOf, Piece, rayTriangle, WALKABLE } from './collision.ts'
+import { type Cells, cellsOf, clip, closestPoint, type Extent, extentOf, facingOf, heightAt, type Hit, normalOf, Piece, rayTriangle, WALKABLE } from './collision.ts'
 import { drawableIn, cornersOf } from './drawable.ts'
 import { type Archetype, joaat, type MapEntity, readYmap, readYtyp } from './meta.ts'
 import { apply, compose, fromQuaternion, Rsc, type Transform, UnreadableResource, type Vec3 } from './rsc.ts'
@@ -312,9 +312,15 @@ function present(source: Source): Float32Array<ArrayBuffer> {
 /** A colisão de um pedaço, pronta para GameMap.approach. */
 export const readCells = (source: Source): Cells => cellsOf(present(source), source.min, source.max)
 
+/** Lado dos quadrados em que as peças são procuradas, em metros, e quantos cabem numa coluna do mundo. */
+const [BLOCK, SPREAD] = [64, 65_536]
+const blockOf = (value: number) => Math.floor(value / BLOCK)
+
 /** O mapa que as resources trazem na pasta stream: colisão, chão e linha de visão. O mapa base do GTA não faz parte. */
 export class GameMap {
   readonly #pieces: Piece[] = []
+  /** As peças de cada quadrado de `BLOCK` metros: um raio não passa por todas as da cidade. */
+  readonly #blocks = new Map<number, Piece[]>()
   /** De onde sai cada peça que indexMap leu. */
   readonly #sources = new Map<Piece, Source>()
   /** As que outra thread está lendo. */
@@ -337,19 +343,46 @@ export class GameMap {
 
   /** `read` lê os mesmos triângulos de novo: eles não ficam na memória. */
   add(triangles: Float32Array<ArrayBuffer>, read = () => triangles): void {
-    if (triangles.length > 0) this.#pieces.push(new Piece(extentOf(triangles), read))
+    if (triangles.length > 0) this.#place(new Piece(extentOf(triangles), read))
+  }
+
+  #place(piece: Piece): void {
+    this.#pieces.push(piece)
+    for (let x = blockOf(piece.min[0]); x <= blockOf(piece.max[0]); x++) {
+      for (let y = blockOf(piece.min[1]); y <= blockOf(piece.max[1]); y++) {
+        const block = this.#blocks.get(x * SPREAD + y)
+        if (block === undefined) this.#blocks.set(x * SPREAD + y, [piece])
+        else block.push(piece)
+      }
+    }
+  }
+
+  /** As peças que tocam um retângulo. */
+  #over(minX: number, minY: number, maxX: number, maxY: number): Piece[] {
+    const [x0, x1, y0, y1] = [blockOf(minX), blockOf(maxX), blockOf(minY), blockOf(maxY)]
+    let found: Iterable<Piece> = this.#pieces
+    if (x0 === x1 && y0 === y1) found = this.#blocks.get(x0 * SPREAD + y0) ?? []
+    else if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 16) {
+      const each = new Set<Piece>()
+      for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const piece of this.#blocks.get(x * SPREAD + y) ?? []) each.add(piece)
+      found = each
+    }
+    const touched: Piece[] = []
+    for (const piece of found) if (piece.overlaps(minX, minY, maxX, maxY)) touched.push(piece)
+    return touched
   }
 
   /** Passa a valer o que indexMap leu, no lugar do que ele tinha lido antes. */
   fill({ sources, blind, built, report }: MapIndex): void {
     this.#pieces.length = this.#blind.length = 0
+    this.#blocks.clear()
     this.#sources.clear()
     this.#coming.clear()
     this.#built = built
     this.stamp++
     for (const source of sources) {
       const piece = new Piece(source, () => present(source))
-      this.#pieces.push(piece)
+      this.#place(piece)
       this.#sources.set(piece, source)
     }
     this.#blind.push(...blind)
@@ -407,16 +440,18 @@ export class GameMap {
   }
 
   #near(x: number, y: number, radius: number, visit: (t: Float32Array, i: number) => void): void {
-    for (const piece of this.#pieces) this.#within(piece, x - radius, y - radius, x + radius, y + radius, visit)
+    for (const piece of this.#over(x - radius, y - radius, x + radius, y + radius)) this.#within(piece, x - radius, y - radius, x + radius, y + radius, visit)
   }
 
   #within(piece: Piece, minX: number, minY: number, maxX: number, maxY: number, visit: (t: Float32Array, i: number) => void): void {
-    if (!piece.overlaps(minX, minY, maxX, maxY)) return
-    if (piece.bytes === 0) {
-      piece.load()
-      this.#makeRoom()
-    }
+    this.#bring(piece)
     piece.within(minX, minY, maxX, maxY, visit)
+  }
+
+  #bring(piece: Piece): void {
+    if (piece.bytes > 0) return
+    piece.load()
+    this.#makeRoom()
   }
 
   /** Tira da memória a colisão de onde ninguém passa há mais tempo. */
@@ -449,23 +484,22 @@ export class GameMap {
     let hit: { t: Float32Array; i: number } | undefined
     const low = Math.min(from[2], to[2])
     const high = Math.max(from[2], to[2])
-    for (const piece of this.#pieces) {
-      const visit = (t: Float32Array, i: number) => {
-        if (t[i + 2]! < low && t[i + 5]! < low && t[i + 8]! < low) return
-        if (t[i + 2]! > high && t[i + 5]! > high && t[i + 8]! > high) return
+    for (const piece of this.#over(Math.min(from[0], to[0]), Math.min(from[1], to[1]), Math.max(from[0], to[0]), Math.max(from[1], to[1]))) {
+      // Pela caixa dela a reta pode nem passar, ou só depois do que já foi achado.
+      const spans = [0, 1, 2].map((axis) => clip(from[axis]!, d[axis]!, piece.min[axis]! - 0.01, piece.max[axis]! + 0.01))
+      const enter = Math.max(...spans.map(([enter]) => enter))
+      if (enter > best || enter > Math.min(...spans.map(([, leave]) => leave))) continue
+      this.#bring(piece)
+      piece.along(from, d, (t, i) => {
+        if (t[i + 2]! < low && t[i + 5]! < low && t[i + 8]! < low) return best
+        if (t[i + 2]! > high && t[i + 5]! > high && t[i + 8]! > high) return best
         const s = rayTriangle(t, i, from, d)
         if (s !== undefined && s >= 0 && s <= best) {
           best = s
           hit = { t, i }
         }
-      }
-      // Em pedaços curtos, para um raio longo na diagonal não varrer o retângulo inteiro.
-      const pieces = Math.max(1, Math.ceil(Math.hypot(d[0], d[1]) / 16))
-      for (let k = 0; k < pieces && k / pieces <= best; k++) {
-        const [x0, y0] = [from[0] + (d[0] * k) / pieces, from[1] + (d[1] * k) / pieces]
-        const [x1, y1] = [from[0] + (d[0] * (k + 1)) / pieces, from[1] + (d[1] * (k + 1)) / pieces]
-        this.#within(piece, Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1), visit)
-      }
+        return best
+      })
     }
     if (hit === undefined) return undefined
     const normal = facingOf(hit.t, hit.i)
