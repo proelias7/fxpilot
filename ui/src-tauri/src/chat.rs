@@ -149,16 +149,15 @@ fn copy_text(text: &str) -> windows::core::Result<()> {
 /// Um rascunho da pessoa nunca é enviado nem alterado. Bloqueia por alguns segundos: fora da thread principal.
 pub fn send(text: &str) -> Outcome<String> {
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let result = deliver(text);
+    let result = last_used().ok_or_else(|| "the Claude app is not open".to_string()).and_then(|chat| deliver(chat, text));
     if com.is_ok() {
         unsafe { CoUninitialize() };
     }
     result
 }
 
-fn deliver(text: &str) -> Outcome<String> {
+fn deliver(chat: Chat, text: &str) -> Outcome<String> {
     let failed = |e: windows::core::Error| e.message();
-    let chat = last_used().ok_or("the Claude app is not open")?;
     let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(failed)?;
     // O Chromium só monta a árvore de acessibilidade depois do primeiro pedido.
     let find = || composers(&automation, chat.window).ok().filter(|c| !c.is_empty());
@@ -217,6 +216,8 @@ fn deliver(text: &str) -> Outcome<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::{PCWSTR, w};
 
     /// Só lê, sem foco nem teclado: `cargo test -- --ignored --nocapture` com o app do Claude aberto.
     #[test]
@@ -229,5 +230,25 @@ mod tests {
         for c in &found {
             println!("{}: foco={:?} vazio={}", chat.title, unsafe { c.CurrentHasKeyboardFocus() }, typed(c).unwrap().is_empty());
         }
+    }
+
+    /// Cola e envia de verdade, só nas janelas de `ui/test/chat.mjs` (nunca numa conversa): usa o teclado, com uma
+    /// imagem já na área de transferência. A janela com rascunho tem de ser recusada e ficar como estava.
+    #[test]
+    #[ignore = "precisa das janelas de ui/test/chat.mjs e usa o teclado"]
+    fn sends_to_the_test_window() {
+        let window = |title: &str| {
+            let name: Vec<u16> = title.encode_utf16().chain([0]).collect();
+            let window = unsafe { FindWindowW(w!("Chrome_WidgetWin_1"), PCWSTR(name.as_ptr())) }.expect("janela de teste");
+            Chat { window, title: title.to_string() }
+        };
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let draft = deliver(window("fxpilot chat draft"), "não pode sair");
+        println!("rascunho: {draft:?}");
+        let start = Instant::now();
+        let sent = deliver(window("fxpilot chat test"), "coloque isso nas estatísticas\nlinha 2 \u{1f3a8}");
+        println!("envio: {sent:?} em {:?}", start.elapsed());
+        assert_eq!(draft, Err("there is an unsent message in the Claude chat".into()));
+        assert_eq!(sent, Ok("fxpilot chat test".into()));
     }
 }
