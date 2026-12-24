@@ -252,9 +252,9 @@ export class Simulator {
       options.dir,
       () => (running === undefined ? [] : running.#started(true)),
       (text) => {
-        serverLog.push({ channel: 'emulador', text })
-        // O agente não lê daqui o console do servidor: a linha vai também para o log do emulador.
-        notes.push({ channel: 'emulador', text })
+        serverLog.push({ channel: 'fxpilot', text })
+        // O agente não lê daqui o console do servidor: a linha vai também para as notas, que ele lê.
+        notes.push({ channel: 'fxpilot', text })
       },
     )
     /** Endereços que os scripts já tentaram: cada um é avisado uma vez. */
@@ -279,11 +279,11 @@ export class Simulator {
           if (!blocked.has(host)) {
             blocked.add(host)
             serverLog.push({
-              channel: 'emulador',
-              text: `^5pedido a ${host} não saiu: o emulador roda sem internet. Falha de login, licença ou Discord por causa dele só acontece aqui (sim.http = true libera).`,
+              channel: 'fxpilot',
+              text: `^5pedido a ${host} não saiu: neste modo os scripts rodam sem internet. Falha de login, licença ou Discord por causa disso só acontece aqui (sim.http = true libera).`,
             })
           }
-          return { code: 7, message: 'o emulador não faz pedidos HTTP (sim.http = false)' }
+          return { code: 7, message: 'os pedidos HTTP estão desligados neste modo (sim.http = false)' }
         }
     const lines = commands(options)
     const engine = await Engine.create({
@@ -460,7 +460,7 @@ export class Simulator {
     try {
       added.leave()
     } catch (error) {
-      this.notes.push({ channel: 'emulador', text: `part of the memory of a player who left stays in use: ${(error as Error).message}` })
+      this.notes.push({ channel: 'fxpilot', text: `part of the memory of a player who left stays in use: ${(error as Error).message}` })
     }
     // Quem chamou ainda o segura.
     setTimeout(clean, 1000).unref()
@@ -517,7 +517,7 @@ export class Simulator {
     try {
       this.tables.survey(reloaded)
     } catch (error) {
-      this.serverLog.push({ channel: 'emulador', text: `^1não conferi as tabelas que faltam: ${error instanceof Error ? error.message : String(error)}` })
+      this.serverLog.push({ channel: 'fxpilot', text: `^1não conferi as tabelas que faltam: ${error instanceof Error ? error.message : String(error)}` })
     }
   }
 
@@ -689,8 +689,8 @@ export class Simulator {
       run()
     } catch (error) {
       if (!(error instanceof LuaFatalError)) throw error
-      this.crash = `um script derrubou o emulador: ${error.message} (reinicie com env_control sim restart)`
-      this.serverLog.push({ channel: 'emulador', text: `^1${this.crash}` })
+      this.crash = `um script derrubou o servidor: ${error.message} (reinicie com env_control sim restart)`
+      this.serverLog.push({ channel: 'fxpilot', text: `^1${this.crash}` })
     }
   }
 }
