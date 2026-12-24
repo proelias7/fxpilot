@@ -425,7 +425,7 @@ export default function App() {
 
   return (
     <div className="app" ref={appRef}>
-      {/* De quem é a janela toda: o modo e o Draw à esquerda e, na outra ponta, o que age em tudo de uma vez. */}
+      {/* De quem é a janela toda: o modo à esquerda e, longe dele, o que age em tudo de uma vez. */}
       <header className="topbar">
         <Tool label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} expanded={sideOpen} onClick={toggleSide}>
           <Icon name="sidebar" />
