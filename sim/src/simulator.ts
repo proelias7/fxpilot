@@ -342,7 +342,8 @@ export class Simulator {
     )
     const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
     const playerOf = (netId: number | undefined) => (netId === undefined ? number : [...this.#clients.values()].find((other) => other.player.netId === netId)?.number)
-    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
+    const postureOf = (netId: number) => [...this.#clients.values()].find((other) => other.player.netId === netId)?.body.posture
+    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, postureOf, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
     const client: Client = { number, manager, player, log, body, loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
