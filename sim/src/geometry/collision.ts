@@ -13,12 +13,58 @@ export interface Hit {
   readonly back: boolean
 }
 
-/** A colisão de um arquivo de mapa: triângulos em coordenadas do mundo, numa grade 2D. */
+/** A colisão de um arquivo de mapa. Só os limites ficam na memória; os triângulos são lidos quando alguém chega perto. */
 export class Piece {
-  /** 9 números por triângulo. */
-  readonly triangles: Float32Array
   readonly min: Vec3 = [Infinity, Infinity, Infinity]
   readonly max: Vec3 = [-Infinity, -Infinity, -Infinity]
+  /** Quantos triângulos ela tem. */
+  readonly count: number
+  /** Quando foi visitada pela última vez. */
+  used = 0
+  readonly #read: () => Float32Array
+  #grid: Grid | undefined
+
+  /** `triangles`: 9 números por triângulo, em coordenadas do mundo, os mesmos que `read` devolve depois. */
+  constructor(triangles: Float32Array, read: () => Float32Array) {
+    this.count = triangles.length / 9
+    this.#read = read
+    for (let i = 0; i < triangles.length; i++) {
+      const axis = i % 3
+      const v = triangles[i]!
+      if (v < this.min[axis]!) this.min[axis] = v
+      if (v > this.max[axis]!) this.max[axis] = v
+    }
+  }
+
+  /** Bytes que os triângulos ocupam agora; zero se não estão na memória. */
+  get bytes(): number {
+    return this.#grid?.bytes ?? 0
+  }
+
+  load(): void {
+    this.used = performance.now()
+    this.#grid ??= new Grid(this.#read(), this.min, this.max)
+  }
+
+  drop(): void {
+    this.#grid = undefined
+  }
+
+  overlaps(minX: number, minY: number, maxX: number, maxY: number): boolean {
+    return minX <= this.max[0] && maxX >= this.min[0] && minY <= this.max[1] && maxY >= this.min[1]
+  }
+
+  /** Visita uma vez cada triângulo (a lista e o índice nela) das células que tocam o retângulo. */
+  within(minX: number, minY: number, maxX: number, maxY: number, visit: (t: Float32Array, i: number) => void): void {
+    this.load()
+    this.#grid!.within(minX, minY, maxX, maxY, visit)
+  }
+}
+
+/** Triângulos numa grade 2D. */
+class Grid {
+  readonly #triangles: Float32Array
+  readonly #min: Vec3
   readonly #columns: number
   readonly #rows: number
   /** Onde começa a lista de cada célula em `#items`, com um fim a mais. */
@@ -28,18 +74,12 @@ export class Piece {
   readonly #seen: Uint32Array
   #visit = 0
 
-  constructor(triangles: Float32Array) {
-    this.triangles = triangles
-    for (let i = 0; i < triangles.length; i++) {
-      const axis = i % 3
-      const v = triangles[i]!
-      if (v < this.min[axis]!) this.min[axis] = v
-      if (v > this.max[axis]!) this.max[axis] = v
-    }
-    const count = triangles.length / 9
-    this.#columns = count === 0 ? 0 : Math.floor((this.max[0] - this.min[0]) / CELL) + 1
-    this.#rows = count === 0 ? 0 : Math.floor((this.max[1] - this.min[1]) / CELL) + 1
-    this.#seen = new Uint32Array(count)
+  constructor(triangles: Float32Array, min: Vec3, max: Vec3) {
+    this.#triangles = triangles
+    this.#min = min
+    this.#columns = Math.floor((max[0] - min[0]) / CELL) + 1
+    this.#rows = Math.floor((max[1] - min[1]) / CELL) + 1
+    this.#seen = new Uint32Array(triangles.length / 9)
     // Duas passadas: conta quantos triângulos há em cada célula, depois os distribui.
     this.#starts = new Uint32Array(this.#columns * this.#rows + 1)
     this.#eachCell((cell) => this.#starts[cell + 1]!++)
@@ -51,8 +91,12 @@ export class Piece {
     })
   }
 
+  get bytes(): number {
+    return this.#triangles.byteLength + this.#seen.byteLength + this.#starts.byteLength + this.#items.byteLength
+  }
+
   #eachCell(visit: (cell: number, triangle: number) => void): void {
-    const t = this.triangles
+    const t = this.#triangles
     for (let i = 0; i < t.length; i += 9) {
       const x0 = this.#column(Math.min(t[i]!, t[i + 3]!, t[i + 6]!))
       const x1 = this.#column(Math.max(t[i]!, t[i + 3]!, t[i + 6]!))
@@ -62,16 +106,10 @@ export class Piece {
     }
   }
 
-  #column = (x: number) => Math.max(0, Math.min(this.#columns - 1, Math.floor((x - this.min[0]) / CELL)))
-  #row = (y: number) => Math.max(0, Math.min(this.#rows - 1, Math.floor((y - this.min[1]) / CELL)))
+  #column = (x: number) => Math.max(0, Math.min(this.#columns - 1, Math.floor((x - this.#min[0]) / CELL)))
+  #row = (y: number) => Math.max(0, Math.min(this.#rows - 1, Math.floor((y - this.#min[1]) / CELL)))
 
-  overlaps(minX: number, minY: number, maxX: number, maxY: number): boolean {
-    return minX <= this.max[0] && maxX >= this.min[0] && minY <= this.max[1] && maxY >= this.min[1]
-  }
-
-  /** Visita uma vez cada triângulo (pelo índice em `triangles`) das células que tocam o retângulo. */
-  within(minX: number, minY: number, maxX: number, maxY: number, visit: (i: number) => void): void {
-    if (!this.overlaps(minX, minY, maxX, maxY)) return
+  within(minX: number, minY: number, maxX: number, maxY: number, visit: (t: Float32Array, i: number) => void): void {
     const mark = ++this.#visit
     const [x0, x1, y0, y1] = [this.#column(minX), this.#column(maxX), this.#row(minY), this.#row(maxY)]
     for (let y = y0; y <= y1; y++) {
@@ -81,7 +119,7 @@ export class Piece {
           const i = this.#items[k]!
           if (this.#seen[i / 9] === mark) continue
           this.#seen[i / 9] = mark
-          visit(i)
+          visit(this.#triangles, i)
         }
       }
     }

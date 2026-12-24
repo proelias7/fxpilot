@@ -1,9 +1,11 @@
 // Monta dist/: o motor (fiverunner, no commit de engine.json) mais o simulador do fxpilot num arquivo só.
 // O motor não é copiado para o repositório: é baixado para engine/, que o git ignora.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { countAtJumps } from './watchdog.mjs'
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 const { repository, commit } = JSON.parse(readFileSync(here('engine.json'), 'utf8'))
@@ -78,6 +80,9 @@ const FIXES = {
     [`return CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`, `return this.keys?.get(control) ?? this.axes?.get(control) ?? CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`],
     [`const axis = AXES.get(control)`, `const axis = (this.axes ?? AXES).get(control)`],
   ],
+  // O hook de contagem parava a VM antes de cada instrução, e um campo que o motor não zera ligava junto o de linhas: uma
+  // ida ao JavaScript por linha de Lua. Quem o liga agora é o próprio módulo (watchdog.mjs).
+  'core/lua/state.ts': [[`    this.runtime.exports.fr_sethook(this.L, interval)\n`, ``]],
   // As resources do player só começam com a loading screen já à vista: elas ocupam o emulador inteiro por segundos.
   'core/engine/session.ts': [
     [
@@ -144,7 +149,7 @@ await build({
     rolldownOptions: { output: { entryFileNames: 'fxpilot-sim.js', codeSplitting: false } },
   },
 })
-copyFileSync(here('engine/src/core/lua/cfxlua.wasm'), here('dist/cfxlua.wasm'))
+writeFileSync(here('dist/cfxlua.wasm'), countAtJumps(readFileSync(here('engine/src/core/lua/cfxlua.wasm'))))
 copyFileSync(here('engine/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm'), here('dist/quickjs.wasm'))
 copyFileSync(here('engine/node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm'), here('dist/sqlite3.wasm'))
 copyFileSync(here('engine/LICENSE'), here('dist/FIVERUNNER-LICENSE.txt'))
