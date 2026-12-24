@@ -9,7 +9,7 @@ const SHADES = { shirt: 1, trousers: 0.5, shoes: 0.3 }
 /** De onde vem a luz, na câmera: da esquerda, de cima e de trás dela. Assim todo lado do boneco tem faces claras e escuras. */
 const LIGHT = [-0.46, 0.7, -0.55]
 
-export function hsl(hue, saturation, light) {
+function hsl(hue, saturation, light) {
   const k = (n) => (n + hue / 30) % 12
   const a = saturation * Math.min(light, 1 - light)
   return [0, 8, 4].map((n) => 255 * (light - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))))

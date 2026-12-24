@@ -8,7 +8,7 @@ import { after, test } from 'node:test'
 import { joaat } from '../src/geometry/meta.ts'
 import { Props } from '../src/props.ts'
 import { readPaint, readShape } from '../src/shapes.ts'
-import { boxYdr } from './ydr.ts'
+import { boxYdr, carYft } from './ydr.ts'
 
 const folder = mkdtempSync(join(tmpdir(), 'fxpilot-props-'))
 after(() => rmSync(folder, { recursive: true, force: true }))
@@ -84,4 +84,25 @@ test('só vale o que vem das pastas dadas, e uma que continua não é lida de no
   assert.equal(props.boxOf(joaat('balcao'))?.[3], 3)
   props.learn([])
   assert.deepEqual(boxes(), [undefined, undefined])
+})
+
+test('um .yft traz as rodas nos lugares delas, as do outro lado viradas, e a cor vem do veículo', () => {
+  const other = mkdtempSync(join(tmpdir(), 'fxpilot-props-'))
+  after(() => rmSync(other, { recursive: true, force: true }))
+  mkdirSync(join(other, 'stream'))
+  writeFileSync(join(other, 'stream/carrinho.yft'), carYft([-1, -2, -0.5], [1, 2, 1], 0xffff, 0.5, { wheel_lf: [-1, 1.5, -0.25], wheel_rf: [1, 1.5, -0.25], wheel_lr: [-1, -1.5, -0.25] }))
+  const props = new Props()
+  props.learn([other])
+  const model = joaat('carrinho')
+  assert.deepEqual([props.boxOf(model), props.bottomOf(model)], [[-1, -2, -0.5, 1, 2, 1], -0.75])
+  const [body, wheel] = opened(readShape(props.shapeOrder(model))!).head.parts
+  assert.deepEqual([body.coat, body.gloss, body.places, wheel.coat], [1, true, undefined, 1])
+  assert.deepEqual(wheel.places, [[1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 1.5, -0.25], [-1, 0, 0, 0, -1, 0, 0, 0, 1, 1, 1.5, -0.25], [1, 0, 0, 0, 1, 0, 0, 0, 1, -1, -1.5, -0.25]])
+})
+
+test('a textura de um veículo pode estar no .ytd de que o dele herda', () => {
+  const props = new Props()
+  props.learn([folder], { of: new Map([[1, 2]]), parents: new Map([[2, 3], [3, 2]]) })
+  assert.equal(props.paintOrder('car-2-0/pintura'), undefined)
+  assert.equal(props.shapeOrder(1).ytd, undefined)
 })

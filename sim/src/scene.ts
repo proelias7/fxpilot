@@ -9,8 +9,10 @@ import { Attachments } from './game/attachments.ts'
 import { crouched, ragdolled } from './game/peds.ts'
 import { placeOfPart } from './game/vehicles.ts'
 import type { Motion, Posture } from './game/motion.ts'
-import { vehicleBox, vehicleModel } from './models.ts'
+import colours from './colours.json'
+import { vehicleBase, vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
+import { props } from './props.ts'
 import { type Outfits, outfitOf } from './outfits.ts'
 
 type Vec = readonly [number, number, number]
@@ -48,6 +50,9 @@ const BONES: Record<number, Vec> = {
   51826: [0.1, 0, -0.08], 58271: [-0.1, 0, -0.08], 36864: [0.11, 0, -0.48], 63931: [-0.11, 0, -0.48],
   52301: [0.11, -0.02, -0.9], 14201: [-0.11, -0.02, -0.9], 20781: [0.12, 0.12, -0.96], 2108: [-0.12, 0.12, -0.96],
 }
+
+/** As cores de pintura do jogo, com os dados de https://github.com/DurtyFree/gta-v-data-dumps. */
+const rgbOf = (index: number) => [0, 2, 4].map((at) => Number.parseInt((colours[index] ?? colours[0]!).slice(at, at + 2), 16))
 
 const FEMALE = hashString('mp_f_freemode_01')
 
@@ -155,7 +160,7 @@ export class Scene {
     const [bx, by, bz] = apply(rotation, 0, -back, 0)
     const free = this.#map.empty ? undefined : this.#map.ray([...target], [x + bx, y + by, target[2] + bz])
     const k = free === undefined ? 1 : Math.max(0.1, (free.distance - 0.2) / back)
-    const feet = z + (box ? box[2] : -PED_HEIGHT)
+    const feet = z + (vehicle ? (vehicleBase(vehicle.model) ?? -0.6) : -PED_HEIGHT)
     Object.assign(this.#game, { x: x + bx * k, y: y + by * k, z: Math.max(feet + 0.15, target[2] + bz * k), rotation })
   }
 
@@ -249,11 +254,19 @@ export class Scene {
       ...this.#place(entity),
       type: 'vehicle' as const,
       box: vehicleBox(entity.model) ?? [-1, -2.3, -0.6, 1, 2.3, 0.9],
+      base: vehicleBase(entity.model) ?? -0.6,
+      /** O modelo que uma resource traz, se dá para lê-lo. */
+      shape: props.boxOf(entity.model) === undefined ? '' : props.nameOf(entity.model),
       bike,
       /** Quem vai na moto, do piloto para trás. Num carro ninguém aparece: os vidros são escuros. */
       riders: bike ? [...entity.occupants].sort(([a], [b]) => a - b).map(([, ped]) => this.#ped(ped)) : [],
       paint: parts.customPrimary,
       colour: parts.primaryColour,
+      /** As cores dele, na ordem dos lugares que as partes do modelo citam, a partir do 1. */
+      coats: [
+        parts.customPrimary ?? rgbOf(parts.primaryColour), parts.customSecondary ?? rgbOf(parts.secondaryColour), rgbOf(parts.pearlescentColour),
+        rgbOf(parts.wheelColour), [255, 255, 255], rgbOf(parts.interiorColour), rgbOf(parts.dashboardColour),
+      ],
       doors: [...parts.openDoors],
     }
   }
@@ -279,7 +292,7 @@ export class Scene {
   /** A altura do chão que a câmera vê: a embaixo de quem está em cena, ou do player se ele está por perto. */
   #floor(camera: Camera, first: ClientEntity | undefined): number {
     const under = (entity: ClientEntity) =>
-      entityTypeOf(entity.type) === EntityType.ped ? this.#motion.place(entity)[2] - PED_HEIGHT - this.#motion.air(entity) : entity.z + (vehicleBox(entity.model)?.[2] ?? -0.6)
+      entityTypeOf(entity.type) === EntityType.ped ? this.#motion.place(entity)[2] - PED_HEIGHT - this.#motion.air(entity) : entity.z + (vehicleBase(entity.model) ?? -0.6)
     if (first !== undefined) return under(first)
     const ped = this.#world.playerPed
     if (Math.hypot(ped.x - camera.x, ped.y - camera.y) < 400) return under(ped.vehicle ?? ped)

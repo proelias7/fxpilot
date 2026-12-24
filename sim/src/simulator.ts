@@ -565,9 +565,8 @@ export class Simulator {
     const maps = [...changed].some(hasMaps)
     if (maps) this.#readMaps()
     this.#models = undefined
-    learnVehicles(now)
     learnWeapons(now)
-    props.learn(now)
+    props.learn(now, learnVehicles(now))
     return maps
   }
 

@@ -21,7 +21,7 @@ import { colorOf, Radar } from './game/radar.ts'
 import { screen } from './game/screen.ts'
 import { vehicles } from './game/vehicles.ts'
 import { weapons } from './game/weapons.ts'
-import { type Box, type ModelNames, vehicleBox, vehicleModel } from './models.ts'
+import { type Box, type ModelNames, vehicleBase, vehicleBox, vehicleModel } from './models.ts'
 import { mappedKey } from './keys.ts'
 import { adapt, before, kept, setterOf } from './natives.ts'
 import type { Outfits } from './outfits.ts'
@@ -64,7 +64,7 @@ const carried = ({ type, attachedTo }: ClientEntity) =>
 
 /** Onde fica a base de uma entidade, a partir da origem dela: a de um objeto sem modelo conhecido é a própria origem. */
 const baseOf = ({ type, model }: ClientEntity): number =>
-  entityTypeOf(type) === EntityType.object ? (props.boxOf(model)?.[2] ?? 0) : ((entityTypeOf(type) === EntityType.vehicle ? vehicleBox(model)?.[2] : undefined) ?? BOXES[entityTypeOf(type)]![2])
+  entityTypeOf(type) === EntityType.object ? (props.boxOf(model)?.[2] ?? 0) : ((entityTypeOf(type) === EntityType.vehicle ? vehicleBase(model) : undefined) ?? BOXES[entityTypeOf(type)]![2])
 
 /** Se a gravidade vale para uma entidade. */
 const loose = ({ frozen, collision, attachedTo }: ClientEntity) => !frozen && collision && attachedTo === undefined
@@ -73,7 +73,7 @@ const grounded = (vehicle: ClientEntity) => loose(vehicle) && !ALOFT.has(vehicle
 
 /** A caixa do modelo de uma entidade, se ele é um veículo do jogo ou veio numa resource. */
 const knownBox = ({ type, model }: ClientEntity): Box | undefined =>
-  entityTypeOf(type) === EntityType.vehicle ? (vehicleBox(model) ?? props.boxOf(model)) : entityTypeOf(type) === EntityType.object ? props.boxOf(model) : undefined
+  entityTypeOf(type) === EntityType.vehicle ? vehicleBox(model) : entityTypeOf(type) === EntityType.object ? props.boxOf(model) : undefined
 
 /** A caixa de uma entidade: a do modelo ou, sem ela, a do tipo. */
 function boxOf(entity: ClientEntity): Box {
@@ -425,7 +425,7 @@ export class Body {
     }
     for (const entity of this.#world.entities) {
       if (entityTypeOf(entity.type) === EntityType.object || entity.vehicle !== undefined || entity.attachedTo !== undefined) continue
-      see(entity.x, entity.y, entity.z + boxOf(entity)[2])
+      see(entity.x, entity.y, entity.z + (entityTypeOf(entity.type) === EntityType.vehicle ? baseOf(entity) : boxOf(entity)[2]))
     }
     for (const place of this.#asked) see(...place)
     return floor
