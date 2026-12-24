@@ -113,10 +113,48 @@ input {
 .side {
   display: flex;
   flex-direction: column;
-  flex: 0 0 196px;
+  flex: 0 0 210px;
   min-height: 0;
   background: var(--panel);
   border-right: 1px solid var(--line-2);
+}
+
+/* Recolhida: uma coluna de ícones, com o estado de cada processo e os botões de todos. */
+.side[data-collapsed] {
+  flex-basis: 33px;
+  overflow: hidden auto; /* com o preview baixo, a coluna toda rola */
+  scrollbar-width: none;
+}
+
+.side[data-collapsed] .procs {
+  flex: none;
+  overflow: visible;
+}
+
+.side[data-collapsed] .bar,
+.side[data-collapsed] .modes {
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  height: auto;
+}
+
+.side[data-collapsed] .bar {
+  padding: 4px;
+}
+
+.side[data-collapsed] .modes button {
+  width: 24px;
+  padding: 0 4px;
+}
+
+.side[data-collapsed] .proc {
+  padding: 0 8px;
+}
+
+.side[data-collapsed] .proc > .tool,
+.side[data-collapsed] .proc-name {
+  display: none;
 }
 
 /* Barra no topo de cada painel; lado a lado, formam uma linha só. */
@@ -405,9 +443,41 @@ button:disabled {
 
 .slots {
   display: flex;
-  gap: 1px;
   height: 100%;
+}
+
+/* A parte de cada jogador vem da divisória (SlotSplit.tsx). */
+.slot:has(+ .slot-split) {
+  flex-grow: var(--first, 50);
+}
+
+.slot-split + .slot {
+  flex-grow: calc(100 - var(--first, 50));
+}
+
+.slot-split {
+  position: relative;
+  flex: 0 0 7px;
+  background: var(--ground);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.slot-split::before {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
   background: var(--line-2);
+  transition: inset 150ms, background-color 150ms;
+}
+
+.slot-split:is(:hover, :active, :focus-visible)::before {
+  inset: 0 2px;
+  background: var(--accent);
+}
+
+.slot-split:focus-visible {
+  outline: none;
 }
 
 /* O game encaixa em 16:9, centralizado na área do lugar. */
@@ -536,6 +606,18 @@ button:disabled {
 @container (max-aspect-ratio: 1 / 1) {
   .slots {
     flex-direction: column;
+  }
+
+  .slot-split {
+    cursor: row-resize;
+  }
+
+  .slot-split::before {
+    inset: 3px 0;
+  }
+
+  .slot-split:is(:hover, :active, :focus-visible)::before {
+    inset: 2px 0;
   }
 }
 

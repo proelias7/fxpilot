@@ -1,9 +1,10 @@
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Action, DaemonDown, DrawingEnded, Env, Mode, Player, Source, Proc, Status, Target, control, getLogs, getStatus, inTauri, joinSim, leaveSim, openDbEditor, reviveDaemon, sendCommand, setMode } from "./api";
 import GameSlot from "./GameSlot";
 import { Icon, IconName, Tool } from "./Icon";
 import SimSlot from "./SimSlot";
+import SlotSplit from "./SlotSplit";
 import { parseAnsi, stripAnsi } from "./ansi";
 import UpdateBar from "./Update";
 
@@ -153,6 +154,13 @@ export default function App() {
   const toggleLogs = () => {
     localStorage.setItem("logsOpen", logsOpen ? "0" : "1");
     setLogsOpen(!logsOpen);
+  };
+
+  // Lateral recolhida: só os ícones, e o preview fica com o resto da largura.
+  const [sideOpen, setSideOpen] = useState(() => localStorage.getItem("sideOpen") !== "0");
+  const toggleSide = () => {
+    localStorage.setItem("sideOpen", sideOpen ? "0" : "1");
+    setSideOpen(!sideOpen);
   };
 
   const appRef = useRef<HTMLDivElement>(null);
@@ -398,8 +406,11 @@ export default function App() {
         data-full={logsOpen ? undefined : ""}
         style={logsOpen ? { flexBasis: `clamp(${SPLIT_MIN_PX}px, ${split}%, calc(100% - ${SPLIT_MIN_PX}px))` } : undefined}
       >
-        <aside className="side" aria-label="Processes">
+        <aside className="side" aria-label="Processes" data-collapsed={sideOpen ? undefined : ""}>
           <header className="bar">
+            <Tool label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} expanded={sideOpen} onClick={toggleSide}>
+              <Icon name="sidebar" />
+            </Tool>
             <div className="modes" role="group" aria-label="Mode">
               {MODES.map((m) => {
                 // O que ficou rodando no outro modo não pode sumir de vista.
@@ -407,7 +418,7 @@ export default function App() {
                 return (
                   <button key={m.id} aria-pressed={mode === m.id} aria-label={left ? `${m.label}, still running` : m.label} disabled={!known} onClick={() => switchMode(m.id)} title={`${m.label}: ${m.title}${left ? ". Still running" : ""}`}>
                     <Icon name={m.icon} />
-                    {m.id === mode && m.label}
+                    {m.id === mode && sideOpen && m.label}
                     {left && <span className="dot" />}
                   </button>
                 );
@@ -454,25 +465,28 @@ export default function App() {
           <div className="slots">
             {emulated &&
               SIM_PLAYERS.find((v) => v.id === simPlayers)!.players.map((n, i) => (
-                <SimSlot
-                  key={n}
-                  player={n}
-                  up={status?.sim?.running ?? false}
-                  onNotice={onNotice}
-                  picker={
-                    i === 0 && (
-                      <span className="tools" role="group" aria-label="Players on screen">
-                        {SIM_PLAYERS.map((v) => (
-                          <Tool key={v.id} label={v.label} pressed={simPlayers === v.id} onClick={() => setSimPlayers(v.id)}>
-                            {v.id === "both" ? <Icon name="split" /> : v.id}
-                          </Tool>
-                        ))}
-                      </span>
-                    )
-                  }
-                />
+                <Fragment key={n}>
+                  {i > 0 && <SlotSplit />}
+                  <SimSlot
+                    player={n}
+                    up={status?.sim?.running ?? false}
+                    onNotice={onNotice}
+                    picker={
+                      i === 0 ? (
+                        <span className="tools" role="group" aria-label="Players on screen">
+                          {SIM_PLAYERS.map((v) => (
+                            <Tool key={v.id} label={v.label} pressed={simPlayers === v.id} onClick={() => setSimPlayers(v.id)}>
+                              {v.id === "both" ? <Icon name="split" /> : v.id}
+                            </Tool>
+                          ))}
+                        </span>
+                      ) : undefined
+                    }
+                  />
+                </Fragment>
               ))}
             {!emulated && <GameSlot player={1} client={status?.client} named={showPlayer2} startDisabled={busy !== null || !known} onStart={() => run("client", "start")} onNotice={onNotice} />}
+            {!emulated && showPlayer2 && <SlotSplit />}
             {!emulated && showPlayer2 && <GameSlot player={2} client={status?.client2} named startDisabled onStart={() => {}} onNotice={onNotice} />}
           </div>
         </main>

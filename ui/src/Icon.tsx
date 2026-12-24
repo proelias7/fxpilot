@@ -26,6 +26,7 @@ const ICONS = {
       <path d="M3 13.5c.4-2.8 2.4-4.2 5-4.2s4.6 1.4 5 4.2z" />
     </>
   ),
+  sidebar: <path d="M2.5 3.5h11v9h-11zM6 3.5v9" />,
   split: <path d="M2.5 3.5h11v9h-11zM8 3.5v9" />,
   keyboard: <path d="M2.5 4.5h11a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM4.2 7h.01M6.7 7h.01M9.3 7h.01M11.8 7h.01M5.5 9.3h5" />,
   layers: <path d="M8 2l5.8 3L8 8 2.2 5zM2.2 8L8 11l5.8-3M2.2 11L8 14l5.8-3" />,
@@ -51,15 +52,17 @@ type ToolProps = {
   label: string;
   hint?: string;
   pressed?: boolean;
+  /** Para o botão que abre e recolhe um painel. */
+  expanded?: boolean;
   disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
 };
 
 /** Botão de barra de ferramentas: só o ícone, com o nome na dica. */
-export function Tool({ label, hint, pressed, disabled, onClick, children }: ToolProps) {
+export function Tool({ label, hint, pressed, expanded, disabled, onClick, children }: ToolProps) {
   return (
-    <button className="tool" aria-label={label} aria-pressed={pressed} title={hint ? `${label}: ${hint}` : label} disabled={disabled} onClick={onClick}>
+    <button className="tool" aria-label={label} aria-pressed={pressed} aria-expanded={expanded} title={hint ? `${label}: ${hint}` : label} disabled={disabled} onClick={onClick}>
       {children}
     </button>
   );

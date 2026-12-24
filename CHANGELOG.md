@@ -6,6 +6,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Interface: a lateral recolhe para uma coluna de ícones, e uma divisória entre os dois players muda o tamanho da tela de cada um, no Emulator e no Game. Duplo clique volta ao meio. A janela lembra as duas escolhas.
 - Modos Emulator (que se chamava Headless) e Game. No Emulator, a lateral mostra só Server (o servidor emulado) e os players dentro dele; no Game, o banco, o servidor e o FiveM de verdade. O agente escolhe o modo e a janela acompanha (`mode` no `/status`, rota `POST /mode/{emulator|game}`); trocar não inicia nem para nada.
 - Emulador: a cada início copia o banco real sozinho, só lendo, sem precisar de `sim.seed`. Se o banco estiver parado, sobe só para a cópia. Quando não há cópia, o erro de quem não entra diz por que e o que fazer.
 - Emulador: todas as tools de jogo, NUI, servidor, log e banco aceitam `env: "sim"` e agem num servidor simulado que roda as resources do disco sem FiveM, FXServer nem MariaDB. NUIs num navegador de verdade, numa janela WebView2 que o fxpilot põe no palco (quem testa clica, digita, arrasta e rola nela direto, e o agente usa a mesma página), dois players, banco em memória (com `sim.seed` para partir de um snapshot), relógio que corre enquanto a chamada espera o jogo, colisão lida dos mapas das resources (`.ybn` e `.ymap`) e a vista da câmera do jogo ao vivo na janela do fxpilot (linha "Simulator" e um lugar no palco): o player em terceira pessoa, peds, veículos, objetos, as paredes dos mapas das resources e o que os scripts desenham, sobre o mapa desenhado de Los Santos, baixado no primeiro uso para `~/.fxpilot/map`, ou o que vê a câmera de um script; **Map** e **City** mostram o mapa de cima (rotas `GET /sim/screen`, `POST /sim/view`, `POST /sim/connect` e `GET /map/{zoom}/{x}/{y}` do daemon). O console da janela mostra os logs do emulador e manda os comandos para ele; com o servidor de verdade também rodando, um seletor "Real / Simulator" diz de quem é (`env=sim` em `/logs`, `/command` e `/client-command`). `env_control` e `env_status` ganham `sim`. Precisa do Node 22. O motor é o FiveRunner (MIT).
@@ -55,6 +56,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Corrigido
 
+- Interface: com os dois players no palco, F8 fora das telas abria o console dos dois. Agora abre só o do primeiro.
 - `game_lua` e o passo `lua` ficavam sem resposta quando o script devolvia uma tabela que o JSON não carrega (lista com nomes misturados, infinito). Agora ela volta como objeto, no jogo e no emulador.
 - Emulador: sem o mapa do GTA, `GetGroundZFor_3dCoord` respondia a própria altura perguntada, e quem procura o chão de cima para baixo (o spawn do ecco) deixava o personagem 10 m no ar. O chão agora é o de quem está em pé ali perto, ou a altura em que o script pediu a colisão; longe do que o jogo teria carregado, não há chão, como no jogo. `SetEntityCoords` e `CreatePed` põem os pés do ped na altura pedida quando ela é o chão.
 - Emulador: `db_restore` falhava em tabelas com data ou bytes e deixava o banco pela metade.
