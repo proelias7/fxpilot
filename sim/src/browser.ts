@@ -180,6 +180,8 @@ type Told =
   | { readonly type: 'waypoint'; readonly x: number; readonly y: number; readonly near: number }
   /** Um comando do console do F8. */
   | { readonly type: 'command'; readonly line: string }
+  /** Quantos quadros por segundo a tela passou a desenhar. */
+  | { readonly type: 'pace'; readonly fps: number }
   /** A loading screen do servidor já carregou e está à vista. */
   | { readonly type: 'covered' }
   | { readonly type: 'look'; readonly right: number; readonly down: number; readonly zoom: number }
@@ -383,6 +385,7 @@ export class Screen {
   #heard(told: Told): void {
     const nui = this.#client.manager.nui!
     if (told.type === 'view') this.#view = told.view
+    else if (told.type === 'pace') this.#simulator.pace(this.#client, Math.max(20, Math.min(240, told.fps)))
     else if (told.type === 'covered') this.#covered()
     else if (told.type === 'command') void this.#simulator.typed(this.#client, told.line).then((lines) => this.#tell({ type: 'said', lines }))
     else if (told.type === 'look') this.#client.body.scene.look(told.right, told.down, told.zoom)

@@ -109,7 +109,12 @@ const FIXES = {
     [`const name = \`client \${this.#clients.length + 1}\``, `const name = \`client \${(this.connected = (this.connected ?? 0) + 1)}\``],
     [
       `this.clock.every(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME, () => client.tick())`,
-      `const stop = this.clock.every(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME, () => client.tick())
+      `let stop
+    client.pace = (interval) => {
+      stop?.()
+      stop = this.clock.every(interval, () => client.tick())
+    }
+    client.pace(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME)
     client.leave = () => {
       stop()
       if (this.#clients.includes(client)) this.#clients.splice(this.#clients.indexOf(client), 1)
@@ -119,6 +124,18 @@ const FIXES = {
   ],
   // As resources do player só começam com a loading screen já à vista: elas ocupam o emulador inteiro por segundos.
   'core/engine/session.ts': [
+    // As funções do playerConnecting ficam no servidor para sempre, e cada uma segurava o player que saiu com a memória dele.
+    [
+      `      message: (message) => player.update({ message }),
+      card: (card) => player.update({ card }),
+      resolve: () => this.#allow(player, deferral),
+      reject: (message) => this.#reject(player, message),`,
+      `      message: (message) => who.deref()?.update({ message }),
+      card: (card) => who.deref()?.update({ card }),
+      resolve: () => this.#allow(who.deref()!, deferral),
+      reject: (message) => this.#reject(who.deref()!, message),`,
+    ],
+    [`    const deferral: Deferral = new Deferral(server, {`, `    const who = new WeakRef(player)\n    const deferral: Deferral = new Deferral(server, {`],
     [
       `      client.enqueue(() => {
         for (const resource of added) {`,

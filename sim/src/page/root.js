@@ -23,10 +23,13 @@ const TURN = 0.2
 /** Até onde o meio da vista vai ao arrastar: a ilha e Cayo Perico. */
 const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 }
 /**
- * O mínimo, em ms, entre um quadro e o próximo (browser.ts): uns 60 por segundo com alguém olhando. Sem ninguém o mundo
- * não é desenhado, e as NUIs vão a 30, que é o que as animações delas precisam para durar o mesmo tempo.
+ * Quadros por segundo com alguém olhando. A tela que está com o teclado vai até o limite que a janela escolheu, e o jogo
+ * dela junto. Sem ninguém o mundo não é desenhado, e as NUIs vão a 30, que é o que as animações delas precisam para
+ * durar o mesmo tempo.
  */
-const [SEEN, UNSEEN] = [12.5, 29]
+const [SEEN, UNSEEN] = [60, 30]
+/** Quanto antes da hora, em ms, um quadro é pedido (browser.ts): ele sai na próxima vez que o monitor atualiza. */
+const EARLY = 4
 /** Quantos quadros o mundo fica parado até ser lido menos vezes. */
 const STILL = 60
 
@@ -213,11 +216,24 @@ function paint(shot) {
   canvas.classList.toggle('still', filmed && !world.scene.game)
 }
 
+/** Quantos quadros por segundo quem joga pediu, e os de agora. */
+let limit = SEEN
+let pace = SEEN
+
+function setPace() {
+  const fps = !watched ? UNSEEN : document.hasFocus() ? limit : Math.min(limit, SEEN)
+  window.__pace = 1000 / fps - EARLY
+  // Sem ninguém olhando, o jogo segue no ritmo de sempre.
+  if (pace !== (pace = Math.max(SEEN, fps))) tell({ type: 'pace', fps: pace })
+}
+
 async function watch(on) {
   if (watched === on) return
   watched = on
-  window.__pace = on ? SEEN : UNSEEN
-  while (watched) {
+  setPace()
+  for (let frame = 0; watched; frame++) {
+    // Quando o teclado sai do iframe de uma NUI, a página não recebe evento nenhum.
+    if (frame % 30 === 0) setPace()
     if (covered()) await wait(100)
     else if (!shooting) {
       try {
@@ -236,7 +252,11 @@ async function watch(on) {
 }
 
 /** Uma escolha dos botões da janela. */
-function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent }) {
+function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent, fps }) {
+  if (fps > 0) {
+    limit = fps
+    return setPace()
+  }
   if (spent) return void measure(spent)
   if (opened) __console(true)
   if (scale > 0) document.body.style.setProperty('--ratio', String((ratio = scale)))

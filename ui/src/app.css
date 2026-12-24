@@ -378,6 +378,11 @@ input {
   height: 22px;
 }
 
+.sim-fps {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 .modes button {
   position: relative;
   display: flex;
