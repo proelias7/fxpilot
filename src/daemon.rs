@@ -232,12 +232,17 @@ async fn db_editor(State(app): State<Arc<App>>) -> Response {
     reply(crate::mariadb::open_editor(&app.cfg).await.map(|msg| json!({ "done": [msg] })))
 }
 
-/// A planta 2D ao vivo do simulador, que a interface desenha.
-async fn sim_world(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
-    reply(app.sup.sim.world(q.player).await)
+/// A tela do player simulado, que a interface põe no palco.
+async fn sim_screen(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
+    reply(app.sup.sim.screen(q.player).await)
 }
 
-/// Um quadro do mapa desenhado de Los Santos, fundo da planta.
+/// Os botões da vista do player simulado: interfaces, seguir e cidade.
+async fn sim_view(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(view): Json<Value>) -> Response {
+    reply(app.sup.sim.view(q.player, &view).await)
+}
+
+/// Um quadro do mapa desenhado de Los Santos, que a tela do simulador pede.
 async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
     match crate::city_map::tile(zoom, x, y).await {
         Ok(bytes) => ([("content-type", "image/webp")], bytes).into_response(),
@@ -338,6 +343,10 @@ async fn logs(State(app): State<Arc<App>>, Path(source): Path<String>, Query(q):
     if matches!(source, LogSource::Server) && !crate::supervisor::port_open(endpoint).await {
         return reply(Err(anyhow::anyhow!("o servidor em {endpoint} não está rodando")));
     }
+    if q.env == Env::Sim && q.raw == Some(1) && !matches!(source, LogSource::Nui) {
+        let name = if matches!(source, LogSource::Server) { "server" } else { "client" };
+        return reply(game.colored_logs(name, q.since.unwrap_or(0), q.contains.as_deref(), limit).await);
+    }
     reply(game.logs(source, q.since, q.contains.as_deref(), limit).await)
 }
 
@@ -361,7 +370,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/shutdown", post(shutdown))
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
-        .route("/sim/world", get(sim_world))
+        .route("/sim/screen", get(sim_screen))
+        .route("/sim/view", post(sim_view))
         .route("/sim/connect", post(sim_connect))
         .route("/sim/disconnect", post(sim_disconnect))
         .route("/mode/{name}", post(set_mode))

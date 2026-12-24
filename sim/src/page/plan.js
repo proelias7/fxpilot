@@ -1,14 +1,18 @@
-// Desenha o mundo simulado visto de cima: serve de cenário atrás da NUI, de captura do jogo e de planta na
-// janela do fxpilot (ui/src/SimSlot.tsx).
+// Desenha o mundo simulado visto de cima: é o que a janela mostra no lugar da câmera quando se escolhe o mapa.
 
-const COLORS = { ped: '#e8e4dc', player: '#f78135', vehicle: '#6db3f2', object: '#9a8f80', blip: '#ffd166' }
+const COLORS = { ped: '#e8e4dc', player: '#f78135', vehicle: '#4f8fcf', object: '#a8937a', edge: 'rgba(13,15,20,.8)' }
+
+/** Metros de diferença de altura a partir dos quais algo está em outro andar. */
+const STOREY = 2.5
+
+const rgba = ([r, g, b, a], most = 1) => `rgba(${r},${g},${b},${Math.min(most, a / 255)})`
 
 // As fontes da janela do fxpilot; fora dela valem as do sistema.
 const UI = 'Nunito, "Segoe UI", system-ui, sans-serif'
 const MONO = '"Geist Mono", ui-monospace, Consolas, monospace'
 
 // Onde um ponto do mundo cai no mapa desenhado, em pixels do nível 0 (um quadro de 256 px com tudo).
-const CITY = { x: 117.3, y: 172.8, perX: 0.02072, perY: 0.0205, tile: 256, maxZoom: 5, sea: '#0fa8d2' }
+export const CITY = { x: 117.3, y: 172.8, perX: 0.02072, perY: 0.0205, tile: 256, maxZoom: 5, sea: '#0fa8d2' }
 
 // A ilha no mundo, em metros, com uma folga: o resto do quadro é mar.
 const ISLAND = { left: -4000, right: 4700, bottom: -3900, top: 7500 }
@@ -46,8 +50,73 @@ function drawCity(g, tile, X, Y, scale) {
 }
 
 /**
+ * @typedef {[number, number, number, number]} Color
+ * @typedef {{ type: 'ped' | 'vehicle' | 'object', self: boolean, player: boolean, x: number, y: number, z: number, heading: number,
+ *   box: number[], name: string, model: string, plate: string, hidden: boolean, dead: boolean, inside: boolean }} Entity
+ * @typedef {{ kind: 'rect', x: number, y: number, w: number, h: number, color: Color }
+ *   | { kind: 'text', x: number, y: number, text: string, scale: number, align: 'left' | 'center' | 'right', color: Color }} Hud
+ * @typedef {{
+ *   markers: { type: number, x: number, y: number, z: number, w: number, l: number, h: number, heading: number, color: Color }[],
+ *   lines: [number, number, number, number, number, number, Color][],
+ *   areas: { points: number[], rise?: number, color: Color }[],
+ *   labels: { x: number, y: number, z: number, text: string, color: Color }[],
+ *   hud: Hud[], help: string, notices: string[],
+ * }} Drawn
+ * @typedef {{ at: number[], walls: number[], floors: number[] }} Plan
+ * @typedef {{ x: number, y: number, z: number, heading: number, map: boolean, fade: number,
+ *   entities: Entity[], blips: { x: number, y: number, name: string, color: string, radius: number }[], drawn: Drawn, plan?: Plan, scene: import('./scene.js').Scene }} World
+ */
+
+/** Um carro visto de cima, com a frente para cima: o vidro diz para onde ele aponta. */
+function drawVehicle(g, left, top, width, length) {
+  const r = Math.min(width, length) * 0.28
+  g.beginPath()
+  g.roundRect(left, top, width, length, [r * 1.3, r * 1.3, r, r])
+  g.fill()
+  g.stroke()
+  if (width < 7) return
+  g.fillStyle = 'rgba(13,15,20,.55)'
+  g.beginPath()
+  const inset = width * 0.13
+  g.moveTo(left + inset, top + length * 0.3)
+  g.quadraticCurveTo(left + width / 2, top + length * 0.21, left + width - inset, top + length * 0.3)
+  g.lineTo(left + width - inset * 1.7, top + length * 0.41)
+  g.lineTo(left + inset * 1.7, top + length * 0.41)
+  g.closePath()
+  g.fill()
+  g.beginPath()
+  g.roundRect(left + inset * 1.6, top + length * 0.76, width - inset * 3.2, length * 0.08, r * 0.3)
+  g.fill()
+}
+
+/** Uma pessoa vista de cima: ombros, cabeça e o lado para onde olha. */
+function drawPed(g, r, dead) {
+  if (!dead) {
+    const look = g.createRadialGradient(0, 0, r, 0, 0, r * 4.2)
+    look.addColorStop(0, 'rgba(255,255,255,.42)')
+    look.addColorStop(1, 'rgba(255,255,255,0)')
+    const color = g.fillStyle
+    g.fillStyle = look
+    g.beginPath()
+    g.moveTo(0, 0)
+    g.arc(0, 0, r * 4.2, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5)
+    g.closePath()
+    g.fill()
+    g.fillStyle = color
+  }
+  g.beginPath()
+  g.ellipse(0, 0, r * 1.25, r * 0.72, 0, 0, 7)
+  g.fill()
+  g.stroke()
+  g.beginPath()
+  g.arc(0, -r * 0.12, r * 0.6, 0, 7)
+  g.fill()
+  g.stroke()
+}
+
+/**
  * @param {CanvasRenderingContext2D} g
- * @param {{ x: number, y: number, z: number, heading: number, client: number, entities: any[], blips: any[], walls: number[], floors: number[], map: boolean }} world
+ * @param {World} world
  * @param {number} scale pixels por metro
  * @param {{ x: number, y: number }} center ponto do mundo no meio do desenho
  * @param {(zoom: number, x: number, y: number) => ImageBitmap | undefined} [tile] quadros do mapa desenhado de Los Santos, se houver
@@ -67,11 +136,11 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
   const ink = city ? '30,34,40' : '255,255,255'
 
   // De baixo para cima: o chão mais alto cobre o de baixo.
+  const { walls, floors: f } = world.plan ?? { walls: [], floors: [] }
   const floors = []
-  for (let i = 0; i < world.floors.length; i += 7) floors.push(i)
-  floors.sort((a, b) => world.floors[a + 6] - world.floors[b + 6])
+  for (let i = 0; i < f.length; i += 7) floors.push(i)
+  floors.sort((a, b) => f[a + 6] - f[b + 6])
   for (const i of floors) {
-    const f = world.floors
     const rise = Math.max(-6, Math.min(1.2, f[i + 6] - feet))
     g.fillStyle = g.strokeStyle = `hsl(28 9% ${Math.round((city ? 62 : 31) + rise * 3.2)}%)`
     g.beginPath()
@@ -89,9 +158,9 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
   g.lineWidth = Math.max(1.5, scale * 0.08)
   g.lineCap = 'round'
   g.beginPath()
-  for (let i = 0; i < world.walls.length; i += 4) {
-    g.moveTo(X(world.walls[i]), Y(world.walls[i + 1]))
-    g.lineTo(X(world.walls[i + 2]), Y(world.walls[i + 3]))
+  for (let i = 0; i < walls.length; i += 4) {
+    g.moveTo(X(walls[i]), Y(walls[i + 1]))
+    g.lineTo(X(walls[i + 2]), Y(walls[i + 3]))
   }
   g.stroke()
 
@@ -113,12 +182,12 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
   }
 
   const placed = []
-  const label = (text, x, y, color) => {
+  const label = (text, x, y, color, size = 12) => {
     if (!text) return
-    g.font = `600 ${12 * ratio}px ${UI}`
+    g.font = `600 ${size * ratio}px ${UI}`
     const half = g.measureText(text).width / 2
     // Nome em cima de nome (o jogador e o veículo dele): o segundo sobe uma linha.
-    const line = 15 * ratio
+    const line = (size + 3) * ratio
     for (let i = 0; i < placed.length; i++) {
       const other = placed[i]
       if (Math.abs(other.x - x) >= other.half + half || Math.abs(other.y - y) >= line) continue
@@ -135,50 +204,220 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
     g.fillText(text, x, y)
     g.textAlign = 'left'
   }
+  /** Fora do andar do player: mais apagado, com a diferença de altura escrita. */
+  const storey = (z) => {
+    const rise = z - world.z
+    return Math.abs(rise) < STOREY ? '' : `${rise > 0 ? '▲' : '▼'} ${Math.abs(rise).toFixed(0)} m`
+  }
   // Vista de longe, a cidade inteira cabe na tela: só o essencial tem nome.
   const far = scale < 0.4 * ratio
-  for (const blip of world.blips) {
-    g.strokeStyle = COLORS.blip
-    g.lineWidth = 2 * ratio
+  const close = scale >= 4 * ratio
+  const inView = (x, y, margin) => x > -margin && y > -margin && x < width + margin && y < height + margin
+
+  for (const { x, y, radius, color } of world.blips) {
+    if (!radius) continue
     g.beginPath()
-    g.arc(X(blip.x), Y(blip.y), (far ? 4 : 6) * ratio, 0, 7)
-    g.fillStyle = 'rgba(12,13,16,.7)'
+    g.arc(X(x), Y(y), radius * scale, 0, 7)
+    g.globalAlpha = 0.16
+    g.fillStyle = color
     g.fill()
+    g.globalAlpha = 0.6
+    g.strokeStyle = color
+    g.lineWidth = 1.5 * ratio
     g.stroke()
-    if (!far) label(blip.name, X(blip.x), Y(blip.y) - 11 * ratio, COLORS.blip)
+    g.globalAlpha = 1
   }
+
+  const { markers, lines, areas, labels } = world.drawn
+  for (const { points, color } of areas) {
+    g.beginPath()
+    for (let i = 0; i < points.length; i += 3) g.lineTo(X(points[i]), Y(points[i + 1]))
+    g.closePath()
+    g.fillStyle = rgba(color, 0.5)
+    g.fill()
+  }
+  g.lineWidth = 1.5 * ratio
+  for (const [x1, y1, , x2, y2, , color] of lines) {
+    g.strokeStyle = rgba(color)
+    g.beginPath()
+    g.moveTo(X(x1), Y(y1))
+    g.lineTo(X(x2), Y(y2))
+    g.stroke()
+  }
+  if (!far) {
+    for (const marker of markers) {
+      const [x, y] = [X(marker.x), Y(marker.y)]
+      // O tamanho do marker é o diâmetro, menos no da esfera, em que é o raio.
+      const k = marker.type === 28 ? 1 : 0.5
+      const [w, l] = [Math.max(3 * ratio, marker.w * k * scale), Math.max(3 * ratio, marker.l * k * scale)]
+      if (!inView(x, y, Math.max(w, l))) continue
+      const [r, green, b] = marker.color
+      const faint = storey(marker.z) === '' ? 1 : 0.4
+      g.beginPath()
+      g.ellipse(x, y, w, l, (-marker.heading * Math.PI) / 180, 0, 7)
+      g.fillStyle = `rgba(${r},${green},${b},${0.28 * faint})`
+      g.fill()
+      g.strokeStyle = `rgba(${r},${green},${b},${0.95 * faint})`
+      g.lineWidth = 2 * ratio
+      g.stroke()
+    }
+  }
+
   for (const entity of world.entities) {
+    // O que um script escondeu não se vê no jogo; o player sempre se vê aqui.
+    if (entity.hidden && !entity.self) continue
     const [x, y] = [X(entity.x), Y(entity.y)]
-    const [w, l] = entity.type === 'vehicle' ? [2, 4.6] : entity.type === 'object' ? [0.6, 0.6] : [0.7, 0.7]
+    const [x0, y0, , x1, y1] = entity.box
+    const reach = Math.max(x1 - x0, y1 - y0) * scale
+    if (!inView(x, y, reach + 40 * ratio)) continue
+    const height = entity.self ? '' : storey(entity.z)
     g.save()
+    g.globalAlpha = (height === '' ? 1 : 0.4) * (entity.hidden ? 0.5 : 1)
     g.translate(x, y)
     g.rotate((-entity.heading * Math.PI) / 180)
-    g.fillStyle = COLORS[entity.type]
+    g.fillStyle = entity.self ? COLORS.player : COLORS[entity.type]
+    g.strokeStyle = COLORS.edge
+    g.lineWidth = 1.2 * ratio
+    let top = 8 * ratio
     if (entity.type === 'ped') {
-      const r = Math.max(5 * ratio, 0.45 * scale)
-      if (entity.self) g.fillStyle = COLORS.player
-      g.beginPath()
-      g.moveTo(0, -r * 1.5)
-      g.lineTo(r, r)
-      g.lineTo(0, r * 0.5)
-      g.lineTo(-r, r)
-      g.closePath()
-      g.fill()
-    } else g.fillRect((-w / 2) * scale, (-l / 2) * scale, Math.max(4 * ratio, w * scale), Math.max(4 * ratio, l * scale))
+      const r = Math.max(5 * ratio, 0.4 * scale)
+      if (entity.inside) {
+        g.beginPath()
+        g.arc(0, 0, r * 0.7, 0, 7)
+        g.fill()
+        g.stroke()
+      } else drawPed(g, r, entity.dead)
+      top = r * 1.5
+    } else {
+      // Do tamanho de verdade; de longe, o mínimo para ainda ser visto.
+      const least = entity.type === 'vehicle' ? 5 * ratio : 3 * ratio
+      const [w, l] = [Math.max(least, (x1 - x0) * scale), Math.max(least, (y1 - y0) * scale)]
+      const [left, front] = [((x0 + x1) / 2) * scale - w / 2, (-(y0 + y1) / 2) * scale - l / 2]
+      if (entity.type === 'vehicle') drawVehicle(g, left, front, w, l)
+      else {
+        g.fillRect(left, front, w, l)
+        g.strokeRect(left, front, w, l)
+      }
+      const turn = (entity.heading * Math.PI) / 180
+      top = (Math.abs(Math.cos(turn)) * l + Math.abs(Math.sin(turn)) * w) / 2
+    }
     g.restore()
-    if (!far || entity.type === 'ped') label(entity.name, x, y - Math.max(12 * ratio, scale * 1.1), entity.self ? COLORS.player : '#fff')
+    if (far && !entity.player) continue
+    const what = entity.type === 'ped' ? entity.name : close ? [entity.model, entity.plate].filter(Boolean).join(' · ') : ''
+    const color = entity.self ? COLORS.player : entity.type === 'object' ? '#d9ccba' : '#fff'
+    label([entity.dead ? '✕' : '', what, what || entity.type === 'vehicle' ? height : ''].filter(Boolean).join(' '), x, y - top - 5 * ratio, color, entity.type === 'object' ? 10 : 12)
+  }
+
+  for (const blip of world.blips) {
+    const [x, y] = [X(blip.x), Y(blip.y)]
+    if (blip.radius || !inView(x, y, 60 * ratio)) continue
+    g.strokeStyle = 'rgba(13,15,20,.85)'
+    g.lineWidth = 2 * ratio
+    g.beginPath()
+    g.arc(x, y, (far ? 3.5 : 5) * ratio, 0, 7)
+    g.fillStyle = blip.color
+    g.stroke()
+    g.fill()
+    if (!far) label(blip.name, x, y - 10 * ratio, blip.color)
+  }
+
+  if (close) {
+    for (const { x, y, z, text, color } of labels) {
+      if (!inView(X(x), Y(y), 100 * ratio) || Math.abs(z - world.z) > 6) continue
+      const rows = text.split('\n')
+      rows.forEach((row, i) => label(row, X(x), Y(y) + (i - rows.length + 1) * 15 * ratio, rgba(color)))
+    }
   }
 }
 
-/** A posição do jogador num cartão no canto, para as capturas. A janela do fxpilot mostra a dela em HTML. */
-export function drawStatus(g, world) {
+/** Um cartão de texto; devolve a altura dele. */
+function drawCard(g, text, x, y, size, most) {
+  g.font = `500 ${size}px ${UI}`
+  const rows = []
+  for (const line of text.split('\n')) {
+    let row = ''
+    for (const word of line.split(' ')) {
+      const next = row === '' ? word : `${row} ${word}`
+      if (row !== '' && g.measureText(next).width > most) {
+        rows.push(row)
+        row = word
+      } else row = next
+    }
+    rows.push(row)
+  }
+  const pad = size * 0.75
+  const width = Math.max(...rows.map((row) => g.measureText(row).width)) + pad * 2
+  const height = rows.length * size * 1.35 + pad * 1.4
+  const left = x
+  g.fillStyle = 'rgba(13,15,20,.86)'
+  g.beginPath()
+  g.roundRect(left, y, width, height, size * 0.5)
+  g.fill()
+  g.fillStyle = '#fff'
+  rows.forEach((row, i) => g.fillText(row, left + pad, y + pad * 0.7 + size * (1.02 + i * 1.35)))
+  return height
+}
+
+/**
+ * O que os scripts desenham na tela pelo jogo, e não por NUI: menus, textos, ajuda e avisos.
+ * @param {CanvasRenderingContext2D} g
+ * @param {World} world
+ * @param {{ x: number, y: number, width: number, height: number }} screen onde fica a tela simulada
+ */
+export function drawHud(g, world, screen) {
+  const { hud, help, notices } = world.drawn
+  const at = (x, y) => [screen.x + x * screen.width, screen.y + y * screen.height]
+  g.save()
+  g.beginPath()
+  g.rect(screen.x, screen.y, screen.width, screen.height)
+  g.clip()
+  if (world.fade > 0) {
+    g.fillStyle = `rgba(0,0,0,${world.fade * 0.75})`
+    g.fillRect(screen.x, screen.y, screen.width, screen.height)
+  }
+  for (const item of hud) {
+    const [x, y] = at(item.x, item.y)
+    g.fillStyle = rgba(item.color)
+    if (item.kind === 'rect') {
+      g.fillRect(x, y, item.w * screen.width, item.h * screen.height)
+      continue
+    }
+    // Na escala 1 uma linha do jogo tem uns 5,4% da altura da tela.
+    const size = Math.max(7, item.scale * 0.046 * screen.height)
+    g.font = `600 ${size}px ${UI}`
+    g.textAlign = item.align
+    g.lineWidth = size * 0.12
+    g.strokeStyle = 'rgba(0,0,0,.6)'
+    item.text.split('\n').forEach((row, i) => {
+      g.strokeText(row, x, y + size * (1.05 + i * 1.25))
+      g.fillText(row, x, y + size * (1.05 + i * 1.25))
+    })
+    g.textAlign = 'left'
+  }
+  const size = Math.max(11, screen.height * 0.019)
+  const gap = size * 0.7
+  if (help) drawCard(g, help, screen.x + gap, screen.y + gap, size, screen.width * 0.28)
+  let y = screen.y + screen.height - gap
+  for (const text of [...notices].reverse()) {
+    // De baixo para cima, como no jogo: mede fora da tela antes de pôr no lugar.
+    const height = drawCard(g, text, -9999, 0, size, screen.width * 0.24)
+    y -= height
+    drawCard(g, text, screen.x + gap, y, size, screen.width * 0.24)
+    y -= gap * 0.6
+  }
+  g.restore()
+}
+
+/** A posição do jogador e um aviso num cartão no canto, para as capturas. A janela do fxpilot mostra a posição na barra de cima. */
+export function drawStatus(g, world, note) {
   const parts = [
     ['X', world.x.toFixed(2)],
     ['Y', world.y.toFixed(2)],
     ['Z', world.z.toFixed(2)],
     ['H', `${world.heading.toFixed(0)}°`],
   ].flatMap(([name, value]) => [[name, '#98a2a6', 6], [value, '#eef1ef', 16]])
-  parts.push([world.map ? 'simulated' : 'simulated, no collision here', COLORS.player, 0])
+  parts.push([world.map ? 'simulated' : 'simulated, no collision here', COLORS.player, note ? 16 : 0])
+  if (note) parts.push([note, '#98a2a6', 0])
   g.font = `12px ${MONO}`
   const width = parts.reduce((sum, [text, , gap]) => sum + g.measureText(text).width + gap, 0)
   g.beginPath()

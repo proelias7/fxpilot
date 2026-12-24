@@ -1,6 +1,6 @@
-//! O mapa desenhado de Los Santos, fundo da planta do simulador na interface.
+//! O mapa desenhado de Los Santos, o chão do simulador na interface.
 //! Os quadros não vêm no fxpilot (a arte é da Rockstar): cada um é baixado no primeiro uso e fica em
-//! `~/.fxpilot/map`. Sem internet a planta continua funcionando, só que sem o fundo.
+//! `~/.fxpilot/map`. Sem internet o simulador continua funcionando, só que com o chão liso.
 
 use crate::agents::home_dir;
 use crate::proc::NoWindow;

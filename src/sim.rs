@@ -114,9 +114,15 @@ impl Simulator {
         }
     }
 
-    /// O que está em volta do player, para a planta 2D da interface; null se ele não entrou.
-    pub async fn world(&self, player: Player) -> Result<Value> {
-        self.bridge()?.sim("world", &json!({ "player": player.number(), "radius": 200 })).await
+    /// A tela do player, para a interface pôr no palco: a janela dela, onde ele está e como a vista ficou; null se
+    /// ele não entrou.
+    pub async fn screen(&self, player: Player) -> Result<Value> {
+        self.bridge()?.sim("screen", &json!({ "player": player.number() })).await
+    }
+
+    /// Uma escolha dos botões da interface para a vista do player.
+    pub async fn view(&self, player: Player, view: &Value) -> Result<Value> {
+        self.bridge()?.sim("view", &json!({ "player": player.number(), "view": view })).await
     }
 
     pub async fn connect(&self, player: Player) -> Result<Value> {
@@ -143,7 +149,10 @@ impl Simulator {
             "token": cfg.token()?,
             "listen": cfg.sim.listen,
             "devtools": Player::ALL.map(|p| cfg.sim_port(p)),
+            // A janela em que a interface mostra o player; sem o fxpilot-ui, um navegador sem janela.
+            "app": if cfg!(windows) { crate::ui::find(cfg).ok() } else { None },
             "browser": cfg.sim.browser,
+            "daemon": cfg.daemon.listen,
             "work": cfg.dir.join(".sim"),
         }))
     }

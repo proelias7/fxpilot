@@ -1,46 +1,40 @@
 import { useEffect, useRef, useState } from "react";
-import { drawWorld, wholeCity } from "../../sim/src/page/plan.js";
-import { cityTile, forgetWanted } from "./cityMap";
-import { Player, World, getSimWorld, joinSim } from "./api";
+import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, setSimView, undockScreen } from "./api";
 
-/** Pixels por metro ao entrar: o tamanho real do desenho da cidade no nível mais detalhado, onde ele é nítido. */
-const START = 0.66;
-/** Mais perto que o dobro disso o desenho vira borrão; com a colisão do lugar, há o que ver de perto. */
-const CLOSEST = 1.3;
-const CLOSEST_WITH_MAP = 40;
-/** Até onde o meio da planta pode ir ao arrastar: a ilha e Cayo Perico. */
-const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 };
+/** O maior 16:9 que cabe na área, em pixels da tela. */
+function rectOf(area: HTMLElement): Rect {
+  const r = area.getBoundingClientRect();
+  const width = Math.min(r.width, (r.height * 16) / 9);
+  const height = (width * 9) / 16;
+  const k = window.devicePixelRatio;
+  const [left, top] = [r.left + (r.width - width) / 2, r.top + (r.height - height) / 2];
+  return { x: Math.round(left * k), y: Math.round(top * k), width: Math.round(width * k), height: Math.round(height * k) };
+}
 
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
-
-/** Lugar do simulador no palco: a planta 2D ao vivo do que está em volta do jogador simulado. */
+/**
+ * Lugar do simulador no palco. A tela do jogador é uma janela do próprio simulador, com as NUIs de verdade sobre o
+ * mundo dele (sim/src/page/root.js): aqui ela só ganha lugar, e o mouse e o teclado vão do Windows direto para ela.
+ */
 export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text: string, error: boolean) => void }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const areaRef = useRef<HTMLDivElement>(null);
   const [player, setPlayer] = useState<Player>(1);
-  const [follow, setFollow] = useState(true);
   // undefined = ainda não respondeu; null = o jogador não entrou.
-  const [read, setWorld] = useState<World | null | undefined>(undefined);
-  // Parado, o último lugar lido não vale mais.
-  const world = up ? read : null;
-  // Pixels por metro e o ponto do mundo no meio da planta (solta do jogador ao arrastar).
-  const [wanted, setWanted] = useState(START);
-  const [center, setCenter] = useState<{ x: number; y: number } | null>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
-
-  // De longe, até a ilha inteira caber. O limite de perto muda com o lugar, então vale na hora de desenhar.
-  const min = size.height ? wholeCity(size.width, size.height).scale : 0.02;
-  const scale = clamp(wanted, min, world?.map ? CLOSEST_WITH_MAP : CLOSEST);
-  const scaleRef = useRef(scale);
-  scaleRef.current = scale;
-
-  // Muda quando chega um quadro do mapa: redesenha sem esperar o próximo estado do mundo.
-  const [tiles, setTiles] = useState(0);
+  const [read, setScreen] = useState<SimScreen | null | undefined>(undefined);
+  // Parado, a última leitura não vale mais.
+  const screen = up ? read : null;
+  const hosted = screen?.window ?? null;
   const [joining, setJoining] = useState(false);
+  // Quem clicou para entrar quer jogar: a tela já recebe o teclado. Quando é o agente que entra, ele fica onde está.
+  const keyboard = useRef(false);
+  const placeRef = useRef(() => {});
+
   const join = async () => {
     setJoining(true);
+    keyboard.current = true;
     try {
       await joinSim(player);
     } catch (e) {
+      keyboard.current = false;
       onNotice(String((e as Error).message ?? e), true);
     } finally {
       setJoining(false);
@@ -51,13 +45,14 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
     if (!up) return;
     let live = true;
     let timer = 0;
-    setWorld(undefined);
+    setScreen(undefined);
     const tick = async () => {
-      // O aviso de daemon fora do ar já vem do status.
-      const next = await getSimWorld(player).catch(() => undefined);
+      // Minimizada, ninguém vê: sem pergunta, a tela para de desenhar o mundo. O aviso de daemon fora do ar já vem do status.
+      const next = document.hidden ? undefined : await getSimScreen(player).catch(() => undefined);
       if (!live) return;
-      if (next !== undefined) setWorld(next);
-      timer = window.setTimeout(tick, next ? 200 : 1000);
+      if (next !== undefined) setScreen(next);
+      placeRef.current();
+      timer = window.setTimeout(tick, next ? 150 : 1000);
     };
     void tick();
     return () => {
@@ -67,68 +62,41 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
   }, [player, up]);
 
   useEffect(() => {
-    const canvas = canvasRef.current!;
-    const observer = new ResizeObserver(() => setSize({ width: canvas.clientWidth, height: canvas.clientHeight }));
-    observer.observe(canvas);
-    // O React registra onWheel como passivo, e a página rolaria junto.
-    const zoom = (event: WheelEvent) => {
-      event.preventDefault();
-      // A partir do que está na tela: passar do limite não acumula.
-      scaleRef.current *= Math.exp(-event.deltaY / 500);
-      setWanted(scaleRef.current);
-    };
-    canvas.addEventListener("wheel", zoom, { passive: false });
-    return () => {
-      observer.disconnect();
-      canvas.removeEventListener("wheel", zoom);
-    };
-  }, []);
-
-  useEffect(() => {
-    const canvas = canvasRef.current!;
-    const k = window.devicePixelRatio;
-    canvas.width = size.width * k;
-    canvas.height = size.height * k;
-    if (!world) return;
-    forgetWanted();
-    drawWorld(canvas.getContext("2d")!, world, scale * k, (!follow && center) || world, (zoom, x, y) => cityTile(zoom, x, y, () => setTiles((n) => n + 1)), k);
-  }, [world, scale, center, follow, size, tiles]);
-
-  const showCity = () => {
-    const { x, y, scale } = wholeCity(size.width, size.height);
-    setFollow(false);
-    setCenter({ x, y });
-    setWanted(scale);
-  };
-
-  const toggleFollow = () => {
-    setFollow(!follow);
-    // Voltando da cidade inteira, o jogador seria só um ponto.
-    if (!follow && scale < 0.3) setWanted(START);
-  };
-
-  const drag = (event: React.PointerEvent) => {
-    if (!event.buttons || !world) return;
-    const from = (!follow && center) || world;
-    setFollow(false);
-    setCenter({
-      x: clamp(from.x - event.movementX / scale, EDGE.left, EDGE.right),
-      y: clamp(from.y + event.movementY / scale, EDGE.bottom, EDGE.top),
+    if (!inTauri || hosted === null) return;
+    const area = areaRef.current!;
+    let last = "";
+    const place = (placeRef.current = () => {
+      const rect = rectOf(area);
+      if (JSON.stringify(rect) === last || rect.width < 1) return;
+      last = JSON.stringify(rect);
+      dockScreen(hosted, rect, keyboard.current).catch(() => (last = ""));
+      keyboard.current = false;
     });
-  };
+    place();
+    void setSimView(player, { ratio: window.devicePixelRatio }).catch(() => {});
+    const observer = new ResizeObserver(place);
+    observer.observe(area);
+    return () => {
+      placeRef.current = () => {};
+      observer.disconnect();
+      void undockScreen(hosted);
+    };
+  }, [hosted, player]);
 
-  const place = world && `${[world.x, world.y, world.z].map((n) => n.toFixed(2)).join(", ")}, ${world.heading.toFixed(0)}°`;
+  const choose = (view: Partial<SimView> & { city?: true }) => void setSimView(player, view).catch((e) => onNotice(String(e.message ?? e), true));
+  const place = screen && `${[screen.x, screen.y, screen.z].map((n) => n.toFixed(2)).join(", ")}, ${screen.heading.toFixed(0)}°`;
+  const { interfaces = true, follow = true } = screen?.view ?? {};
 
   return (
-    <section className="slot" aria-label="Simulator" data-docked={world ? "" : undefined}>
+    <section className="slot" aria-label="Simulator" data-docked={screen ? "" : undefined}>
       <header className="slot-bar sim-bar">
         <span className="slot-name">Simulator</span>
-        {world && (
+        {screen && (
           <span className="sim-place">
             <span className="sim-coords" title={`Player position (x, y, z, heading): ${place}`}>
               {place}
             </span>
-            {!world.map && (
+            {!screen.map && (
               <span
                 className="sim-unknown"
                 role="img"
@@ -136,6 +104,11 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
                 title="No collision here: no resource brings a readable map for this place, so walls and floors are unknown"
               />
             )}
+          </span>
+        )}
+        {screen && hosted !== null && (
+          <span className="sim-keys" data-on={screen.playing || undefined}>
+            {screen.playing ? "Keyboard on" : "Click the view to play"}
           </span>
         )}
         <span className="sim-tools">
@@ -147,32 +120,35 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
             ))}
           </span>
           <span role="group" aria-label="View">
-            <button aria-pressed={follow} onClick={toggleFollow} disabled={!world} title="Keep the player in the middle of the plan">
-              Follow
+            <button aria-pressed={interfaces} onClick={() => choose({ interfaces: !interfaces })} disabled={!screen} title="Show the script interfaces over the view">
+              Interfaces
             </button>
-            <button onClick={showCity} disabled={!world} title="Show the whole map">
+            <button aria-pressed={follow} onClick={() => choose({ follow: true })} disabled={!screen} title="See the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer">
+              Camera
+            </button>
+            <button aria-pressed={!follow} onClick={() => choose({ follow: false })} disabled={!screen} title="See the player from above, on the map. Drag to move it, scroll to zoom">
+              Map
+            </button>
+            <button onClick={() => choose({ city: true })} disabled={!screen} title="Show the whole map">
               City
             </button>
           </span>
         </span>
       </header>
-      <div className="slot-area sim-area">
-        <canvas
-          ref={canvasRef}
-          hidden={!world}
-          role="img"
-          aria-label="2D plan of the simulated world around the player"
-          title="Drag to move, scroll to zoom"
-          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-          onPointerMove={drag}
-        />
-        {world === null && (
+      <div ref={areaRef} className="slot-area">
+        {screen === null && (
           <div className="stage-empty">
             <h2>{up ? `Player ${player} is not in the simulator` : "Simulator stopped"}</h2>
             <p>Your scripts run here without FiveM, on a copy of your database. The agent starts it when a test needs it.</p>
             <button className="btn primary" onClick={join} disabled={joining}>
               {joining ? "Joining…" : `Join as player ${player}`}
             </button>
+          </div>
+        )}
+        {screen && hosted === null && (
+          <div className="stage-empty">
+            <h2>Player {player} has no window to show</h2>
+            <p>The interfaces could not open in a window, so only the agent can use them. The simulator log says why. Stop and start the simulator to try again.</p>
           </div>
         )}
       </div>

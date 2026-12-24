@@ -16,6 +16,7 @@
   --up: #5fd39a;
   --down: #667075;
   --error: #ff7b8a;
+  --warning: #f0d28f;
   --error-ground: rgba(255, 123, 138, 0.12);
   --radius: 14px;
 
@@ -409,27 +410,8 @@ button:disabled {
   text-decoration: none;
 }
 
-/* Planta 2D do simulador: ocupa o lugar todo, sem os 16:9 do game. */
-.sim-area {
-  position: relative;
-  overflow: hidden;
-}
-
-.sim-area canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  cursor: grab;
-  touch-action: none;
-}
-
-.sim-area canvas[hidden] {
-  display: block;
-  visibility: hidden;
-}
-
-/* Tudo do simulador numa linha fina: nada fica por cima da planta. */
+/* Planta 2D do simulador: ocupa o lugar todo, e as NUIs ficam no meio, em 16:9. */
+/* Tudo do simulador numa linha fina: nada pode ficar por cima da janela dele. */
 .sim-bar {
   height: 24px;
   gap: 12px;
@@ -460,6 +442,15 @@ button:disabled {
   width: 14px;
   height: 14px;
   background: radial-gradient(circle, var(--accent) 2.5px, transparent 3px);
+}
+
+.sim-keys {
+  flex: none;
+  color: var(--muted);
+}
+
+.sim-keys[data-on] {
+  color: var(--accent);
 }
 
 .sim-tools,
@@ -953,10 +944,20 @@ html[data-view] #root {
 .line {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  tab-size: 4;
 }
 
-.line[data-error] {
+.line[data-tone="error"] {
   color: var(--error);
+}
+
+.line[data-tone="warning"] {
+  color: var(--warning);
+}
+
+.line[data-art] {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  line-height: 1.17;
 }
 
 .log-empty {

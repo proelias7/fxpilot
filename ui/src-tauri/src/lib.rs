@@ -1,5 +1,7 @@
 //! Backend da janela do fxpilot: entrega à interface o endereço do daemon e encaixa a janela do game.
 
+mod screen;
+
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::net::{SocketAddr, TcpStream};
@@ -776,6 +778,37 @@ fn undock_game(app: AppHandle, player: Player) {
     restore(&app, player);
 }
 
+/// As telas do simulador que estão no palco: uma por jogador.
+#[derive(Default)]
+struct Screens(Mutex<Vec<isize>>);
+
+/// Encaixa a tela de um jogador simulado (`rect` a partir da área interna, em pixels físicos).
+#[tauri::command]
+fn dock_screen(window: WebviewWindow, screens: State<Screens>, screen: isize, rect: Rect, focus: bool) -> Result<(), String> {
+    let app = HWND(window.hwnd().map_err(|e| e.to_string())?.0 as *mut _);
+    // Com outra janela em uso, o teclado fica nela.
+    let focus = focus && unsafe { GetForegroundWindow() } == app;
+    screen::dock(app, HWND(screen as *mut _), [rect.x, rect.y, rect.width, rect.height], focus)?;
+    let mut docked = screens.0.lock().unwrap();
+    if !docked.contains(&screen) {
+        docked.push(screen);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn undock_screen(screens: State<Screens>, screen: isize) {
+    screens.0.lock().unwrap().retain(|s| *s != screen);
+    screen::undock(HWND(screen as *mut _));
+}
+
+/// Solta todas as telas: como filhas da janela, morreriam com ela.
+fn undock_screens(app: &AppHandle) {
+    for screen in std::mem::take(&mut *app.state::<Screens>().0.lock().unwrap()) {
+        screen::undock(HWND(screen as *mut _));
+    }
+}
+
 /// Reabre a interface depois de uma atualização. A interface pede `/shutdown` ao daemon antes, para a
 /// nova janela subir o daemon pelo fxpilot.exe novo.
 #[tauri::command]
@@ -804,6 +837,7 @@ async fn restart_app(app: AppHandle) -> Result<(), String> {
                 for player in Player::ALL {
                     restore(&main, player);
                 }
+                undock_screens(&main);
                 main.exit(0);
             })
             .map_err(|e| e.to_string())
@@ -832,10 +866,18 @@ fn wait_daemon_exit() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some((profile, browser_args)) = screen::requested() {
+        // Sem console: o simulador lê o motivo e abre o navegador dele.
+        return screen::run(profile, &browser_args).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1)
+        });
+    }
     tauri::Builder::default()
         .manage(Dock::new())
         .manage(Preview::new())
         .manage(Drawing::default())
+        .manage(Screens::default())
         .manage(ActionsReady::default())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -852,6 +894,8 @@ pub fn run() {
             preview_game,
             dock_game,
             undock_game,
+            dock_screen,
+            undock_screen,
             control_game,
             open_actions,
             actions_ready,
@@ -880,6 +924,7 @@ pub fn run() {
                 for player in Player::ALL {
                     restore(window.app_handle(), player);
                 }
+                undock_screens(window.app_handle());
                 for label in ["draw", actions_label(Player::One), actions_label(Player::Two)] {
                     if let Some(overlay) = window.app_handle().get_webview_window(label) {
                         let _ = overlay.destroy();

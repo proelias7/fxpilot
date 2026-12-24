@@ -1,28 +1,67 @@
-// A página raiz da NUI simulada: um iframe por resource, como no FiveM, sobre a planta do mundo.
+// A página raiz da NUI simulada: um iframe por resource, como no FiveM, sobre o mundo em volta do player. É a tela
+// que a janela do fxpilot mostra e em que o agente clica: o mouse e o teclado chegam direto a ela.
+
+import { paintGround } from './ground.js'
+import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
+import { captionOf, drawScene } from './scene.js'
+import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
+
+/** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/drawn.ts. */
+const WIDTH = 1920
+const HEIGHT = 1080
+/** Pixels por metro numa tela de 1920: ao entrar, a vista tem uns 100 m de largura. */
+const START = 20
+const CLOSEST = 80
+/** Graus que a câmera gira por pixel arrastado. */
+const TURN = 0.2
+/** Até onde o meio da vista vai ao arrastar: a ilha e Cayo Perico. */
+const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 }
+/** Entre um desenho do mundo e o próximo: as NUIs dividem o processo com ele. */
+const PACE = 30
 
 const canvas = document.querySelector('canvas')
+const g = canvas.getContext('2d')
 const frames = new Map()
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
+const nextFrame = () => new Promise((done) => requestAnimationFrame(done))
+const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 
-function __sim(events) {
+/** O que a janela do fxpilot escolheu ver: `follow` é a câmera do player. As capturas do agente mostram sempre ela e as NUIs. */
+const view = { interfaces: true, follow: true }
+/** O ponto no meio do mapa; sem um, ele acompanha o player. */
+let center
+let zoom = START
+/** Pixels da tela por pixel de CSS na janela do fxpilot, para os textos do mundo. */
+let ratio = 1
+let world
+let plan
+/** O mundo como veio, para não desenhar de novo o que não mudou. */
+let last = ''
+let painted = ''
+let repaints = 0
+let watched = false
+let shooting = false
+/** Muda quando chega um quadro do mapa. */
+let version = 0
+
+/** O que a página conta ao simulador (Screen em sim/src/browser.ts). */
+const tell = (message) => window.__fxpilot(JSON.stringify(message))
+
+function resize() {
+  canvas.width = innerWidth
+  canvas.height = innerHeight
+  document.documentElement.style.setProperty('--fit', String(innerWidth / WIDTH))
+  if (world && !shooting) paint(false)
+}
+
+window.__sim = (events) => {
   for (const event of events) {
     const frame = frames.get(event.name)
-    if (event.type === 'create') {
-      frame?.element.remove()
-      const element = document.createElement('iframe')
-      element.name = event.name
-      element.allow = 'autoplay; clipboard-read; clipboard-write'
-      const created = { element, waiting: [] }
-      frames.set(event.name, created)
-      // No jogo a página já carregou quando os scripts falam com ela; aqui a mensagem espera.
-      element.addEventListener('load', () => {
-        for (const json of created.waiting ?? []) element.contentWindow.postMessage(JSON.parse(json), '*')
-        created.waiting = undefined
-      })
-      element.src = event.url
-      document.body.append(element)
-    } else if (frame === undefined) {
-      continue
-    } else if (event.type === 'destroy') {
+    if (event.type === 'create') create(event)
+    else if (event.type === 'watch') watch(event.on)
+    else if (event.type === 'view') change(event)
+    else if (frame === undefined) continue
+    else if (event.type === 'destroy') {
       frame.element.remove()
       frames.delete(event.name)
     } else if (event.type === 'message') {
@@ -34,24 +73,146 @@ function __sim(events) {
         // Por z-index: mover o iframe no documento o recarregaria.
         for (const other of frames.values()) other.element.style.zIndex = other === frame ? '1' : ''
         frame.element.focus()
+      } else if (document.activeElement === frame.element) {
+        // O teclado volta a ser do jogo.
+        frame.element.blur()
+        window.focus()
       }
     } else if (event.type === 'zIndex') frame.element.style.zIndex = String(event.zIndex)
   }
 }
 
-async function draw() {
-  const world = await (await fetch('world.json')).json()
-  const g = canvas.getContext('2d')
-  drawWorld(g, world, 14)
-  drawStatus(g, world)
+function create({ name, url }) {
+  frames.get(name)?.element.remove()
+  const element = document.createElement('iframe')
+  element.name = name
+  element.allow = 'autoplay; clipboard-read; clipboard-write'
+  const created = { element, waiting: [] }
+  frames.set(name, created)
+  // No jogo a página já carregou quando os scripts falam com ela; aqui a mensagem espera.
+  element.addEventListener('load', () => {
+    for (const json of created.waiting ?? []) element.contentWindow.postMessage(JSON.parse(json), '*')
+    created.waiting = undefined
+  })
+  element.src = url
+  document.body.append(element)
 }
 
-/** JPEG do cenário, sem a NUI. */
-async function __picture() {
-  await draw()
-  return canvas.toDataURL('image/jpeg', 0.8)
+const tile = (x, y, z) => cityTile(x, y, z, () => version++)
+const pixels = (x, y, z) => cityPixels(x, y, z, () => version++)
+
+/** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
+async function read(camera) {
+  const known = plan ? `&known=${plan.at.join()}` : ''
+  last = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${known}${camera ? '' : '&above'}`)).text()
+  world = JSON.parse(last)
+  // As paredes só vêm de novo quando o player se afasta delas.
+  world.plan = plan = world.plan ?? plan
 }
 
-// Fundo da captura da NUI: não precisa acompanhar cada passo.
-setInterval(() => void draw().catch(() => {}), 1000)
-void draw().catch(() => {})
+/** Desenha o último mundo lido. `shot`: para uma captura, que não depende de como a janela está. */
+function paint(shot) {
+  const filmed = shot || view.follow
+  const key = [last, version, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
+  repaints = key === painted ? repaints + 1 : 0
+  painted = key
+  // A segunda vez da mesma cena é a que sai com o chão nítido (ground.js); depois dela não há o que mudar.
+  if (repaints > 1) return
+  const fit = canvas.width / WIDTH
+  const text = shot ? 1 : ratio
+  forgetWanted()
+  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version), text)
+  else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
+  if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height })
+  if (shot) drawStatus(g, world, captionOf(world.scene))
+  // A câmera é do script: o mouse não a gira.
+  canvas.classList.toggle('still', filmed && !world.scene.game)
+}
+
+async function watch(on) {
+  if (watched === on) return
+  watched = on
+  while (watched) {
+    const start = performance.now()
+    if (!shooting) {
+      try {
+        await read(view.follow)
+        if (!shooting) paint(false)
+      } catch (error) {
+        // O simulador está saindo.
+        console.debug(error)
+        await wait(500)
+      }
+    }
+    await wait(PACE - (performance.now() - start))
+    await nextFrame()
+  }
+}
+
+/** Uma escolha dos botões da janela. */
+function change({ interfaces, follow, city, ratio: scale }) {
+  if (scale > 0) ratio = scale
+  if (interfaces !== undefined) view.interfaces = interfaces
+  if (follow !== undefined) {
+    view.follow = follow
+    center = undefined
+    // Voltando da cidade inteira, o player seria só um ponto.
+    if (zoom < 2) zoom = START
+  }
+  if (city) {
+    view.follow = false
+    ;({ scale: zoom, ...center } = wholeCity(WIDTH, HEIGHT))
+  }
+  document.body.classList.toggle('bare', !view.interfaces)
+  tell({ type: 'view', view })
+}
+
+canvas.addEventListener('pointerdown', (event) => canvas.setPointerCapture(event.pointerId))
+canvas.addEventListener('pointermove', ({ buttons, movementX, movementY }) => {
+  if (!buttons || !world) return
+  const fit = canvas.width / WIDTH
+  if (view.follow) {
+    if (world.scene.game) tell({ type: 'look', right: (movementX / fit) * TURN, down: (movementY / fit) * TURN, zoom: 1 })
+    return
+  }
+  const { x, y } = center ?? world
+  center = {
+    x: clamp(x - movementX / (zoom * fit), EDGE.left, EDGE.right),
+    y: clamp(y + movementY / (zoom * fit), EDGE.bottom, EDGE.top),
+  }
+})
+canvas.addEventListener('wheel', (event) => {
+  event.preventDefault()
+  if (view.follow) return tell({ type: 'look', right: 0, down: 0, zoom: Math.exp(event.deltaY / 800) })
+  // De longe, até a ilha inteira caber.
+  zoom = clamp(zoom * Math.exp(-event.deltaY / 500), wholeCity(WIDTH, HEIGHT).scale, CLOSEST)
+}, { passive: false })
+// Aqui a tecla é do jogo: a barra não rola, e o Tab não passa para a NUI de ninguém. O Alt+F4 é do Windows.
+addEventListener('keydown', (event) => event.altKey || event.preventDefault())
+addEventListener('contextmenu', (event) => event.preventDefault())
+addEventListener('resize', resize)
+resize()
+
+/** Prepara a tela para uma captura, e depois a devolve a quem está olhando. */
+window.__shoot = async (on) => {
+  shooting = on
+  document.body.classList.toggle('bare', !on && !view.interfaces)
+  if (!on) return
+  await read(true)
+  paint(true)
+  // Os quadros do mapa que faltam: sem internet eles não chegam, e a captura não espera muito por eles.
+  await Promise.race([tilesSettled(), wait(1500)])
+  paint(true)
+  // A janela pode estar minimizada, e o próximo quadro demorar.
+  await Promise.race([nextFrame().then(nextFrame), wait(200)])
+}
+
+/** JPEG do cenário, sem as NUIs. */
+window.__picture = async () => {
+  await window.__shoot(true)
+  try {
+    return canvas.toDataURL('image/jpeg', 0.8)
+  } finally {
+    await window.__shoot(false)
+  }
+}

@@ -185,17 +185,244 @@ await test('player 2 entra com o próprio log e a própria NUI', async () => {
 await test('capturas em JPEG', async () => {
   for (const tool of ['game_screenshot', 'nui_screenshot']) equal((await call(tool)).mimeType, 'image/jpeg')
 })
+const token = () => readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
+const api = (path, body) =>
+  fetch(`http://127.0.0.1:30925${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'x-fxpilot-token': token(), 'content-type': 'application/json' },
+    body: body && JSON.stringify(body),
+  })
+/** A página de um player pelo DevTools, como o Windows a entrega a quem usa a janela: mouse e teclado de verdade. */
+async function open(port = 13982) {
+  const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
+  const socket = new WebSocket(pages.find(({ type }) => type === 'page').webSocketDebuggerUrl)
+  await once(socket, 'open')
+  const calls = new Map()
+  let id = 0
+  socket.addEventListener('message', ({ data }) => {
+    const { id, result, error } = JSON.parse(data)
+    calls.get(id)?.(error ? Promise.reject(new Error(error.message)) : result)
+    calls.delete(id)
+  })
+  const call = (method, params = {}) => new Promise((resolve) => (calls.set(++id, resolve), socket.send(JSON.stringify({ id, method, params }))))
+  const evaluate = async (expression) => {
+    const { result, exceptionDetails } = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (exceptionDetails) throw new Error(result.description)
+    return result.value
+  }
+  const mouse = (type, [x, y], buttons = 0, more = {}) =>
+    call('Input.dispatchMouseEvent', { type, x, y, buttons, ...(type === 'mouseMoved' && !buttons ? {} : { button: 'left', clickCount: 1 }), ...more })
+  return {
+    call,
+    evaluate,
+    mouse,
+    close: () => socket.close(),
+    world: () => evaluate("fetch('world.json').then((r) => r.json())"),
+    async click(at) {
+      await mouse('mouseMoved', at)
+      await mouse('mousePressed', at, 1)
+      await mouse('mouseReleased', at)
+    },
+    async drag(from, to) {
+      await mouse('mouseMoved', from)
+      await mouse('mousePressed', from, 1)
+      for (let i = 1; i <= 8; i++) await mouse('mouseMoved', from.map((n, axis) => n + ((to[axis] - n) * i) / 8), 1)
+      await mouse('mouseReleased', to)
+    },
+    async press(key, code, keyCode, types = ['keyDown', 'keyUp']) {
+      const text = key.length === 1 ? { text: key } : {}
+      for (const type of types) await call('Input.dispatchKeyEvent', { type: type === 'keyDown' && key.length > 1 ? 'rawKeyDown' : type, key, code, windowsVirtualKeyCode: keyCode, ...(type === 'keyDown' ? text : {}) })
+    },
+  }
+}
+const focus = async () => !!(await lua('return IsNuiFocused()'))
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+let page
+await test('a tecla é do jogo até uma NUI ter o foco', async () => {
+  page = await open()
+  equal(await focus(), false)
+  // F5 abre o painel pelo RegisterKeyMapping; numa página qualquer, ele a recarregaria.
+  await page.press('F5', 'F5', 116)
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  equal(await focus(), true)
+  await page.press('F5', 'F5', 116)
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal(await focus(), false)
+})
+await test('numa janela pequena, clique, digitação, controle, lista, rolagem e arrastar chegam à NUI', async () => {
+  await run({ do: 'command', command: 'controles' }, { do: 'nui_wait', resource: 'controles', selector: '#nome' })
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 675, deviceScaleFactor: 1, mobile: false })
+  await pause(300)
+  const ask = (code) => call('nui_eval', { resource: 'controles', code })
+  /** Um ponto da NUI na janela, que a mostra menor. */
+  const spot = async (selector, x = 0.5, y = 0.5) => {
+    const [left, top] = await ask(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return [r.x + r.width * ${x}, r.y + r.height * ${y}] })()`)
+    return [left * 0.625, top * 0.625]
+  }
+  equal(await ask('[innerWidth, innerHeight]'), [1920, 1080])
+  await page.click(await spot('#nome'))
+  await page.press('J', 'KeyJ', 74)
+  await page.press('o', 'KeyO', 79)
+  // O acento chega pronto do Windows.
+  await page.call('Input.insertText', { text: 'ão' })
+  equal(await ask('nome.value'), 'João')
+  await page.drag(await spot('#altura', 0.02), await spot('#altura', 0.75))
+  const height = Number(await ask('altura.value'))
+  if (Math.abs(height - 75) > 3) throw new Error(`o controle foi a ${height}`)
+  await page.click(await spot('#sexo'))
+  await page.press('ArrowDown', 'ArrowDown', 40)
+  await page.press('Enter', 'Enter', 13)
+  equal(await ask('sexo.value'), 'Feminino')
+  await page.mouse('mouseWheel', await spot('#lista'), 0, { deltaX: 0, deltaY: 200 })
+  await pause(300)
+  if ((await ask('lista.scrollTop')) < 100) throw new Error('a lista não rolou')
+  await page.drag(await spot('.item'), await spot('#b'))
+  equal(await ask("document.querySelector('.item').parentElement.id"), 'b')
+  // O clique do agente também cai no lugar certo.
+  await call('nui_click', { resource: 'controles', selector: '#nome' })
+  equal(await ask('document.activeElement.id'), 'nome')
+  // Um personagem que o script escondeu continua em cena, translúcido.
+  const { scene } = await page.world()
+  equal([scene.game, scene.actors[0].self, scene.actors[0].hidden], [false, true, true])
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await focus(), (await page.world()).scene.game], [false, true])
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
+})
+await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
+  const look = async () => (await api('/sim/screen?player=1')).json()
+  const { x, view, window, playing } = await look()
+  equal([typeof x, view, window, playing], ['number', { follow: true, interfaces: true }, null, false])
+  await api('/sim/view?player=1', { city: true, interfaces: false })
+  await pause(300)
+  equal((await look()).view, { follow: false, interfaces: false })
+  equal(await page.evaluate("getComputedStyle(document.querySelector('iframe')).opacity"), '0')
+  // Quem esconde as interfaces não as esconde do agente.
+  equal((await call('nui_screenshot')).mimeType, 'image/jpeg')
+  await api('/sim/view?player=1', { follow: true, interfaces: true })
+  await pause(300)
+  equal((await look()).view, { follow: true, interfaces: true })
+})
+await test('segurar W anda para onde a câmera olha, e soltar para', async () => {
+  const place = async () => {
+    const { x, y, scene } = await page.world()
+    return { x, y, scene }
+  }
+  /** Quanto o player andou para a frente e para a direita da câmera. */
+  const walk = async (key, code, keyCode) => {
+    const start = await place()
+    await page.press(key, code, keyCode, ['keyDown'])
+    await pause(500)
+    await page.press(key, code, keyCode, ['keyUp'])
+    await pause(100)
+    const stop = await place()
+    await pause(200)
+    equal((await place()).y, stop.y)
+    const { m } = start.scene.camera
+    const [dx, dy, flat] = [stop.x - start.x, stop.y - start.y, Math.hypot(m[1], m[4])]
+    return [(dx * m[1] + dy * m[4]) / flat, dx * m[0] + dy * m[3]]
+  }
+  const [ahead, aside] = await walk('w', 'KeyW', 87)
+  if (ahead < 1 || Math.abs(aside) > 0.1) throw new Error(`W andou ${ahead} m para a frente e ${aside} m para o lado`)
+  // Arrastar gira a câmera, e a frente vai junto.
+  const before = (await place()).scene.camera.m
+  await page.drag([960, 540], [1310, 540])
+  await pause(200)
+  const after = (await place()).scene.camera.m
+  const turned = (Math.acos(before[0] * after[0] + before[3] * after[3]) * 180) / Math.PI
+  if (Math.abs(turned - 70) > 5) throw new Error(`a câmera girou ${turned}°`)
+  const [, right] = await walk('d', 'KeyD', 68)
+  if (right < 1) throw new Error(`D andou ${right} m para a direita`)
+  // No mapa visto de cima, para cima é o norte.
+  await api('/sim/view?player=1', { follow: false })
+  await pause(300)
+  const south = (await place()).y
+  await walk('w', 'KeyW', 87)
+  const north = (await place()).y
+  if (north - south < 1) throw new Error(`no mapa, W andou ${north - south} m para o norte`)
+  await api('/sim/view?player=1', { follow: true })
+  await pause(300)
+})
+await test('a tecla à esquerda do 1 roda o que o servidor pôs na OEM_3', async () => {
+  await lua("RegisterCommand('mochila', function() aberta = true end, false) RegisterKeyMapping('mochila', 'Mochila', 'keyboard', 'OEM_3')")
+  await page.press("'", 'Backquote', 192)
+  await pause(100)
+  equal(await lua('return aberta'), true)
+})
+await test('a planta traz veículos no tamanho deles e o que os scripts desenham', async () => {
+  await lua(`
+    local p = GetEntityCoords(PlayerPedId())
+    RequestModel('adder') while not HasModelLoaded('adder') do Wait(0) end
+    CreateVehicle('adder', p.x + 5.0, p.y, p.z, 90.0, true, false)
+    CreateObject('prop_atm_01', p.x - 3.0, p.y, p.z, false, false, false)
+    CreateThread(function()
+      for _ = 1, 600 do
+        DrawMarker(1, p.x + 2.5, p.y + 1.5, p.z - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 1.5, 1.0, 247, 129, 53, 180, false, false, 2, false, nil, nil, false)
+        SetDrawOrigin(p.x, p.y + 2.0, p.z, 0)
+        SetTextEntry('STRING') AddTextComponentString('~g~Garagem') DrawText(0.0, 0.0)
+        ClearDrawOrigin()
+        BeginTextCommandDisplayHelp('STRING') AddTextComponentSubstringPlayerName('Pressione ~INPUT_CONTEXT~') EndTextCommandDisplayHelp(0, false, false, -1)
+        Wait(0)
+      end
+    end)
+    Wait(200)`)
+  const world = await page.world()
+  const car = world.entities.find(({ type }) => type === 'vehicle')
+  equal([car.model, car.heading, car.box], ['adder', 90, [-1.07, -2.21, -0.6, 1.07, 2.29, 0.63]])
+  const [marker] = world.drawn.markers
+  equal([world.drawn.markers.length, marker.type, marker.w, marker.color], [1, 1, 1.5, [247, 129, 53, 180]])
+  equal([world.drawn.labels[0].text, world.drawn.help], ['Garagem', 'Pressione [E]'])
+  // Pela câmera do jogo o player fica no meio, um pouco abaixo dele.
+  const [on, x, y] = await lua('SetGameplayCamRelativeHeading(0.0) local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }')
+  equal([on, Math.round(x * 100), y > 0.5 && y < 0.7], [1, 50, true])
+  equal(await lua("local a, b = GetModelDimensions(GetHashKey('adder')) return b.y > a.y"), true)
+  // Quem já tem as paredes daqui não as recebe de novo.
+  equal([!!world.plan, 'plan' in (await page.evaluate(`fetch('world.json?known=${world.plan.at.join()}').then((r) => r.json())`))], [true, false])
+})
+await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {
+  equal((await page.world()).scene.game, true)
+  const [x, y] = await lua(`
+    local ped = PlayerPedId()
+    SetPedComponentVariation(ped, 11, 7, 2, 0)
+    cam = CreateCam('DEFAULT_SCRIPTED_CAMERA', true)
+    local c = GetOffsetFromEntityInWorldCoords(ped, 0.0, 1.2, 0.6)
+    SetCamCoord(cam, c.x, c.y, c.z)
+    PointCamAtPedBone(cam, ped, 31086, 0.0, 0.0, 0.0, true)
+    RenderScriptCams(true, false, 0, true, true)
+    Wait(100)
+    local head = GetPedBoneCoords(ped, 31086, 0.0, 0.0, 0.0)
+    local _, x, y = GetScreenCoordFromWorldCoord(head.x, head.y, head.z)
+    return { x, y }`)
+  equal([Math.round(x * 100), Math.round(y * 100)], [50, 50])
+  const { scene } = await page.world()
+  equal([scene.game, scene.actors[0].type, scene.actors[0].components[11]], [false, 'ped', [7, 2]])
+  await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
+  equal((await page.world()).scene.game, true)
+})
+await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do simulador', async () => {
+  equal(
+    await lua(`
+      DecorRegister('fx_nivel', 3)
+      SetPlayerWantedLevel(PlayerId(), 3, false) SetPlayerWantedLevelNow(PlayerId(), false)
+      return { DecorSetInt(PlayerPedId(), 'fx_nivel', 7), DecorGetInt(PlayerPedId(), 'fx_nivel'), GetPlayerWantedLevel(PlayerId()) }`),
+    [1, 7, 3],
+  )
+  await lua('SetPlayerWantedLevel(PlayerId(), 0, false) SetPlayerWantedLevelNow(PlayerId(), false) SetVisualSettingFloat("a", 1.0)')
+  const { lines } = await call('logs', { source: 'simulator', contains: 'SetVisualSettingFloat' })
+  equal([lines.length, lines[0].includes('FiveRunner')], [1, false])
+  equal((await call('logs', { source: 'client', contains: 'SetVisualSettingFloat' })).lines, [])
+})
 await test('coords_check sem mapa ali responde desconhecido', async () => {
   const { points } = await call('coords_check', { points: [{ x: 0, y: 0, z: 70 }] })
   equal([points[0].status, points[0].nearest], ['unknown', null])
 })
-await test('a planta 2D sai pelo daemon, só com o token', async () => {
+await test('o daemon só responde a quem tem o token', async () => {
   const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
-  const world = await (await fetch('http://127.0.0.1:30925/sim/world?player=1', { headers: { 'x-fxpilot-token': token } })).json()
-  equal(typeof world.x, 'number')
   const joined = await fetch('http://127.0.0.1:30925/sim/connect?player=1', { method: 'POST', headers: { 'x-fxpilot-token': token } })
   equal((await joined.json()).already, true)
-  equal((await fetch('http://127.0.0.1:30925/sim/world')).status, 403)
+  equal((await fetch('http://127.0.0.1:30925/sim/screen')).status, 403)
   equal((await fetch('http://127.0.0.1:30940/sim/status', { method: 'POST' })).status, 403)
 })
 await test('o console da janela lê o log do simulador e manda o comando para ele', async () => {
@@ -211,15 +438,18 @@ await test('o console da janela lê o log do simulador e manda o comando para el
   await new Promise((resolve) => setTimeout(resolve, 500))
   const after = await api(`/logs/server?env=sim&raw=1&since=${cursor}`)
   equal([after.status, after.lines.some((line) => line.includes('painel'))], [200, true])
+  await lua("print('^1um\\ndois') print('tres')", { side: 'server' })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const colored = (await api(`/logs/server?env=sim&raw=1&since=${after.cursor}`)).lines.map((line) => line.replace(/^\d\d:\d\d:\d\d \x1b\[38;5;\d+m\[ *([^\]]+)\]\x1b\[0m /, '$1|'))
+  // A cor atravessa as linhas do mesmo print e não passa para o próximo.
+  equal(colored.filter((line) => /um|dois|tres/.test(line)), ['script:agent_bridge|^1um', 'script:agent_bridge|^1dois', 'script:agent_bridge|tres'])
   equal([(await api('/logs/client?env=sim')).status, (await api('/logs/nui?env=sim')).status], [200, 200])
   // Sem env é o servidor de verdade, que aqui não está rodando.
   equal((await api('/logs/server')).status, 500)
 })
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })
-  const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
-  const world = await (await fetch('http://127.0.0.1:30925/sim/world?player=1', { headers: { 'x-fxpilot-token': token } })).json()
-  const far = world.entities.filter((entity) => entity.x > 2900)
+  const far = (await page.world()).entities.filter((entity) => entity.x > 2900)
   equal([far.length, far[0]?.type, !!far[0]?.name, Math.round(far[0]?.y / 10)], [1, 'ped', true, 400])
 })
 await test('a janela acompanha o modo de quem foi iniciado', async () => {
@@ -231,12 +461,15 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
   await call('game_connect')
   equal(await mode(), 'headless')
 })
+page.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
 
 child.kill()
-const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
-await fetch('http://127.0.0.1:30925/shutdown', { method: 'POST', headers: { 'x-fxpilot-token': token } }).catch(() => {})
+const last = token()
+await fetch('http://127.0.0.1:30925/shutdown', { method: 'POST', headers: { 'x-fxpilot-token': last } }).catch(() => {})
 await new Promise((resolve) => setTimeout(resolve, 500))
+const crash = readFileSync(join(dir, 'logs/sim.log'), 'utf8').trim()
+if (failed > 0 && crash !== '') console.log(crash.slice(-3000))
 try {
   rmSync(dir, { recursive: true, force: true })
 } catch {

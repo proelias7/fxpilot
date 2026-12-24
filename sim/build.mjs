@@ -81,8 +81,11 @@ const fixes = {
   name: 'fxpilot-fixes',
   enforce: 'pre',
   transform(code, id) {
+    if (!id.replaceAll('\\', '/').includes('/sim/engine/src/')) return null
+    // Quem usa o fxpilot não conhece o motor: nas mensagens e no banco, é o simulador. O crédito vai na licença.
+    code = code.replaceAll('MariaDB-FiveRunner', 'MariaDB-fxpilot').replaceAll("'version_comment', 'FiveRunner'", "'version_comment', 'fxpilot'").replaceAll('FiveRunner', 'the simulator')
     const file = Object.keys(FIXES).find((name) => id.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
-    if (file === undefined) return null
+    if (file === undefined) return { code, map: null }
     for (const [from, to] of FIXES[file]) {
       if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor`)
       code = code.replace(from, () => to)

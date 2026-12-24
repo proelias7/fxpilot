@@ -49,6 +49,12 @@ const SPLIT_DEFAULT = 58;
 const SPLIT_MIN_PX = 150;
 
 const isError = (line: string) => /error|exception|traceback|failed/i.test(line);
+const isWarning = (line: string) => /\bwarn(ing)?\b/i.test(line);
+
+// "[script:vrp]" no começo da linha: a cor dele é a da resource, não a da mensagem.
+const PREFIX = /^\s*\[[^\]]*\]$/;
+// Desenho em blocos e molduras (os banners dos scripts): só fecha sem espaço entre as linhas.
+const ART = /[\u2500-\u259f]/;
 
 // "14:12:52 resto": o horário vem do daemon, só no log do servidor iniciado pelo fxpilot.
 const TIME = /^(\d\d:\d\d:\d\d) /;
@@ -56,17 +62,18 @@ const TIME = /^(\d\d:\d\d:\d\d) /;
 function Line({ raw }: { raw: string }) {
   const time = TIME.exec(raw)?.[1];
   const body = time ? raw.slice(9) : raw;
-  const colored = body.includes("\x1b[");
+  const parts = parseAnsi(body);
+  // A linha que já tem cor própria fica como o script a escreveu.
+  const plain = parts.every((s) => !s.color || PREFIX.test(s.text));
+  const tone = !plain ? undefined : isError(body) ? "error" : isWarning(body) ? "warning" : undefined;
   return (
-    <div className="line" data-error={!colored && isError(body) ? "" : undefined}>
+    <div className="line" data-tone={tone} data-art={ART.test(body) || undefined}>
       {time && <span className="time">{time} </span>}
-      {colored
-        ? parseAnsi(body).map((s, i) => (
-            <span key={i} style={{ color: s.color, fontWeight: s.bold ? 600 : undefined }}>
-              {s.text}
-            </span>
-          ))
-        : body}
+      {parts.map((s, i) => (
+        <span key={i} style={{ color: s.color, fontWeight: s.bold ? 600 : undefined }}>
+          {s.text}
+        </span>
+      ))}
     </div>
   );
 }
