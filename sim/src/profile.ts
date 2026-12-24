@@ -144,6 +144,12 @@ class Record {
   warm = false
   warmTick = 0
   memory = 0
+  /** A memória do JavaScript, e quando foi lida. */
+  heap = 0
+  heapAt = -Infinity
+  /** O tempo do balde contando o que ela chamou em outras resources, e o de cada balde. */
+  inclusive = 0
+  inclusives: { readonly bucket: number; readonly ms: number }[] = []
   /** A menor memória vista desde a última conferência, e a da anterior. */
   low = Infinity
   lastLow = Infinity
@@ -160,6 +166,9 @@ class Record {
   reset(now: number, tick: number): void {
     this.other = new Site(this, 'other', '', undefined, tick)
     this.sites = [this.other]
+    this.inclusive = 0
+    this.inclusives = []
+    this.heapAt = -Infinity
     this.born = now
     this.warm = false
     this.forgetMemory(now)
@@ -186,6 +195,8 @@ export class Profile {
   readonly #used: number[] = []
   /** Até onde `#running` ia quando o motor entrou em cada resource. */
   readonly #entered: number[] = []
+  /** De quem é cada entrada, e quando foi. */
+  readonly #entries: { readonly record: Record; readonly at: number }[] = []
   #last = 0
   #tick = 0
   #bucket = 0
@@ -228,6 +239,7 @@ export class Profile {
     this.#ticksByPlayers.clear()
     for (const record of this.#records.values()) {
       record.forgetMemory(now - WARM_UP)
+      record.inclusives = []
       for (const site of record.sites) {
         site.history.length = 0
         site.byPlayers.clear()
@@ -244,13 +256,18 @@ export class Profile {
   }
 
   push(resource: Resource): void {
+    const record = this.#record(resource)
     this.#entered.push(this.#running.length)
-    this.#open(this.#record(resource).other)
+    this.#entries.push({ record, at: this.#last })
+    this.#open(record.other)
   }
 
   /** Uma falha pode sair de uma thread sem passar pelo fim dela. */
   pop(): void {
     const depth = this.#entered.pop() ?? 0
+    const entry = this.#entries.pop()
+    // Só a entrada de fora conta: as de dentro já estão no tempo dela.
+    if (entry !== undefined && !this.#paused && !this.#entries.some(({ record }) => record === entry.record)) entry.record.inclusive += this.#last - entry.at
     this.#running.length = this.#before.length = this.#used.length = depth
   }
 
@@ -393,6 +410,9 @@ export class Profile {
     let ms = 0
     for (const [resource, record] of this.#records) {
       if (resource.state === 'uninitialized') this.#records.delete(resource)
+      if (record.warm && record.inclusive > 0) record.inclusives.push({ bucket: id, ms: record.inclusive })
+      while (record.inclusives.length > 0 && record.inclusives[0]!.bucket < oldest) record.inclusives.shift()
+      record.inclusive = 0
       for (const site of record.sites) {
         const slice = record.warm ? site.slice(id) : undefined
         if (slice !== undefined) {
@@ -419,6 +439,7 @@ export class Profile {
         record.warm = true
         record.warmTick = this.#tick
         for (const site of record.sites) site.clear()
+        record.inclusive = 0
       }
       const { runtime } = record.resource
       if (runtime === null || runtime.state.closed || runtime.state.dead !== undefined) continue
@@ -452,8 +473,21 @@ export class Profile {
     }
   }
 
+  /** Medir a memória do JavaScript custa: uma vez a cada 10 s, só para quem está lendo, e umas poucas por leitura. */
+  #heaps(now: number): void {
+    const until = performance.now() + 20
+    for (const record of this.#records.values()) {
+      if (now - record.heapAt < 10_000) continue
+      if (performance.now() > until) return
+      const runtimes = record.resource.runtimes as readonly { readonly heapUsed?: number }[]
+      record.heap = record.resource.state === 'started' ? runtimes.reduce((sum, runtime) => sum + (runtime.heapUsed ?? 0), 0) : 0
+      record.heapAt = now
+    }
+  }
+
   /** O que se sabe agora. */
   read(): Reading {
+    this.#heaps(this.#manager.time())
     const now = this.#manager.time()
     if (now - this.#bucketAt >= 1000) this.#rotate(now)
     const buckets = this.#buckets
@@ -470,7 +504,8 @@ export class Profile {
       resources: records.map((record) => ({
         name: record.resource.name,
         ticks: buckets.reduce((sum, bucket) => sum + since(bucket, record.warmTick), 0),
-        memory: record.memory,
+        memory: record.memory + record.heap,
+        inclusive: record.inclusives.reduce((sum, { ms }) => sum + ms, 0),
         floors: record.floors,
         sites: record.sites.filter(({ history }) => history.length > 0).map((site) => summary(site, buckets, frame)),
       })),
@@ -491,7 +526,10 @@ export interface Reading {
     readonly name: string
     /** Ticks medidos desde que ela subiu. */
     readonly ticks: number
+    /** Do Lua e do JavaScript, em bytes. */
     readonly memory: number
+    /** ms, contando o que ela chamou em outras resources. */
+    readonly inclusive: number
     readonly floors: readonly Floor[]
     readonly sites: readonly Summary[]
   }[]

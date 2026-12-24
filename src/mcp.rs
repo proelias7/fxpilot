@@ -204,10 +204,22 @@ struct TablesArgs {
     define: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum PerfSide {
+    Server,
+    Client,
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct PerfArgs {
     /// Só esta resource, com todos os threads dela.
     resource: Option<String>,
+    /// Só um lado: "server" ou "client".
+    side: Option<PerfSide>,
+    /// Todas as resources e todos os problemas, até os leves. Sem isso, vêm as 15 mais caras e os problemas que pesam.
+    #[serde(default)]
+    all: bool,
     /// Zera as medidas depois de ler, para comparar antes e depois de uma mudança.
     #[serde(default)]
     reset: bool,
@@ -508,10 +520,10 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Só do emulador: lista as resources com problema de desempenho e onde está cada um (arquivo, linha, função e o motivo): loop a cada frame sem precisar, natives, eventos, mensagens de NUI ou queries repetidas demais, travadas, memória que só cresce e script que piora com mais players; e a tabela de custo por resource. `certainty` \"measured\" é contagem, igual no jogo; \"suspect\" depende do ms do emulador ou é indício, e se confirma no jogo com resmon. O ms NÃO é o do resmon, só serve para comparar resources e antes/depois. Deixe o jogo rodar uns 30 s, usando o que quer medir, antes de ler. Restart de uma resource zera as medidas dela."
+        description = "Só do emulador: lista as resources com problema de desempenho e onde está cada um (arquivo, linha, função e o motivo): loop a cada frame sem precisar, natives, eventos, mensagens de NUI ou queries repetidas demais, travadas, memória que só cresce e script que piora com mais players; e as métricas do resmon por resource, no servidor e no client: ms, % do tempo, ms com o que ela chama em outras, memória, pico, natives, eventos e queries, com o total de cada lado. `certainty` \"measured\" é contagem, igual no jogo; \"suspect\" depende do ms do emulador ou é indício, e se confirma no jogo com resmon. O ms NÃO é o do resmon, só serve para comparar resources e antes/depois. Deixe o jogo rodar uns 30 s, usando o que quer medir, antes de ler. Restart de uma resource zera as medidas dela."
     )]
     async fn perf_check(&self, Parameters(a): Parameters<PerfArgs>) -> Result<CallToolResult, String> {
-        reply(self.sim.sim("perf", &json!({ "resource": a.resource, "reset": a.reset })).await)
+        reply(self.sim.sim("perf", &json!({ "resource": a.resource, "side": a.side, "all": a.all, "reset": a.reset })).await)
     }
 
     #[tool(description = "Lista os snapshots de banco salvos.")]

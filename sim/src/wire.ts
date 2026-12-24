@@ -142,7 +142,7 @@ export class Wire {
         const only = typeof args.resource === 'string' ? args.resource : undefined
         if (only !== undefined && this.#simulator.engine.server.getResource(only) === undefined) throw new Error(`não há a resource ${only} no emulador`)
         const report = this.#simulator.performance(only, args.reset === true)
-        return args.full === true ? report : forAgent(report, only)
+        return args.full === true ? report : forAgent(report, only, { all: args.all === true, side: typeof args.side === 'string' ? args.side : undefined })
       }
       case 'db_query': {
         const answer = database.query(String(args.sql))

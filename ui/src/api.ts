@@ -125,8 +125,10 @@ export type PerfProblem = {
   path?: string;
   data: Record<string, number | string>;
 };
-export type PerfResource = { resource: string; side: Side; ms: number; peak_ms: number; memory_mb: number; threads: number; natives_per_tick: number; events_per_s: number; queries_per_s: number };
-export type Perf = { seconds: number; warming: number; problems: PerfProblem[]; resources: PerfResource[] };
+export type PerfResource = { resource: string; side: Side; ms: number; share: number; inclusive_ms: number; ms_by_player?: Record<string, number>; peak_ms: number; memory_mb: number; threads: number; natives_per_tick: number; events_per_s: number; queries_per_s: number };
+/** Tudo o que roda no servidor, ou no client de um player. */
+export type PerfTotal = { side: Side; player?: Player; resources: number; ms: number; memory_mb: number };
+export type Perf = { seconds: number; warming: number; totals: PerfTotal[]; problems: PerfProblem[]; resources: PerfResource[] };
 
 export const getPerf = () => call<Perf>("/sim/perf");
 /** Zera as medidas, para comparar antes e depois de uma mudança. */

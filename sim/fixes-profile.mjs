@@ -44,6 +44,17 @@ export const PROFILE_FIXES = {
   'core/engine/natives/oxmysql.ts': [
     [`        const callback = (given: JsValue, isPromise`, `        manager.profile?.query(method, values)\n        const callback = (given: JsValue, isPromise`],
   ],
+  'core/scripting/javascript.ts': [
+    [
+      `  get lua(): LuaRuntime {\n    throw`,
+      `  /** Os bytes que os scripts usam. Percorre a memória toda: 20 ms com 30 MB. */
+  get heapUsed(): number {
+    return Number(/^memory used +\\d+ +(\\d+)/m.exec(this.#runtime.dumpMemoryUsage())?.[1] ?? 0)
+  }
+
+  get lua(): LuaRuntime {\n    throw`,
+    ],
+  ],
   'core/scripting/runtime.ts': [
     [
       `      'stackFrame',\n`,
