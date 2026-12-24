@@ -26,6 +26,13 @@ pub struct Message {
     pub at: String,
 }
 
+/// Conversa aberta, como a interface a mostra na escolha do destino.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Conversation {
+    pub session: String,
+    pub title: String,
+}
+
 struct Listener {
     title: String,
     /// Último prompt da pessoa naquela conversa (ms desde a época).
@@ -83,16 +90,23 @@ impl Agents {
         None
     }
 
-    /// Endereça à conversa usada por último e espera ela buscar. Devolve o título dela, ou None se não há
-    /// conversa aberta ou ela não buscou a tempo (a mensagem é retirada e nunca será entregue).
-    pub async fn send(&self, message: Message) -> Option<String> {
+    /// Conversas abertas, da usada por último para a mais antiga.
+    pub fn open(&self) -> Vec<Conversation> {
+        let state = self.lock();
+        let mut found: Vec<_> = state.listeners.iter().collect();
+        found.sort_by_key(|(_, l)| std::cmp::Reverse(l.active_at));
+        found.into_iter().map(|(session, l)| Conversation { session: session.clone(), title: l.title.clone() }).collect()
+    }
+
+    /// Endereça à conversa `session`, a que a pessoa escolheu, e espera ela buscar. Devolve o título dela, ou None se
+    /// ela fechou ou não buscou a tempo (a mensagem é retirada e nunca será entregue). Nunca cai para outra conversa.
+    pub async fn send(&self, session: &str, message: Message) -> Option<String> {
         let id = message.id.clone();
         let (title, mut taken) = {
             let mut state = self.lock();
-            let (session, listener) = state.listeners.iter().max_by_key(|(_, l)| l.active_at)?;
-            let (session, title) = (session.clone(), listener.title.clone());
+            let title = state.listeners.get(session)?.title.clone();
             let (tx, rx) = oneshot::channel();
-            state.pending.push(Pending { session, message, taken: tx });
+            state.pending.push(Pending { session: session.to_string(), message, taken: tx });
             (title, rx)
         };
         if let Ok(Ok(())) = tokio::time::timeout(self.wait, &mut taken).await {
@@ -183,9 +197,9 @@ mod tests {
     }
 
     /// Começa o envio e espera a mensagem entrar na caixa de saída.
-    async fn start_send(agents: &Arc<Agents>, id: &str) -> tokio::task::JoinHandle<Option<String>> {
+    async fn start_send(agents: &Arc<Agents>, session: &'static str, id: &str) -> tokio::task::JoinHandle<Option<String>> {
         let (shared, message) = (agents.clone(), message(id));
-        let send = tokio::spawn(async move { shared.send(message).await });
+        let send = tokio::spawn(async move { shared.send(session, message).await });
         while agents.lock().pending.is_empty() {
             tokio::task::yield_now().await;
         }
@@ -193,32 +207,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vai_para_a_conversa_usada_por_ultimo() {
+    async fn vai_so_para_a_conversa_escolhida() {
         let agents = Arc::new(Agents::new(LONG, LONG));
         poll(&agents, "velha", 1);
         poll(&agents, "nova", 3);
         poll(&agents, "meio", 2);
-        let send = start_send(&agents, "1").await;
+        let order: Vec<_> = agents.open().into_iter().map(|c| c.session).collect();
+        assert_eq!(order, ["nova", "meio", "velha"]);
+        let send = start_send(&agents, "meio", "1").await;
         assert_eq!(poll(&agents, "velha", 1), None);
-        assert_eq!(poll(&agents, "meio", 2), None);
-        assert_eq!(poll(&agents, "nova", 3).as_deref(), Some("1"));
         assert_eq!(poll(&agents, "nova", 3), None);
-        assert_eq!(send.await.unwrap().as_deref(), Some("conversa nova"));
+        assert_eq!(poll(&agents, "meio", 2).as_deref(), Some("1"));
+        assert_eq!(poll(&agents, "meio", 2), None);
+        assert_eq!(send.await.unwrap().as_deref(), Some("conversa meio"));
     }
 
     #[tokio::test]
-    async fn sem_conversa_aberta_responde_na_hora() {
+    async fn conversa_escolhida_que_fechou_nao_cai_para_outra() {
         let agents = Agents::new(LONG, LONG);
-        let got = tokio::time::timeout(Duration::from_secs(1), agents.send(message("1"))).await.unwrap();
+        poll(&agents, "b", 9);
+        let got = tokio::time::timeout(Duration::from_secs(1), agents.send("a", message("1"))).await.unwrap();
         assert_eq!(got, None);
         assert_eq!(poll(&agents, "a", 1), None);
+        assert_eq!(poll(&agents, "b", 9), None);
     }
 
     #[tokio::test]
     async fn mensagem_nao_buscada_e_retirada() {
         let agents = Agents::new(LONG, SHORT);
         poll(&agents, "a", 1);
-        assert_eq!(agents.send(message("1")).await, None);
+        assert_eq!(agents.send("a", message("1")).await, None);
         assert_eq!(poll(&agents, "a", 1), None);
     }
 
@@ -226,7 +244,7 @@ mod tests {
     async fn envio_cancelado_nao_e_entregue() {
         let agents = Arc::new(Agents::new(LONG, LONG));
         poll(&agents, "a", 1);
-        let send = start_send(&agents, "1").await;
+        let send = start_send(&agents, "a", "1").await;
         send.abort();
         assert!(send.await.unwrap_err().is_cancelled());
         assert_eq!(poll(&agents, "a", 1), None);
@@ -238,9 +256,8 @@ mod tests {
         poll(&agents, "morta", 9);
         tokio::time::sleep(Duration::from_millis(600)).await;
         poll(&agents, "viva", 1);
-        let send = start_send(&agents, "1").await;
-        assert_eq!(poll(&agents, "viva", 1).as_deref(), Some("1"));
-        assert_eq!(send.await.unwrap().as_deref(), Some("conversa viva"));
+        assert_eq!(agents.open().len(), 1);
+        assert_eq!(agents.send("morta", message("1")).await, None);
         assert!(!agents.lock().listeners.contains_key("morta"));
     }
 

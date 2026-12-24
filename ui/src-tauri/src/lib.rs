@@ -1,5 +1,7 @@
 //! Backend da janela do fxpilot: entrega à interface o endereço do daemon e encaixa a janela do game.
 
+mod chat;
+
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::net::{SocketAddr, TcpStream};
@@ -747,6 +749,8 @@ struct DrawingEnded {
     copied: bool,
     /// Conversa do Claude que recebeu o desenho na hora.
     sent_to: Option<String>,
+    /// Por que o desenho não entrou em nenhum chat.
+    problem: Option<String>,
 }
 
 /// Fecha a janela de desenho e avisa a interface se ele foi enviado e copiado.
@@ -766,8 +770,20 @@ fn close_drawing(app: &AppHandle, ended: DrawingEnded) {
 }
 
 #[tauri::command]
-fn end_drawing(app: AppHandle, sent: bool, copied: bool, sent_to: Option<String>) {
-    close_drawing(&app, DrawingEnded { sent, copied, sent_to });
+fn end_drawing(app: AppHandle, sent: bool, copied: bool, sent_to: Option<String>, problem: Option<String>) {
+    close_drawing(&app, DrawingEnded { sent, copied, sent_to, problem });
+}
+
+/// Janelas abertas do app do Claude, para a pessoa escolher o destino.
+#[tauri::command]
+fn chat_windows() -> Vec<chat::ChatWindow> {
+    chat::windows()
+}
+
+/// Cola a imagem copiada e o recado na janela escolhida do app do Claude e envia; devolve o título dela.
+#[tauri::command]
+async fn paste_in_chat(id: isize, title: String, text: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || chat::send(id, &title, &text)).await.map_err(|e| e.to_string())?
 }
 
 /// Devolve a janela do game ao estilo, dono e posição originais.
@@ -859,6 +875,8 @@ pub fn run() {
             drawing_frame,
             show_drawing,
             end_drawing,
+            chat_windows,
+            paste_in_chat,
             restart_app
         ])
         .on_window_event(|window, event| {
