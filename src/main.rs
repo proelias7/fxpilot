@@ -16,6 +16,7 @@ mod mcp;
 mod players;
 mod proc;
 mod profile;
+mod shell;
 mod sim;
 mod supervisor;
 mod ui;
@@ -26,12 +27,23 @@ use anyhow::{Result, bail};
 use std::sync::Arc;
 
 /// fxpilot [--config <fxpilot.toml>] [mcp | daemon | install | db-editor | ui | check | version]
+/// fxpilot [--config <fxpilot.toml>] daemon [--detached] [--no-update]
 /// fxpilot [--config <fxpilot.toml>] call [<tool> [<json> | @arquivo | -]]
 /// Sem comando: `mcp`. `call` roda uma tool do MCP pelo shell e sai (sem tool, lista as tools).
 /// `version` (ou `--version`, `-V`) e `check` funcionam mesmo sem uma config válida.
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli::Cli { config, command, rest } = cli::parse_args(std::env::args().skip(1))?;
+
+    // Antes de tudo: a verificação de atualização mais abaixo já consulta o --no-update.
+    if command == "daemon" {
+        if rest.iter().any(|a| a == cli::NO_UPDATE) {
+            update::disable();
+        }
+        if rest.iter().any(|a| a == cli::DETACHED) {
+            daemon::detach_console();
+        }
+    }
 
     // Antes do Config::load: servem justamente para saber o que já existe na máquina.
     match command.as_str() {

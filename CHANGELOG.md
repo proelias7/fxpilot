@@ -40,6 +40,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 ### Corrigido
 
 - Interface: com o servidor parado e a aba "Server" aberta, cada consulta ao log esperava até 90 s; elas se empilhavam, e os estados e o mapa do simulador paravam de atualizar.
+- O daemon, o servidor e o banco caíam quando o app do Claude no Windows se atualizava: iniciados pelo MCP, eles faziam parte do pacote do app, e o Windows encerra o pacote inteiro na atualização. O daemon e a interface agora abrem pelo Explorer (`fxpilot-daemon.lnk` e `fxpilot-ui.lnk`, ao lado do `fxpilot.toml`), fora dele.
+- Interface: com o daemon fora do ar, a janela seguia mostrando "running" e nunca o religava. Agora mostra "unknown", sobe o daemon de novo sozinha (ou por "Start it again") e recomeça o log.
 - `env_control` com restart do banco podia falhar: o fxpilot subia o novo mysqld antes de o anterior terminar de sair e liberar os arquivos. Parar o banco agora espera o processo sair (até 40 s, sem matá-lo).
 - Interface: depois de "Download" ou "Try again", o aviso de atualização ficava até 60 s atrasado em relação ao daemon.
 - Interface: "Stop and restart", no aviso de atualização, encerrava também um banco ou servidor iniciado fora do fxpilot; agora para só os jogos e o que o fxpilot iniciou.

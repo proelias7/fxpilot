@@ -8,14 +8,14 @@ const IMAGE = 'F:/x/fxpilot/drawings/shot.jpg'
 const DAEMON = { url: 'http://127.0.0.1:30125', token: 't0k', config_dir: 'F:/x/fxpilot', server_dir: 'F:/x/server' }
 const MESSAGE = { id: 'shot', player: 2, note: '  fix this door  ', path: IMAGE, at: '2026-12-23T00:00:00Z' }
 
-type Setup = { cwd?: string; surfaces?: string[]; daemon?: object | null; status?: number; drop?: boolean; message?: unknown }
+type Setup = { cwd?: string; surfaces?: string[]; env?: Record<string, string>; daemon?: object | null; status?: number; drop?: boolean; message?: unknown }
 
 /** O que há por baixo do mod: a sessão, a pasta de descoberta e o daemon, que entrega a mensagem uma vez só. */
-function engine(on: On, { cwd = 'F:\\x\\server', surfaces = ['desktop'], daemon = DAEMON, status = 200, drop = false, message = MESSAGE }: Setup = {}) {
+function engine(on: On, { cwd = 'F:\\x\\server', surfaces = ['desktop'], env = {}, daemon = DAEMON, status = 200, drop = false, message = MESSAGE }: Setup = {}) {
   const seen = { polls: [] as Record<string, unknown>[], results: [] as unknown[], submitted: [] as { text: string; origin: { kind: string } }[], toasts: [] as string[], tokens: [] as string[] }
   let waiting: unknown = message
   mock.store(on)
-  mock.env(on, { USERPROFILE: HOME })
+  mock.env(on, { USERPROFILE: HOME, ...env })
   const clock = mock.clock(on, { now: 1000 })
   on('session.start', (_$, e) => ({ cwd: e.cwd }) as never)
   on('command.register', () => ({ value: undefined }) as never)
@@ -109,8 +109,18 @@ describe('fxpilot drawings', () => {
     expect(seen.toasts.join()).toContain('user_drawing')
   })
 
+  test('the desktop app, which reports no surface, gets the drawing', async ($, on) => {
+    const { seen, clock } = engine(on, { surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' } })
+    await start($)
+    await clock.advance(1000)
+    expect(seen.submitted.length).toBe(1)
+    expect(seen.results).toEqual([{ id: 'shot', delivered: true }])
+  })
+
   for (const [name, setup] of [
     ['nothing draws the session', { surfaces: [] }],
+    ['it is a script run', { surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' } }],
+    ['a conversation of the app started it', { surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDECODE: '1' } }],
     ['no daemon is of this folder', { cwd: 'D:/elsewhere' }],
     ['there is no discovery folder', { daemon: null }],
   ] as const)

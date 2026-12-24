@@ -2,6 +2,7 @@
 
 use crate::config::Config;
 use crate::proc::{NoWindow, process_running};
+use crate::shell::{self, Shortcut};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -56,12 +57,44 @@ fn start_script(exe: &str, folder: &str) -> String {
     )
 }
 
+/// Pelo Explorer, para a janela sobreviver à atualização do app que iniciou o MCP. A config vai por
+/// argumento porque o ambiente não passa por ele.
+async fn open_by_shell(cfg: &Config, exe: &Path) -> Result<()> {
+    let lnk = cfg.dir.join("fxpilot-ui.lnk");
+    let args = format!("--config \"{}\"", cfg.path.display());
+    let target = shell::create(&Shortcut { lnk: &lnk, exe, args: &args, folder: None, minimized: false }).await?;
+    shell::open(&target).await?;
+    if !appeared().await {
+        bail!("{UI_PROCESS} não apareceu entre os processos em 15 s");
+    }
+    Ok(())
+}
+
+/// A janela do Tauri leva um instante para aparecer na lista de processos.
+async fn appeared() -> bool {
+    for _ in 0..30 {
+        if process_running(UI_PROCESS).await == Some(true) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    false
+}
+
 /// Abre a interface (se já não estiver aberta) e só devolve ok depois de ver o processo de pé.
 pub async fn open(cfg: &Config) -> Result<Value> {
     if process_running(UI_PROCESS).await == Some(true) {
         return Ok(json!({ "ok": true, "already_running": true }));
     }
     let exe = find(cfg)?;
+    match open_by_shell(cfg, &exe).await {
+        Ok(()) => return Ok(json!({ "ok": true, "already_running": false, "path": exe })),
+        Err(e) => eprintln!("fxpilot: não abri a interface pelo Explorer ({e:#}); abrindo como processo filho"),
+    }
+    // Pode ter aparecido depois do prazo: não abre uma segunda.
+    if process_running(UI_PROCESS).await == Some(true) {
+        return Ok(json!({ "ok": true, "already_running": false, "path": exe }));
+    }
     // Start-Process não repassa os handles herdados (mesmo motivo do daemon) e deixa a janela
     // viva depois que o MCP encerra. O PowerShell passa o ambiente adiante, então FXPILOT_CONFIG chega à UI.
     let script = start_script(&exe.display().to_string(), &exe.parent().unwrap_or(Path::new(".")).display().to_string());
@@ -77,12 +110,8 @@ pub async fn open(cfg: &Config) -> Result<Value> {
         bail!("a interface do fxpilot não abriu: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     let pid = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok();
-    // A janela do Tauri leva um instante para aparecer na lista de processos.
-    for _ in 0..30 {
-        if process_running(UI_PROCESS).await == Some(true) {
-            return Ok(json!({ "ok": true, "already_running": false, "pid": pid, "path": exe }));
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    if appeared().await {
+        return Ok(json!({ "ok": true, "already_running": false, "pid": pid, "path": exe }));
     }
     bail!("a interface do fxpilot não abriu: {} não apareceu entre os processos em 15 s", exe.display())
 }

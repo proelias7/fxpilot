@@ -121,12 +121,20 @@ async function poll($: EngineInterface, daemon: Daemon, body: unknown) {
   }
 }
 
+/** Se há alguém vendo a conversa. O app do Claude no computador roda o motor sem superfície nenhuma, então
+ * `surfaces()` sozinho o confunde com um `claude -p`: vale também quem abriu o processo. CLAUDECODE vem de um
+ * `claude` aberto por dentro de outra conversa (um agente ou script), que herda o entrypoint do app. */
+async function attended($: EngineInterface): Promise<boolean> {
+  if ((await $.session.surfaces()).length) return true
+  return (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop' && !(await $.env.get('CLAUDECODE'))
+}
+
 async function tick($: EngineInterface) {
   if (ticking) return
   ticking = true
   try {
-    // Nada desenha um `claude -p`: ele nunca recebe mensagem.
-    if (!(await $.session.surfaces()).length) return
+    // Um `claude -p` nunca recebe mensagem.
+    if (!(await attended($))) return
     const now = await $.clock.now()
     const home = await homeDir($)
     if (!home) return
