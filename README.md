@@ -401,9 +401,11 @@ Two icons sit over the top left corner of the docked game. **Control** (gamepad)
 
 ### Straight to the open conversation
 
-Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude Code](#claude-code-plugin-recommended) installed, the message goes to the most recently used open Claude Code conversation of the project, which receives it as a prompt.
+Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude Code](#claude-code-plugin-recommended) installed, the message can go straight to an open Claude Code conversation of the project, which receives it as a prompt.
 
-If no conversation on this PC picks it up (you are talking to Claude in the cloud, or the plugin is not installed), fxpilot pastes the image and your message in the Claude desktop app window you used last and sends them. It takes the keyboard for a few seconds, never touches a draft you left in the chat, and tells you when it could not send. In that case the drawing stays pending and the agent reads it with `user_drawing`.
+The **To** list under your message says who gets it: the Claude Code conversations open on this PC, the open windows of the Claude desktop app, or nobody (the drawing is only saved). fxpilot never picks one for you. It remembers your choice for each server and asks again when that conversation is not open, or when two have the same name. It also asks for a message, so the agent does not have to guess what you want.
+
+Pick a window of the Claude app when you are talking to Claude in the cloud, or the plugin is not installed: fxpilot pastes the image and your message there and sends them. It takes the keyboard for a few seconds, never touches a draft you left in the chat, sends nothing if the window moved to another conversation, and tells you when it could not send. In that case the drawing stays pending and the agent reads it with `user_drawing`.
 
 The plugin finds the daemon through `~/.fxpilot/daemons/<port>.json` (`%USERPROFILE%` on Windows), written when the daemon starts. It holds the local API token, so do not share it.
 

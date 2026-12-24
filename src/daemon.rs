@@ -125,6 +125,8 @@ struct DrawingBody {
     image: String,
     #[serde(default)]
     note: String,
+    /// Conversa escolhida pela pessoa (o `session` de `/agents`); sem ela, o desenho só fica guardado.
+    to: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -280,20 +282,31 @@ async fn save_drawing(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>,
         Err(e) => return reply(Err(e)),
     };
     let id = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let sent_to = match drawings.meta(&id) {
-        Some(meta) => {
+    // Sem destino escolhido, o desenho só fica guardado, para a tool `user_drawing`.
+    let sent_to = match body.to.as_deref().zip(drawings.meta(&id)) {
+        Some((session, meta)) => {
+            let mark = |seen| {
+                if let Err(e) = drawings.set_seen(&id, seen) {
+                    eprintln!("fxpilot: não marquei o desenho: {e:#}");
+                }
+            };
+            // Já sai de pendente: enquanto a conversa escolhida não o busca, a tool de outro agente o levaria.
+            mark(true);
             let message = Message { id: id.clone(), player: meta.player, note: meta.note, path: agents::slashed(&path), at: meta.at };
-            app.agents.send(message).await
+            let sent_to = app.agents.send(session, message).await;
+            if sent_to.is_none() {
+                mark(false);
+            }
+            sent_to
         }
         None => None,
     };
-    // Já levada: deixa de ser pendente agora, para não chegar de novo no resultado de uma tool.
-    if sent_to.is_some()
-        && let Err(e) = drawings.set_seen(&id, true)
-    {
-        eprintln!("fxpilot: não marquei o desenho como visto: {e:#}");
-    }
     reply(Ok(json!({ "ok": true, "path": path, "sent_to": sent_to })))
+}
+
+/// Conversas que podem receber um desenho, e o servidor deste daemon: a interface guarda a escolha por servidor.
+async fn agent_list(State(app): State<Arc<App>>) -> Response {
+    Json(json!({ "server_dir": agents::slashed(&app.cfg.server.dir), "conversations": app.agents.open() })).into_response()
 }
 
 /// Chamado a cada ~1 s por cada conversa aberta: registra a conversa e entrega o que for dela.
@@ -374,6 +387,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/update", get(update_status))
         .route("/update/check", post(update_check))
         .route("/update/download", post(update_download))
+        .route("/agents", get(agent_list))
         .route("/agent/poll", post(agent_poll))
         .route("/agent/result", post(agent_result))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
@@ -805,11 +819,11 @@ pub mod testing {
     }
 
     /// Envia um desenho como a interface; devolve o `sent_to`.
-    pub async fn draw(cfg: &Config, note: &str) -> Value {
+    pub async fn draw(cfg: &Config, note: &str, to: Option<&str>) -> Value {
         let res = reqwest::Client::new()
             .post(format!("http://{}/drawing", cfg.daemon.listen))
             .header("x-fxpilot-token", cfg.token().unwrap())
-            .json(&json!({ "image": "/9j/4A==", "note": note }))
+            .json(&json!({ "image": "/9j/4A==", "note": note, "to": to }))
             .send()
             .await
             .unwrap();
@@ -914,7 +928,7 @@ mod tests {
         let drawings = Drawings::new(&a.dir);
         assert_eq!(client.poll("s", 1).await, Some(None));
         let (cfg, send) = (a.clone(), a.clone());
-        let send = tokio::spawn(async move { testing::draw(&send, "aqui").await });
+        let send = tokio::spawn(async move { testing::draw(&send, "aqui", Some("s")).await });
         let id = loop {
             if let Some(Some(id)) = client.poll("s", 1).await {
                 break id;
@@ -925,6 +939,23 @@ mod tests {
         assert_eq!(Drawings::new(&cfg.dir).pending(), 0);
         client.not_delivered(&id).await.unwrap();
         assert_eq!(drawings.pending(), 1);
+    }
+
+    /// Com uma conversa aberta e sem destino escolhido, ninguém recebe.
+    #[tokio::test]
+    async fn sem_destino_so_guarda() {
+        let root = temp("sem-destino");
+        let (a, listen) = testing::daemon(&root).await;
+        let client = DaemonClient::with_home(a.clone(), None).unwrap();
+        assert_eq!(client.poll("s", 1).await, Some(None));
+        assert_eq!(testing::draw(&a, "aqui", Some("outra")).await, Value::Null);
+        assert_eq!(testing::draw(&a, "aqui", None).await, Value::Null);
+        assert_eq!(client.poll("s", 1).await, Some(None));
+        assert_eq!(Drawings::new(&a.dir).pending(), 2);
+        let request = reqwest::Client::new().get(format!("http://{listen}/agents")).header("x-fxpilot-token", a.token().unwrap());
+        let list = request.send().await.unwrap().json::<Value>().await.unwrap();
+        assert_eq!(list["conversations"], json!([{ "session": "s", "title": "agent waiting" }]));
+        assert_eq!(list["server_dir"], agents::slashed(&a.server.dir));
     }
 
     #[test]

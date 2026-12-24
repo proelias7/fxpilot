@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { listen } from "@tauri-apps/api/event";
 import { Player, drawingFrame, endDrawing, drawingDelivered, pasteInChat, sendDrawing, showDrawing } from "./api";
 import Balloon from "./Balloon";
+import { useDestinations } from "./Destination";
 import { Point, Shape, Tool, fontSize, paint } from "./shapes";
 
 const TOOLS: { id: Tool; label: string; key: string; icon: string }[] = [
@@ -76,6 +77,7 @@ function Sheet({ player, image }: Session) {
   const [atTop, setAtTop] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const destinations = useDestinations();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -132,6 +134,11 @@ function Sheet({ player, image }: Session) {
 
   const send = async () => {
     if (sending) return;
+    const drawn = withTyped(shapes);
+    // Sem pedido, o Claude que recebe adivinharia o que fazer; um texto escrito no desenho já é o pedido.
+    if (!note.trim() && !drawn.some((s) => s.tool === "text")) return setError("Not sent: write what you want Claude to do.");
+    const to = destinations.chosen;
+    if (!to) return setError("Not sent: choose which conversation gets it, next to your message.");
     setSending(true);
     setError(null);
     const k = Math.min(1, MAX_SENT_WIDTH / image.width);
@@ -141,7 +148,7 @@ function Sheet({ player, image }: Session) {
     const ctx = out.getContext("2d")!;
     ctx.scale(k, k);
     ctx.drawImage(image, 0, 0);
-    for (const s of withTyped(shapes)) paint(ctx, s, image.width);
+    for (const s of drawn) paint(ctx, s, image.width);
     commitText();
     // A cópia serve a qualquer chat; se o Windows a negar, o envio ao agente segue igual.
     const copied = await navigator.clipboard.write([new ClipboardItem({ "image/png": toBlob(out, "image/png") })]).then(
@@ -149,16 +156,20 @@ function Sheet({ player, image }: Session) {
       () => false,
     );
     try {
-      const { sent_to, path } = await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim());
+      const { sent_to, path } = await sendDrawing(player, await toBase64(await toBlob(out, "image/jpeg", 0.88)), note.trim(), to.kind === "chat" ? to.id : null);
       let sentTo = sent_to ?? null;
       let problem: string | null = null;
-      // Nenhuma conversa desta máquina o pegou (a da nuvem não tem como pedir): vai pela janela do app.
-      if (!sentTo && copied) {
+      if (to.kind === "chat" && !sentTo) problem = `"${to.title}" did not answer`;
+      // Conversa na nuvem não tem como pedir o desenho ao daemon: vai pela janela do app.
+      if (to.kind === "window") {
+        const id = path.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
+        // Já conta como entregue: enquanto cola, a tool de outro agente o levaria.
+        await drawingDelivered(id, true).catch(() => undefined);
         try {
-          sentTo = await pasteInChat(chatText(note.trim(), player));
-          const id = path.replace(/^.*[\\/]/, "").replace(/\.[^.]+$/, "");
-          await drawingDelivered(id).catch(() => undefined);
+          if (!copied) throw new Error("Windows did not let fxpilot copy the image");
+          sentTo = await pasteInChat(to.id, to.title, chatText(note.trim(), player));
         } catch (e) {
+          await drawingDelivered(id, false).catch(() => undefined);
           problem = String((e as Error).message ?? e);
         }
       }
@@ -171,7 +182,7 @@ function Sheet({ player, image }: Session) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      const inField = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
       if (e.key === "Escape") return cancel();
       if (inField) return;
       if (e.ctrlKey && e.key.toLowerCase() === "z") setShapes((old) => old.slice(0, -1));
@@ -225,6 +236,7 @@ function Sheet({ player, image }: Session) {
           barAtTop={atTop}
           away={stroke !== null}
           sending={sending}
+          destinations={destinations}
           note={note}
           onNote={setNote}
           onSend={() => void send()}

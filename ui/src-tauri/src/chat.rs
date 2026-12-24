@@ -1,6 +1,6 @@
 //! Último recurso do desenho com recado, quando nenhuma conversa do Claude Code nesta máquina o pegou (conversa na
-//! nuvem, sem plugin): cola a imagem e o recado na janela do app do Claude usada por último e envia. O campo do chat
-//! é achado e conferido por UI Automation; o teclado só é usado com essa janela e esse campo em foco.
+//! nuvem, sem plugin): cola a imagem e o recado na janela do app do Claude que a pessoa escolheu e envia. Nunca escolhe
+//! sozinho: com várias janelas abertas, a da frente ou a usada por último pode ser de outro projeto. O campo do chat é achado e conferido por UI Automation; o teclado só é usado com essa janela e esse campo em foco.
 
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
@@ -57,26 +57,39 @@ struct Chat {
     title: String,
 }
 
-/// A janela do app usada por último: a primeira na ordem de empilhamento, que é a do EnumWindows.
-fn last_used() -> Option<Chat> {
+fn title_of(window: HWND) -> String {
+    text_of(|b| unsafe { GetWindowTextW(window, b) }).trim_end_matches(" — Claude").to_string()
+}
+
+/// Uma janela aberta do app do Claude, para a pessoa escolher.
+#[derive(serde::Serialize)]
+pub struct ChatWindow {
+    id: isize,
+    title: String,
+}
+
+/// As janelas abertas (não minimizadas) do app do Claude.
+pub fn windows() -> Vec<ChatWindow> {
+    open_chats().into_iter().map(|c| ChatWindow { id: c.window.0 as isize, title: c.title }).collect()
+}
+
+fn open_chats() -> Vec<Chat> {
     unsafe extern "system" fn visit(window: HWND, found: LPARAM) -> BOOL {
-        let found = unsafe { &mut *(found.0 as *mut Option<Chat>) };
+        let found = unsafe { &mut *(found.0 as *mut Vec<Chat>) };
         let shown = unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() };
         // O CLI também se chama claude.exe, mas não tem janela do Chromium.
         if shown
             && text_of(|b| unsafe { GetClassNameW(window, b) }) == "Chrome_WidgetWin_1"
             && image_name(window).as_deref() == Some("claude.exe")
         {
-            let title = text_of(|b| unsafe { GetWindowTextW(window, b) });
+            let title = title_of(window);
             if !title.is_empty() {
-                *found = Some(Chat { window, title: title.trim_end_matches(" — Claude").to_string() });
-                return false.into();
+                found.push(Chat { window, title });
             }
         }
         true.into()
     }
-    let mut found = None;
-    // Parar no meio (achou) volta como erro: vale o que ficou em `found`.
+    let mut found = Vec::new();
     let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
     found
 }
@@ -146,11 +159,16 @@ fn copy_text(text: &str) -> windows::core::Result<()> {
     }
 }
 
-/// Cola a imagem que já está na área de transferência e `text` no chat, e envia. Devolve o título da janela.
+/// Cola a imagem que já está na área de transferência e `text` no chat da janela `id`, e envia. Devolve o título dela.
+/// `title` é o que a pessoa viu ao escolher: se a janela já mostra outra conversa, nada é colado.
 /// Um rascunho da pessoa nunca é enviado nem alterado. Bloqueia por alguns segundos: fora da thread principal.
-pub fn send(text: &str) -> Outcome<String> {
+pub fn send(id: isize, title: &str, text: &str) -> Outcome<String> {
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let result = last_used().ok_or_else(|| "the Claude app is not open".to_string()).and_then(|chat| deliver(chat, text));
+    let result = open_chats()
+        .into_iter()
+        .find(|c| c.window.0 as isize == id && c.title == title)
+        .ok_or_else(|| format!("the Claude window \"{title}\" is no longer open on that conversation"))
+        .and_then(|chat| deliver(chat, text));
     if com.is_ok() {
         unsafe { CoUninitialize() };
     }
@@ -194,7 +212,7 @@ fn deliver(chat: Chat, text: &str) -> Outcome<String> {
         return Err("there is an unsent message in the Claude chat".into());
     }
     unsafe { composer.SetFocus() }.map_err(failed)?;
-    let ours = || in_front() && focused(&composer);
+    let ours = || in_front() && title_of(chat.window) == chat.title && focused(&composer);
     wait(Duration::from_secs(1), || ours().then_some(())).ok_or("could not focus the Claude chat")?;
 
     const LEFT: &str = "it is in the Claude chat but was not sent: press Enter there";
@@ -233,11 +251,14 @@ mod tests {
     #[ignore = "precisa do app do Claude aberto"]
     fn finds_the_chat() {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
-        let chat = last_used().expect("janela do Claude");
         let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.unwrap();
-        let found = wait(Duration::from_secs(4), || composers(&automation, chat.window).ok().filter(|c| !c.is_empty())).expect("campo");
-        for c in &found {
-            println!("{}: foco={:?} vazio={}", chat.title, unsafe { c.CurrentHasKeyboardFocus() }, typed(c).unwrap().is_empty());
+        for chat in open_chats() {
+            let found =
+                wait(Duration::from_secs(4), || composers(&automation, chat.window).ok().filter(|c| !c.is_empty())).unwrap_or_default();
+            println!("{}: {} campo(s)", chat.title, found.len());
+            for c in &found {
+                println!("  foco={:?} vazio={}", unsafe { c.CurrentHasKeyboardFocus() }, typed(c).unwrap().is_empty());
+            }
         }
     }
 
