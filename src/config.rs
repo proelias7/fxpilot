@@ -133,6 +133,9 @@ pub struct Sim {
     pub http: bool,
     /// Snapshot (db_snapshot) fixo para o banco simulado. Sem ele, uma cópia nova do banco real a cada início.
     pub seed: Option<String>,
+    /// Identificadores dos players simulados (license:..., steam:...). Sem eles, os de quem entrou no servidor de
+    /// verdade pelo fxpilot (`identity_file`).
+    pub identifiers: Vec<String>,
     /// Lê a colisão dos mapas das resources.
     pub map: bool,
     /// node (22 ou mais novo) que roda o simulador.
@@ -149,6 +152,7 @@ impl Default for Sim {
             resources: Vec::new(),
             http: false,
             seed: None,
+            identifiers: Vec::new(),
             map: true,
             node: "node".into(),
             browser: None,
@@ -166,6 +170,19 @@ impl Config {
         cfg.client.devtools = self.sim.devtools.clone();
         cfg.client.devtools2 = self.sim.devtools.rsplit_once(':').map(|(host, _)| format!("{host}:{}", self.sim_port(Player::Two)));
         cfg
+    }
+
+    /// Os identificadores que o servidor de verdade viu no player, para o simulado achar os personagens dele na cópia do banco.
+    pub fn identity_file(&self) -> PathBuf {
+        self.dir.join(".sim").join("identity.json")
+    }
+
+    /// Os identificadores dos players simulados; vazio: os de um player novo.
+    pub fn identifiers(&self) -> Vec<String> {
+        if !self.sim.identifiers.is_empty() {
+            return self.sim.identifiers.clone();
+        }
+        std::fs::read_to_string(self.identity_file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
     /// Porta de DevTools do player no simulador.

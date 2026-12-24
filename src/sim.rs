@@ -144,6 +144,7 @@ impl Simulator {
             "http": cfg.sim.http,
             "seed": seed.path,
             "seedProblem": seed.problem,
+            "identifiers": cfg.identifiers(),
             "map": cfg.sim.map,
             "bridge": bridge,
             "token": cfg.token()?,

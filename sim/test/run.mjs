@@ -35,6 +35,7 @@ listen = "127.0.0.1:30925"
 listen = "127.0.0.1:30940"
 devtools = "127.0.0.1:13982"
 seed = "base"
+identifiers = ["license:abc", "steam:110000100000001"]
 ${process.env.SIM_BROWSER ? `browser = ${q(process.env.SIM_BROWSER)}` : ''}
 `,
 )
@@ -57,6 +58,8 @@ LOCK TABLES \`itens\` WRITE;
 set autocommit=0;
 INSERT INTO \`itens\` VALUES (1,'água\\nSET NAMES'),(2,'pão');
 UNLOCK TABLES;
+CREATE TABLE \`contas\` (\`id\` int(11) NOT NULL AUTO_INCREMENT, \`nome\` varchar(50) NOT NULL, \`saldo\` int(11) NOT NULL DEFAULT 0, PRIMARY KEY (\`id\`)) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4;
+INSERT INTO \`contas\` VALUES (1,'Agente',500);
 commit;
 /*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS */;
 /*M!100616 SET NOTE_VERBOSITY=@OLD_NOTE_VERBOSITY */;
@@ -115,6 +118,12 @@ async function test(name, body) {
   }
 }
 
+await test('com o simulador parado, o erro diz como subi-lo', async () => {
+  for (const [tool, args] of [['game_state'], ['db_query', { sql: 'SELECT 1' }], ['server_command', { command: 'status' }], ['coords_check', { points: [{ x: 0, y: 0, z: 70 }] }]]) {
+    const error = await call(tool, args).then(() => '', (error) => error.message)
+    if (!error.includes('chame game_connect')) throw new Error(`${tool}: ${error}`)
+  }
+})
 await test('navegador que não abre dá erro e não derruba o simulador', async () => {
   await call('env_control', { target: 'sim', action: 'start' })
   const taken = createServer((_request, response) => response.end('[]')).listen(13982, '127.0.0.1')
@@ -125,6 +134,10 @@ await test('navegador que não abre dá erro e não derruba o simulador', async 
   equal([error.includes('outro programa'), (await call('env_status')).sim.running], [true, true])
 })
 await test('game_connect sobe o simulador e entra', async () => equal((await call('game_connect')).ok, true))
+await test('o player simulado é quem a config diz, e inventa só o que falta', async () => {
+  const mine = await lua('GetPlayerIdentifiers(GetPlayers()[1])', { side: 'server' })
+  equal([mine.slice(0, 2), mine.length, mine[3]], [['license:abc', 'steam:110000100000001'], 4, 'ip:127.0.0.1'])
+})
 await test('comando, NUI, evento e banco numa chamada', async () => {
   const { screen } = await run(
     { do: 'command', command: 'painel' },
@@ -144,6 +157,10 @@ await test('snapshot e restore do banco', async () => {
 await test('o dump do MariaDB entra sem erro', async () => {
   equal((await call('env_status')).sim.start.seedErrors, [])
   equal((await call('db_query', { sql: 'SELECT nome FROM itens ORDER BY id' })).rows, [{ nome: 'água\nSET NAMES' }, { nome: 'pão' }])
+})
+await test('os .sql das resources não rodam por cima da cópia do banco', async () => {
+  equal((await call('db_query', { sql: 'SELECT COUNT(*) AS n FROM contas' })).rows, [{ n: 1 }])
+  equal((await call('logs', { source: 'simulator', contains: '.sql files of the resources did not run' })).lines.length, 1)
 })
 await test('information_schema com mais de 500 colunas', async () => {
   const columns = Array.from({ length: 600 }, (_, i) => `c${i} INT`).join(', ')

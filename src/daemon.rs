@@ -41,6 +41,8 @@ struct App {
     agents: Agents,
     /// Modo da janela: Headless (simulador) ou Jogo.
     mode: Mutex<Env>,
+    /// Se o daemon já leu quem é o player que está no servidor de verdade: uma vez por entrada.
+    identity: Mutex<bool>,
     /// Arquivo de descoberta gravado na partida, apagado no `/shutdown`.
     discovery: OnceLock<PathBuf>,
 }
@@ -55,6 +57,7 @@ impl App {
             updater,
             agents: Agents::default(),
             mode: Mutex::new(saved_mode(&cfg)),
+            identity: Mutex::new(false),
             discovery: OnceLock::new(),
             cfg,
         })
@@ -199,8 +202,26 @@ async fn status(State(app): State<Arc<App>>) -> Response {
                     .is_ok_and(|r| r.iter().any(|n| n == "agent_bridge") || r.iter().filter(|n| *n != "game").count() >= 2);
             s[name]["loaded"] = loaded.into();
         }
+        learn_identity(&app, s["client"]["loaded"] == true);
     }
     reply(status)
+}
+
+/// Com o player dentro do servidor de verdade, guarda quem ele é para o simulador.
+fn learn_identity(app: &Arc<App>, inside: bool) {
+    if std::mem::replace(&mut *app.identity.lock().unwrap(), inside) || !inside {
+        return;
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        // O servidor só responde pelo player depois de ele terminar de entrar.
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if app.game.get(Player::One).remember_identity().await.is_ok() {
+                return;
+            }
+        }
+    });
 }
 
 async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(String, String)>) -> Response {
@@ -1001,6 +1022,7 @@ mod tests {
             updater: Updater::new(&cfg),
             agents: Agents::default(),
             mode: Mutex::new(Env::Sim),
+            identity: Mutex::new(false),
             discovery: OnceLock::new(),
         });
         let router =

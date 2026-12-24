@@ -1,7 +1,7 @@
 //! Lado servidor da bridge: instala a resource, fala RCON e chama as rotas HTTP dela.
 
 use crate::config::Config;
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,6 +66,17 @@ impl Bridge {
         Ok(out)
     }
 
+    /// O erro de quem chama o servidor, ou o simulador, com ele parado.
+    pub fn stopped(&self) -> String {
+        let at = &self.cfg.server.endpoint;
+        if self.cfg.simulated {
+            return format!(
+                "o simulador em {at} não está no ar: chame game_connect, que o sobe e entra nele em segundos (ou env_control com sim, start, para subir só ele). Para agir no FiveM e no servidor de verdade, passe env \"game\""
+            );
+        }
+        format!("o servidor em {at} não está no ar: suba-o com env_control (server, start)")
+    }
+
     fn files_current(&self) -> bool {
         if self.cfg.simulated {
             return true;
@@ -78,10 +89,7 @@ impl Bridge {
     pub async fn install(&self) -> Result<String> {
         // No simulador a bridge já sobe com ele: se não responde, ele é que não está no ar.
         if self.cfg.simulated {
-            bail!(
-                "o simulador em {} não respondeu; suba-o com env_control (sim, start) ou game_connect. Para agir no FiveM e no servidor de verdade, passe env \"game\"",
-                self.cfg.server.endpoint
-            );
+            bail!("{}", self.stopped());
         }
         let mut last = self.last_install.lock().await;
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
@@ -126,7 +134,10 @@ impl Bridge {
     pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
         // Entrar carrega todas as resources no client: num servidor grande passa do prazo comum.
         let timeout = if route == "connect" { Duration::from_secs(90) } else { TIMEOUT };
-        self.send(&format!("sim/{route}"), body, timeout).await.with_context(|| format!("simulador ({route})"))
+        self.send(&format!("sim/{route}"), body, timeout).await.map_err(|e| match e.downcast_ref::<reqwest::Error>() {
+            Some(cause) if cause.is_connect() => anyhow!("{}", self.stopped()),
+            _ => e.context(format!("simulador ({route})")),
+        })
     }
 
     async fn send(&self, path: &str, body: &Value, timeout: Duration) -> Result<Value> {

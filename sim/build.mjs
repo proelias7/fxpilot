@@ -25,6 +25,9 @@ if (!existsSync(here('engine/node_modules/vite'))) run('npm', ['ci', '--no-audit
  * mais derruba o build: é o aviso para conferir se o motor já corrigiu.
  */
 const FIXES = {
+  // Por cima da cópia do banco de verdade, os .sql das resources (instalação, migração, dados de exemplo) mudariam os
+  // dados que os scripts vão ler, e o FXServer não os roda.
+  'core/engine/oxmysql.ts': [[`const seeds = this.#host.seeds()`, `const seeds = client.seeded ? [] : this.#host.seeds()`]],
   // Uma linha do information_schema virava um SELECT do UNION ALL, e o SQLite aceita 500: bastava um banco de verdade.
   'core/db/compile.ts': [
     [

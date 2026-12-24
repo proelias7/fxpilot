@@ -272,7 +272,16 @@ fn client_log(player: Player, since: Option<u64>) -> Result<(Vec<String>, u64)> 
 
 impl Game {
     pub fn new(cfg: Arc<Config>, bridge: Arc<Bridge>, player: Player) -> Result<Self> {
-        Ok(Self { cdp: Cdp::new(&cfg.devtools(player)), bridge, cfg, player, last_nui: Default::default() })
+        let devtools = cfg.devtools(player);
+        let closed = if cfg.simulated {
+            format!(
+                "o player {} não está no simulador: chame game_connect, que sobe o simulador e entra em segundos. Para agir no FiveM de verdade, passe env \"game\"",
+                player.number()
+            )
+        } else {
+            format!("o FiveM não está aberto (o DevTools da NUI em {devtools} não responde)")
+        };
+        Ok(Self { cdp: Cdp::new(&devtools, closed), bridge, cfg, player, last_nui: Default::default() })
     }
 
     /// Executa uma ação da bridge no client, pelo NUI callback (não passa pelo servidor).
@@ -299,6 +308,9 @@ impl Game {
     pub async fn server_command(&self, command: &str) -> Result<Value> {
         // O FXServer responde quando o comando termina; comandos sem saída não respondem e custam só esta espera.
         let out = self.bridge.rcon(command, Duration::from_millis(1500)).await?;
+        if out.trim().is_empty() && !port_open(self.bridge.endpoint()).await {
+            bail!("{}", self.bridge.stopped());
+        }
         Ok(json!({ "output": clean(out.trim()) }))
     }
 
@@ -530,6 +542,20 @@ impl Game {
         Ok(r["data"].as_str().context("o DevTools não devolveu imagem")?.to_string())
     }
 
+    /// Guarda os identificadores do player que está no servidor de verdade; ver `Config::identity_file`.
+    pub async fn remember_identity(&self) -> Result<()> {
+        let id = self.client("state", Value::Null).await?["serverId"].as_u64().context("o player ainda não tem id no servidor")?;
+        let read = self.lua(Side::Server, &format!("GetPlayerIdentifiers({id})")).await?;
+        let identifiers: Vec<String> =
+            serde_json::from_value(read["result"].clone()).with_context(|| format!("sem identificadores: {read}"))?;
+        if !identifiers.is_empty() {
+            let file = self.cfg.identity_file();
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, serde_json::to_string(&identifiers)?)?;
+        }
+        Ok(())
+    }
+
     /// Leva o client para dentro do servidor configurado e espera a bridge responder.
     pub async fn connect(&self) -> Result<Value> {
         if self.cfg.simulated {
@@ -573,6 +599,9 @@ impl Game {
                 }
                 Place::InServer if self.cdp.has_context("agent_bridge").await.unwrap_or(false) => {
                     if let Ok(state) = self.client("state", Value::Null).await {
+                        if let Err(e) = self.remember_identity().await {
+                            eprintln!("fxpilot: o simulador vai usar um player novo: {e:#}");
+                        }
                         let mut result = json!({ "ok": true, "how": how, "state": state, "interface": interface });
                         if let Some(l) = light_profile {
                             result["light_profile"] = l.into();

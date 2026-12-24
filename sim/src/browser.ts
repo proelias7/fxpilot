@@ -136,6 +136,7 @@ function freshProfile(path: string): string {
  */
 export class Screen {
   readonly #shell: Shell
+  readonly #port: number
   readonly #socket: WebSocket
   readonly #client: Client
   readonly #simulator: Simulator
@@ -158,8 +159,9 @@ export class Screen {
   /** Teclas do jogo que estão seguradas. */
   readonly #held = new Set<string>()
 
-  private constructor(shell: Shell, socket: WebSocket, simulator: Simulator, client: Client, options: ScreenOptions) {
+  private constructor(shell: Shell, port: number, socket: WebSocket, simulator: Simulator, client: Client, options: ScreenOptions) {
     this.#shell = shell
+    this.#port = port
     this.#socket = socket
     this.#simulator = simulator
     this.#client = client
@@ -211,7 +213,7 @@ export class Screen {
       socket.addEventListener('open', () => resolve(), { once: true })
       socket.addEventListener('error', () => reject(new Error('não conectei na tela do simulador')), { once: true })
     })
-    const screen = new Screen(shell, socket, simulator, client, options)
+    const screen = new Screen(shell, port, socket, simulator, client, options)
     socket.addEventListener('message', ({ data }) => screen.#receive(JSON.parse(String(data))))
     socket.addEventListener('close', () => screen.#closed())
     await screen.#start()
@@ -332,10 +334,12 @@ export class Screen {
     this.#held.clear()
   }
 
-  close(): void {
+  async close(): Promise<void> {
     this.#closing = true
     clearTimeout(this.#watched)
     this.#socket.close()
+    // Sem janela, o processo aberto pode ser só um lançador: quem fecha o navegador inteiro é ele mesmo.
+    if (this.#shell.window === undefined) await closeLeftover(this.#port).catch(() => {})
     this.#shell.process.kill()
   }
 
@@ -343,7 +347,7 @@ export class Screen {
     for (const { reject } of this.#calls.values()) reject(new Error('a tela do simulador fechou'))
     this.#calls.clear()
     if (this.#closing) return
-    this.close()
+    void this.close()
     this.#options.onLost()
   }
 

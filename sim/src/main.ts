@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { closeLeftover, Screen } from './browser.ts'
 import { type Assets, Simulator, type SimulatorOptions } from './simulator.ts'
@@ -25,15 +26,16 @@ const module = (name: string) => WebAssembly.compile(readFileSync(new URL(name, 
 /** A entrada continua aberta depois da primeira linha: é o fim dela que avisa que o fxpilot morreu. */
 function firstLine(): Promise<string> {
   return new Promise((resolve) => {
+    const exit = () => process.exit(0)
     let text = ''
     const read = (chunk: Buffer) => {
       text += chunk.toString('utf8')
       const end = text.indexOf('\n')
       if (end === -1) return
-      process.stdin.off('data', read)
+      process.stdin.off('data', read).off('end', exit)
       resolve(text.slice(0, end))
     }
-    process.stdin.on('data', read).once('end', () => process.exit(0))
+    process.stdin.on('data', read).once('end', exit)
   })
 }
 
@@ -87,16 +89,20 @@ async function enter(player: number): Promise<unknown> {
 }
 
 function leave(player: number): unknown {
-  screens.get(player)?.close()
+  void screens.get(player)?.close()
   screens.delete(player)
   return { ok: simulator.disconnect(player) }
 }
 
+let stopping = false
+
 function shutdown(): void {
-  for (const screen of screens.values()) screen.close()
+  if (stopping) return
+  stopping = true
+  const closed = Promise.all([...screens.values()].map((screen) => screen.close()))
   simulator.stop()
   wire.close()
-  process.exit(0)
+  void Promise.race([closed, sleep(3000)]).then(() => process.exit(0))
 }
 
 const wire = new Wire(

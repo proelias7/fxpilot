@@ -59,6 +59,8 @@ export interface SimulatorOptions {
   readonly seed: string | undefined
   /** Por que o banco simulado está sem a cópia do real. */
   readonly seedProblem: string | undefined
+  /** Os do player de verdade, para o simulado achar os personagens dele no banco. Vazio: um player novo. */
+  readonly identifiers: readonly string[]
   readonly map: boolean
   /** Arquivos da resource agent_bridge, por nome. */
   readonly bridge: Readonly<Record<string, string>>
@@ -75,6 +77,14 @@ export interface Client {
 }
 
 type Pace = keyof typeof QUIET
+
+/** Os dois players são a mesma pessoa, como no jogo; do que falta de cada tipo, um inventado. */
+function identifiersOf(name: string, number: number, real: readonly string[]): string[] {
+  const invented = [licenseOf(name), `steam:11000010000000${number}`, `discord:10000000000000000${number}`]
+  const kind = (identifier: string) => identifier.split(':')[0]
+  const missing = invented.filter((identifier) => !real.some((other) => kind(other) === kind(identifier)))
+  return [...real.filter((identifier) => kind(identifier) !== 'ip'), ...missing, 'ip:127.0.0.1']
+}
 
 /**
  * O servidor e os clients simulados, vivos entre uma chamada e outra. O relógio anda com a hora real;
@@ -177,10 +187,13 @@ export class Simulator {
           track(
             open(connection).then((client) => {
               database.opened(client)
-              if (options.seed !== undefined) {
-                seedErrors.push(...client.seed([{ path: 'seed', sql: readable(readFileSync(options.seed, 'utf8')) }]))
-              }
-              return client
+              if (options.seed === undefined) return client
+              seedErrors.push(...client.seed([{ path: 'seed', sql: readable(readFileSync(options.seed, 'utf8')) }]))
+              notes.push({
+                channel: 'server oxmysql',
+                text: "the database is a copy of the real one, so the .sql files of the resources did not run: a table or column missing here is missing there too. To try one of those files, run it with db_query.",
+              })
+              return Object.assign(client, { seeded: true })
             }),
           ),
       },
@@ -237,7 +250,7 @@ export class Simulator {
     if (existing !== undefined && existing.player.state === 'joined') return existing
     const name = number === 1 ? 'Agente' : `Agente ${number}`
     const { client: manager, player } = await this.engine.connect(
-      { name, identifiers: [licenseOf(name), `steam:11000010000000${number}`, `discord:10000000000000000${number}`, 'ip:127.0.0.1'] },
+      { name, identifiers: identifiersOf(name, number, this.#options.identifiers) },
       { watchdog: { timeoutMs: 15_000 } },
     )
     const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
