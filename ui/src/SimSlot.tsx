@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, setSimView, undockScreen } from "./api";
+import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, getUsage, inTauri, joinSim, setMeter, setSimView, undockScreen } from "./api";
 import { Icon, Tool } from "./Icon";
 import { latest } from "./latest";
 
@@ -133,6 +133,22 @@ export default function SimSlot({ player, up, entering, first, players, expanded
       void undockScreen(player, hosted);
     };
   }, [hosted, player]);
+
+  // O medidor por cima da tela. A CPU e a RAM são do fxpilot inteiro: só a primeira tela as mostra, e as outras, o FPS delas.
+  useEffect(() => {
+    if (!inTauri || hosted === null) return;
+    let live = true;
+    let timer = 0;
+    const tick = async () => {
+      if (!document.hidden) await setMeter(player, first ? await getUsage().catch(() => ({})) : {}).catch(() => {});
+      if (live) timer = window.setTimeout(tick, 2000);
+    };
+    void tick();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [hosted, player, first]);
 
   // F8 fora da tela (na lateral, nos logs) abre o console do primeiro jogador do palco e leva o teclado para ele.
   useEffect(() => {
