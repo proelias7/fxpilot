@@ -56,6 +56,9 @@ type Props = {
   /** Se os mapas das resources vêm com as texturas, em todas as telas. */
   textures: boolean;
   onTextures: (on: boolean) => void;
+  /** Sem som. Só a tela se cala: para os scripts, o som tocou. */
+  muted: boolean;
+  onMute: (muted: boolean) => void;
   /** Esta tela passou a ser a em uso: ganhou o teclado ou um clique na barra. */
   onSelect: (player: Player) => void;
   onNotice: (text: string, error: boolean) => void;
@@ -65,7 +68,7 @@ type Props = {
  * Lugar de um jogador do emulador no palco. A tela dele é uma janela do próprio emulador, com as NUIs de verdade sobre o
  * mundo dele (sim/src/page/root.js): aqui ela só ganha lugar, e o mouse e o teclado vão do Windows direto para ela.
  */
-export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, fps, onFps, textures, onTextures, onSelect, onNotice }: Props) {
+export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, fps, onFps, textures, onTextures, muted, onMute, onSelect, onNotice }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [read, setScreen] = useState<SimScreen | null | undefined>(undefined);
@@ -115,12 +118,20 @@ export default function SimSlot({ player, up, entering, first, players, expanded
     };
   }, [player, up]);
 
+  // Vem antes do encaixe, que espera por ele: a tela só ganha som ao entrar no palco, e a de um mudo já entra calada.
+  const hushed = useRef<Promise<unknown>>(Promise.resolve());
+  useEffect(() => {
+    if (hosted !== null) hushed.current = setSimView(player, { muted }).catch(() => {});
+  }, [hosted, player, muted]);
+
   useEffect(() => {
     if (!inTauri || hosted === null) return;
     const area = areaRef.current!;
+    const ready = hushed.current;
     let live = true;
     let last = "";
-    const place = (placeRef.current = latest(() => {
+    const place = (placeRef.current = latest(async () => {
+      await ready;
       const rect = rectOf(area);
       if (!live || JSON.stringify(rect) === last || rect.width < 1) return;
       last = JSON.stringify(rect);
@@ -235,6 +246,9 @@ export default function SimSlot({ player, up, entering, first, players, expanded
                 </Tool>
                 <Tool label="Map textures" hint="turn them off to load the maps of your resources faster, with the shapes only. It applies to every player" pressed={textures} onClick={() => onTextures(!textures)}>
                   <Icon name="image" />
+                </Tool>
+                <Tool label={`Mute player ${player}`} hint="silences only this screen. The scripts keep playing their sounds as if it were on" pressed={muted} onClick={() => onMute(!muted)}>
+                  <Icon name={muted ? "muted" : "sound"} />
                 </Tool>
                 <Tool label="City" hint="the whole map" onClick={() => choose({ city: true })}>
                   <Icon name="globe" />

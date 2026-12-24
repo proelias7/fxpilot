@@ -20,6 +20,8 @@ export interface Page {
   readonly window?: number
   /** Avisa quando a janela ganha e perde o teclado. */
   onFocus: (focused: boolean) => void
+  /** Cala a tela; os scripts seguem achando que tocou. */
+  mute(muted: boolean): void
   /** Fecha a página; o navegador sai com a última. */
   close(): Promise<void>
 }
@@ -95,6 +97,7 @@ async function openWindows(app: string, port: number, profile: string): Promise<
         socket: target.webSocketDebuggerUrl,
         window,
         onFocus: () => {},
+        mute: (muted) => void child.stdin.write(`mute ${name} ${muted ? 'on' : 'off'}\n`),
         async close() {
           pages.delete(name)
           child.stdin.write(`close ${name}\n`)
@@ -176,6 +179,8 @@ async function openHeadless(browser: string, port: number, profile: string): Pro
       return {
         socket: `ws://127.0.0.1:${port}/devtools/page/${targetId}`,
         onFocus: () => {},
+        // Este navegador já abre mudo (--mute-audio).
+        mute: () => {},
         close: async () => void (await call('Target.disposeBrowserContext', { browserContextId }).catch(() => {})),
       }
     },
