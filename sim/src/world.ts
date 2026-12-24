@@ -60,6 +60,10 @@ const CARRIED: Box = [-0.12, -0.12, -0.1, 0.12, 0.12, 0.14]
 const carried = ({ type, attachedTo }: ClientEntity) =>
   entityTypeOf(type) === EntityType.object && attachedTo !== undefined && entityTypeOf(attachedTo.type) === EntityType.ped
 
+/** Onde fica a base de uma entidade, a partir da origem dela: a de um objeto é a própria origem. */
+const baseOf = ({ type, model }: ClientEntity): number =>
+  entityTypeOf(type) === EntityType.object ? 0 : ((entityTypeOf(type) === EntityType.vehicle ? vehicleBox(model)?.[2] : undefined) ?? BOXES[entityTypeOf(type)]![2])
+
 /** Se a gravidade vale para uma entidade. */
 const loose = ({ frozen, collision, attachedTo }: ClientEntity) => !frozen && collision && attachedTo === undefined
 /** Se um veículo é dos que ficam no chão, e nada o prende. */
@@ -278,7 +282,7 @@ export class Body {
       return
     }
     const ground = this.#map.ground(vehicle.x, vehicle.y, from[2] + 1)
-    if (ground !== undefined) vehicle.moveTo(vehicle.x, vehicle.y, Math.fround(ground - boxOf(vehicle)[2]))
+    if (ground !== undefined) vehicle.moveTo(vehicle.x, vehicle.y, Math.fround(ground - baseOf(vehicle)))
   }
 
   #follow(ped: ClientEntity, task: Task, seconds: number): void {
@@ -377,7 +381,7 @@ export class Body {
 
   /** O chão de quem está mais perto de uma entidade, a pé e pouco acima ou abaixo da base dela. */
   #near(entity: ClientEntity): number | undefined {
-    const base = entity.z + boxOf(entity)[2]
+    const base = entity.z + baseOf(entity)
     let found: number | undefined
     let near = TOGETHER
     for (const other of this.#world.entities) {
@@ -392,7 +396,7 @@ export class Body {
 
   /** Leva a base de uma entidade até o chão, no máximo `most` metros de cada vez: o do mapa ou, sem ele, `floor`. */
   #rest(entity: ClientEntity, most: number, floor: number | undefined): boolean {
-    const base = entity.z + boxOf(entity)[2]
+    const base = entity.z + baseOf(entity)
     const ground = this.#map.ground(entity.x, entity.y, base + 1) ?? floor
     if (ground === undefined || Math.abs(ground - base) >= SETTLES) return false
     const left = ground - base
@@ -532,7 +536,7 @@ export class Body {
     const settle = (handle: number) => {
       const object = entity(handle)
       const found = object && (this.#map.ground(object.x, object.y, object.z + 1) ?? this.#near(object))
-      if (object !== undefined && found !== undefined) object.moveTo(object.x, object.y, Math.fround(found))
+      if (object !== undefined && found !== undefined) object.moveTo(object.x, object.y, Math.fround(found - baseOf(object)))
       return object !== undefined
     }
     for (const name of ['PlaceObjectOnGroundProperly', 'PlaceObjectOnGroundProperly_2']) set(name, 'BOOL', 'Object object', settle)
