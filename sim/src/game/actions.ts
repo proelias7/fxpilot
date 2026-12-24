@@ -41,6 +41,8 @@ interface Ground {
   goTo(ped: ClientEntity, to: Vec3): void
   walking(ped: ClientEntity): boolean
   stop(ped: ClientEntity): void
+  /** Põe um veículo no chão: o do mapa ou, sem ele, na altura `floor`. Um preso, ou que voa ou boia, fica onde está, e o que volta é false. */
+  land(vehicle: ClientEntity, floor: number): boolean
   /** Tira o player do chão, se ele está nele. */
   jump(): void
 }
@@ -223,10 +225,10 @@ export class Actions {
     if (ped.configFlags.has(NO_START)) vehicle.parts.engineOn = engineOn
   }
 
-  /** Guarda a altura de quem entra em relação ao veículo, para ele sair nela: sem mapa, ninguém mais sabe onde é o chão. */
+  /** Assenta o veículo no chão de quem entra: sem mapa, ninguém mais sabe onde ele é. Do que não se assenta, guarda a altura em que ele sai. */
   #level(vehicle: ClientEntity): void {
     const [x, y, z] = this.#stood
-    if (Math.hypot(vehicle.x - x, vehicle.y - y) < NEAR && Math.abs(vehicle.z - z) < LEVEL) kept.set(vehicle, 'floor', z - vehicle.z)
+    if (Math.hypot(vehicle.x - x, vehicle.y - y) < NEAR && Math.abs(vehicle.z - z) < LEVEL) kept.set(vehicle, 'floor', this.#ground.land(vehicle, z - PED_HEIGHT) ? undefined : z - vehicle.z)
   }
 
   /** O F dentro de um veículo: devagar, ele para e o player desce; depressa, o player se joga. */

@@ -1037,6 +1037,36 @@ await test('dois players perto pisam no mesmo chão em todas as telas, e quem es
   equal(await put('11.9', '11.5'), [11.5, 11.5])
   equal(await put('11.5', '15.0'), [11.5, 15])
 })
+await test('o que um script cria na altura do player cai no chão dele, e a tela do outro player concorda', async () => {
+  await lua('SetEntityCoordsNoOffset(PlayerPedId(), 701.5, 500.0, 11.88, false, false, false)', { player: 2 })
+  const bases = await lua(`
+    SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, 11.5, false, false, false)
+    for _, model in ipairs({ 'zentorno', 'polmav', 'a_m_y_business_01' }) do RequestModel(model) while not HasModelLoaded(model) do Wait(0) end end
+    local at = GetEntityCoords(PlayerPedId())
+    local function base(entity) local low = GetModelDimensions(GetEntityModel(entity)) return GetEntityCoords(entity).z + (IsEntityAPed(entity) and -1.0 or low.z) end
+    carros = {
+      CreateVehicle('zentorno', at.x + 3.0, at.y, at.z, 0.0, true, false),
+      CreateVehicle('zentorno', at.x + 6.0, at.y, at.z - 1.0, 0.0, true, false),
+      CreatePed(4, 'a_m_y_business_01', at.x, at.y + 3.0, at.z + 0.3, 0.0, true, false),
+      CreateVehicle('zentorno', at.x, at.y + 9.0, at.z, 0.0, true, false),
+      CreateVehicle('polmav', at.x + 12.0, at.y, at.z + 1.0, 0.0, true, false),
+    }
+    FreezeEntityPosition(carros[4], true)
+    local before = { base(carros[4]), base(carros[5]) }
+    Wait(1500)
+    local all = {} for i, entity in ipairs(carros) do all[i] = base(entity) end
+    return { all[1], all[2], all[3], all[4] - before[1], all[5] - before[2] }`)
+  equal(bases.map((z) => Math.round(z * 100) / 100), [10.5, 10.5, 10.5, 0, 0])
+  const second = await open(2)
+  const { floor, actors } = (await second.world()).scene
+  second.close()
+  const near = actors.filter(({ type, x, y }) => type === 'vehicle' && y < 505 && x < 708).map(({ z, box }) => Math.abs(z + box[2] - floor) < 0.03)
+  equal(near, [true, true])
+  // Quem entra no carro e sai volta ao mesmo chão.
+  const out = await lua(`SetPedIntoVehicle(PlayerPedId(), carros[1], -1) Wait(300) TaskLeaveVehicle(PlayerPedId(), carros[1], 16) Wait(1200)
+    local z = GetEntityCoords(PlayerPedId()).z for _, entity in ipairs(carros) do DeleteEntity(entity) end return z`)
+  equal(Math.round(out * 100) / 100, 11.5)
+})
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })
   const far = (await page.world()).entities.filter((entity) => entity.x > 2900)

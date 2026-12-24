@@ -21,7 +21,7 @@ import { colorOf, Radar } from './game/radar.ts'
 import { screen } from './game/screen.ts'
 import { vehicles } from './game/vehicles.ts'
 import { weapons } from './game/weapons.ts'
-import { type Box, type ModelNames, vehicleBox } from './models.ts'
+import { type Box, type ModelNames, vehicleBox, vehicleModel } from './models.ts'
 import { mappedKey } from './keys.ts'
 import { adapt, before, kept, setterOf } from './natives.ts'
 import { type PlayerOf, Scene } from './scene.ts'
@@ -39,6 +39,10 @@ const PACES = [1.4, 1.4, 5, 7]
 const NEARBY = 30
 /** Sem mapa, dois players tão perto assim, em metros, pisam no mesmo chão; mais longe, ele pode ter subido ou descido. */
 const TOGETHER = 15
+/** Até quantos metros do chão algo solto se assenta nele, e a velocidade com que cai, em m/s. */
+const [SETTLES, SINKS] = [1.2, 4]
+/** Os veículos que não ficam no chão. */
+const ALOFT = new Set(['HELI', 'PLANE', 'BLIMP', 'BOAT', 'SUBMARINE', 'SUBMARINECAR', 'AMPHIBIOUS_AUTOMOBILE', 'AMPHIBIOUS_QUADBIKE', 'TRAIN'])
 /** Metros em volta do player, ou de onde um script pediu, em que o jogo tem a colisão carregada. */
 const LOADED = 300
 /** Flags dos shape tests: o que o raio pode acertar. */
@@ -56,8 +60,10 @@ const CARRIED: Box = [-0.12, -0.12, -0.1, 0.12, 0.12, 0.14]
 const carried = ({ type, attachedTo }: ClientEntity) =>
   entityTypeOf(type) === EntityType.object && attachedTo !== undefined && entityTypeOf(attachedTo.type) === EntityType.ped
 
-/** Se a gravidade vale para um ped. */
-const loose = (ped: ClientEntity) => !ped.frozen && ped.collision && ped.attachedTo === undefined
+/** Se a gravidade vale para uma entidade. */
+const loose = ({ frozen, collision, attachedTo }: ClientEntity) => !frozen && collision && attachedTo === undefined
+/** Se um veículo é dos que ficam no chão, e nada o prende. */
+const grounded = (vehicle: ClientEntity) => loose(vehicle) && !ALOFT.has(vehicleModel(vehicle.model)?.kind ?? 'CAR')
 
 /** A caixa de uma entidade: a do modelo, se é um veículo do jogo, ou a do tipo. */
 function boxOf(entity: ClientEntity): Box {
@@ -137,6 +143,7 @@ export class Body {
       goTo: (ped, to) => this.#goTo(ped, to, 2, true),
       walking: (ped) => this.#tasks.has(ped),
       stop: (ped) => this.#stop(ped),
+      land: (vehicle, floor) => grounded(vehicle) && this.#rest(vehicle, Infinity, floor),
       jump: () => this.#jump(),
     })
     this.radar = new Radar(client, this.scene, this.pause, texture)
@@ -237,6 +244,7 @@ export class Body {
       else this.#drive(mover, from)
     }
     for (const [entity, task] of this.#tasks) this.#follow(entity, task, seconds)
+    this.#settle(seconds)
     if (mover === ped) this.#drop(ped, seconds)
     else [this.#fall, this.#leap, this.#under] = [0, undefined, undefined]
     this.#motion.turn(now, this.#under)
@@ -270,7 +278,7 @@ export class Body {
       return
     }
     const ground = this.#map.ground(vehicle.x, vehicle.y, from[2] + 1)
-    if (ground !== undefined) vehicle.moveTo(vehicle.x, vehicle.y, Math.fround(ground + 0.6))
+    if (ground !== undefined) vehicle.moveTo(vehicle.x, vehicle.y, Math.fround(ground - boxOf(vehicle)[2]))
   }
 
   #follow(ped: ClientEntity, task: Task, seconds: number): void {
@@ -352,6 +360,44 @@ export class Body {
       if (its !== undefined && floor - its < PED_HEIGHT) lowest = Math.min(lowest, its)
     }
     return lowest
+  }
+
+  /**
+   * Os carros e os peds deste client que os scripts criaram perto de alguém caem até o chão dele, ou sobem do meio dele.
+   * Quase todo script os cria na altura do player, que é a do meio do corpo.
+   */
+  #settle(seconds: number): void {
+    const { playerPed } = this.#world
+    for (const entity of this.#world.entities) {
+      if (entity.owner !== undefined || entity === playerPed || entity.vehicle !== undefined) continue
+      const type = entityTypeOf(entity.type)
+      if (type === EntityType.vehicle ? grounded(entity) : type === EntityType.ped && loose(entity)) this.#rest(entity, SINKS * seconds, this.#near(entity))
+    }
+  }
+
+  /** O chão de quem está mais perto de uma entidade, a pé e pouco acima ou abaixo da base dela. */
+  #near(entity: ClientEntity): number | undefined {
+    const base = entity.z + boxOf(entity)[2]
+    let found: number | undefined
+    let near = TOGETHER
+    for (const other of this.#world.entities) {
+      const mine = other === this.#world.playerPed
+      if (other.type !== NetObjType.player || (!mine && other.owner === undefined)) continue
+      const distance = Math.hypot(other.x - entity.x, other.y - entity.y)
+      const floor = distance < near ? (mine ? this.posture : this.#postureOf(other.owner!))?.floor : undefined
+      if (floor !== undefined && Math.abs(base - floor) < SETTLES) [found, near] = [floor, distance]
+    }
+    return found
+  }
+
+  /** Leva a base de uma entidade até o chão, no máximo `most` metros de cada vez: o do mapa ou, sem ele, `floor`. */
+  #rest(entity: ClientEntity, most: number, floor: number | undefined): boolean {
+    const base = entity.z + boxOf(entity)[2]
+    const ground = this.#map.ground(entity.x, entity.y, base + 1) ?? floor
+    if (ground === undefined || Math.abs(ground - base) >= SETTLES) return false
+    const left = ground - base
+    if (Math.abs(left) > 0.005) entity.moveTo(entity.x, entity.y, Math.fround(entity.z + Math.max(-most, Math.min(most, left))))
+    return true
   }
 
   /**
@@ -485,11 +531,15 @@ export class Body {
     set('GetGroundZAndNormalFor_3dCoord', 'BOOL', `${TO}, float* ground, Vector3* normal`, ground)
     const settle = (handle: number) => {
       const object = entity(handle)
-      const found = object && this.#map.ground(object.x, object.y, object.z + 1)
+      const found = object && (this.#map.ground(object.x, object.y, object.z + 1) ?? this.#near(object))
       if (object !== undefined && found !== undefined) object.moveTo(object.x, object.y, Math.fround(found))
       return object !== undefined
     }
     for (const name of ['PlaceObjectOnGroundProperly', 'PlaceObjectOnGroundProperly_2']) set(name, 'BOOL', 'Object object', settle)
+    set('SetVehicleOnGroundProperly', 'BOOL', 'Vehicle vehicle', (handle: number) => {
+      const vehicle = entity(handle)
+      return vehicle !== undefined && this.#rest(vehicle, Infinity, this.#near(vehicle))
+    })
     set('GetEntityHeightAboveGround', 'float', 'Entity entity', (handle: number) => {
       const found = entity(handle)
       const below = found && this.#map.ground(found.x, found.y, found.z)
