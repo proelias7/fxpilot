@@ -1,5 +1,4 @@
-// Desenha o mundo simulado visto de cima: serve de cenário atrás da NUI, de captura do jogo e de planta na
-// janela do fxpilot (ui/src/SimSlot.tsx).
+// Desenha o mundo simulado visto de cima: é o cenário atrás das NUIs quando nenhum script põe uma câmera no ar.
 
 const COLORS = { ped: '#e8e4dc', player: '#f78135', vehicle: '#4f8fcf', object: '#a8937a', edge: 'rgba(13,15,20,.8)' }
 
@@ -13,7 +12,7 @@ const UI = 'Nunito, "Segoe UI", system-ui, sans-serif'
 const MONO = '"Geist Mono", ui-monospace, Consolas, monospace'
 
 // Onde um ponto do mundo cai no mapa desenhado, em pixels do nível 0 (um quadro de 256 px com tudo).
-const CITY = { x: 117.3, y: 172.8, perX: 0.02072, perY: 0.0205, tile: 256, maxZoom: 5, sea: '#0fa8d2' }
+export const CITY = { x: 117.3, y: 172.8, perX: 0.02072, perY: 0.0205, tile: 256, maxZoom: 5, sea: '#0fa8d2' }
 
 // A ilha no mundo, em metros, com uma folga: o resto do quadro é mar.
 const ISLAND = { left: -4000, right: 4700, bottom: -3900, top: 7500 }
@@ -64,7 +63,7 @@ function drawCity(g, tile, X, Y, scale) {
  *   hud: Hud[], help: string, notices: string[],
  * }} Drawn
  * @typedef {{ at: number[], walls: number[], floors: number[] }} Plan
- * @typedef {{ x: number, y: number, z: number, heading: number, speed: number, map: boolean, fade: number, nui: { focus: boolean, cursor: boolean },
+ * @typedef {{ x: number, y: number, z: number, heading: number, map: boolean, fade: number,
  *   entities: Entity[], blips: { x: number, y: number, name: string, color: string, radius: number }[], drawn: Drawn, plan?: Plan, scene?: import('./scene.js').Scene }} World
  */
 
@@ -409,7 +408,7 @@ export function drawHud(g, world, screen) {
   g.restore()
 }
 
-/** A posição do jogador num cartão no canto, para as capturas. A janela do fxpilot mostra a dela em HTML. */
+/** A posição do jogador num cartão no canto, para as capturas. A janela do fxpilot mostra a dela na barra de cima. */
 export function drawStatus(g, world) {
   const parts = [
     ['X', world.x.toFixed(2)],

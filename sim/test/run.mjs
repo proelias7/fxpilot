@@ -192,53 +192,129 @@ const api = (path, body) =>
     headers: { 'x-fxpilot-token': token(), 'content-type': 'application/json' },
     body: body && JSON.stringify(body),
   })
-await test('a janela recebe as NUIs com transparência e devolve teclado e mouse', async () => {
-  const frame = async (since) => {
-    const response = await api(`/sim/screen?player=1&since=${since}`)
-    if (response.status === 204) return undefined
-    const bytes = Buffer.from(await response.arrayBuffer())
-    // Cabeçalho do PNG: tipo de cor 6 é RGB com transparência.
-    return { id: bytes.readUInt32LE(0), width: bytes.readUInt32BE(20), color: bytes[29] }
+/** A página de um player pelo DevTools, como o Windows a entrega a quem usa a janela: mouse e teclado de verdade. */
+async function open(port = 13982) {
+  const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
+  const socket = new WebSocket(pages.find(({ type }) => type === 'page').webSocketDebuggerUrl)
+  await once(socket, 'open')
+  const calls = new Map()
+  let id = 0
+  socket.addEventListener('message', ({ data }) => {
+    const { id, result, error } = JSON.parse(data)
+    calls.get(id)?.(error ? Promise.reject(new Error(error.message)) : result)
+    calls.delete(id)
+  })
+  const call = (method, params = {}) => new Promise((resolve) => (calls.set(++id, resolve), socket.send(JSON.stringify({ id, method, params }))))
+  const evaluate = async (expression) => {
+    const { result, exceptionDetails } = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (exceptionDetails) throw new Error(result.description)
+    return result.value
   }
-  const press = (key, code, keyCode) => ['keydown', 'keyup'].map((type) => ({ type, key, code, keyCode, modifiers: 0 }))
-  // Um DevTools de fora que se conecta e sai não pode deixar a tela branca.
-  const [page] = await (await fetch('http://127.0.0.1:13982/json')).json().then((all) => all.filter(({ type }) => type === 'page'))
-  const outside = new WebSocket(page.webSocketDebuggerUrl)
-  await once(outside, 'open')
-  outside.send(JSON.stringify({ id: 1, method: 'Emulation.setDefaultBackgroundColorOverride', params: {} }))
-  await once(outside, 'message')
-  outside.close()
-  let last = await frame(0)
-  equal([last.width, last.color], [1920, 6])
-  // Sem NUI com foco a tecla é do jogo: F5 abre o painel pelo RegisterKeyMapping.
-  equal((await (await api('/sim/world?player=1')).json()).nui, { cursor: false, focus: false })
-  await api('/sim/input?player=1', press('F5', 'F5', 116))
+  const mouse = (type, [x, y], buttons = 0, more = {}) =>
+    call('Input.dispatchMouseEvent', { type, x, y, buttons, ...(type === 'mouseMoved' && !buttons ? {} : { button: 'left', clickCount: 1 }), ...more })
+  return {
+    call,
+    evaluate,
+    mouse,
+    close: () => socket.close(),
+    world: () => evaluate("fetch('world.json').then((r) => r.json())"),
+    async click(at) {
+      await mouse('mouseMoved', at)
+      await mouse('mousePressed', at, 1)
+      await mouse('mouseReleased', at)
+    },
+    async drag(from, to) {
+      await mouse('mouseMoved', from)
+      await mouse('mousePressed', from, 1)
+      for (let i = 1; i <= 8; i++) await mouse('mouseMoved', from.map((n, axis) => n + ((to[axis] - n) * i) / 8), 1)
+      await mouse('mouseReleased', to)
+    },
+    async press(key, code, keyCode, types = ['keyDown', 'keyUp']) {
+      const text = key.length === 1 ? { text: key } : {}
+      for (const type of types) await call('Input.dispatchKeyEvent', { type: type === 'keyDown' && key.length > 1 ? 'rawKeyDown' : type, key, code, windowsVirtualKeyCode: keyCode, ...(type === 'keyDown' ? text : {}) })
+    },
+  }
+}
+const focus = async () => !!(await lua('return IsNuiFocused()'))
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+let page
+await test('a tecla é do jogo até uma NUI ter o foco', async () => {
+  page = await open()
+  equal(await focus(), false)
+  // F5 abre o painel pelo RegisterKeyMapping; numa página qualquer, ele a recarregaria.
+  await page.press('F5', 'F5', 116)
   await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
-  equal((await (await api('/sim/world?player=1')).json()).nui, { cursor: true, focus: true })
-  const next = await frame(last.id)
-  if (next === undefined || next.id === last.id) throw new Error('a tela não mudou quando o painel abriu')
-  // F5 numa página de verdade a recarregaria.
-  await api('/sim/input?player=1', press('F5', 'F5', 116))
-  const at = await call('nui_eval', { resource: 'painel', code: "(() => { const r = document.querySelector('input').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()" })
-  const mouse = (type) => ({ type, x: at[0], y: at[1], button: 0, buttons: type === 'down' ? 1 : 0, clicks: 1 })
-  await api('/sim/input?player=1', [mouse('move'), mouse('down'), mouse('up'), ...press('7', 'Digit7', 55), { type: 'text', text: '5' }])
-  const typed = await call('nui_eval', { resource: 'painel', code: "document.querySelector('input').value" })
-  if (!String(typed).endsWith('75')) throw new Error(JSON.stringify([at, typed]))
-  await api('/sim/input?player=1', press('Escape', 'Escape', 27))
-  await new Promise((resolve) => setTimeout(resolve, 300))
-  equal((await (await api('/sim/world?player=1')).json()).nui.focus, false)
+  equal(await focus(), true)
+  await page.press('F5', 'F5', 116)
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal(await focus(), false)
+})
+await test('numa janela pequena, clique, digitação, controle, lista, rolagem e arrastar chegam à NUI', async () => {
+  await run({ do: 'command', command: 'controles' }, { do: 'nui_wait', resource: 'controles', selector: '#nome' })
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 675, deviceScaleFactor: 1, mobile: false })
+  await pause(300)
+  const ask = (code) => call('nui_eval', { resource: 'controles', code })
+  /** Um ponto da NUI na janela, que a mostra menor. */
+  const spot = async (selector, x = 0.5, y = 0.5) => {
+    const [left, top] = await ask(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return [r.x + r.width * ${x}, r.y + r.height * ${y}] })()`)
+    return [left * 0.625, top * 0.625]
+  }
+  equal(await ask('[innerWidth, innerHeight]'), [1920, 1080])
+  await page.click(await spot('#nome'))
+  await page.press('J', 'KeyJ', 74)
+  await page.press('o', 'KeyO', 79)
+  // O acento chega pronto do Windows.
+  await page.call('Input.insertText', { text: 'ão' })
+  equal(await ask('nome.value'), 'João')
+  await page.drag(await spot('#altura', 0.02), await spot('#altura', 0.75))
+  const height = Number(await ask('altura.value'))
+  if (Math.abs(height - 75) > 3) throw new Error(`o controle foi a ${height}`)
+  await page.click(await spot('#sexo'))
+  await page.press('ArrowDown', 'ArrowDown', 40)
+  await page.press('Enter', 'Enter', 13)
+  equal(await ask('sexo.value'), 'Feminino')
+  await page.mouse('mouseWheel', await spot('#lista'), 0, { deltaX: 0, deltaY: 200 })
+  await pause(300)
+  if ((await ask('lista.scrollTop')) < 100) throw new Error('a lista não rolou')
+  await page.drag(await spot('.item'), await spot('#b'))
+  equal(await ask("document.querySelector('.item').parentElement.id"), 'b')
+  // O clique do agente também cai no lugar certo.
+  await call('nui_click', { resource: 'controles', selector: '#nome' })
+  equal(await ask('document.activeElement.id'), 'nome')
+  // Um personagem que o script escondeu continua em cena, translúcido.
+  const { scene } = await page.world()
+  equal([scene.actors.length, scene.actors[0].type, scene.actors[0].hidden], [1, 'ped', true])
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await focus(), (await page.world()).scene], [false, undefined])
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
+})
+await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
+  const look = async () => (await api('/sim/screen?player=1')).json()
+  const { x, view, window, playing } = await look()
+  equal([typeof x, view, window, playing], ['number', { follow: true, interfaces: true }, null, false])
+  await api('/sim/view?player=1', { city: true, interfaces: false })
+  await pause(300)
+  equal((await look()).view, { follow: false, interfaces: false })
+  equal(await page.evaluate("getComputedStyle(document.querySelector('iframe')).opacity"), '0')
+  // Quem esconde as interfaces não as esconde do agente.
+  equal((await call('nui_screenshot')).mimeType, 'image/jpeg')
+  await api('/sim/view?player=1', { follow: true, interfaces: true })
+  await pause(300)
+  equal((await look()).view, { follow: true, interfaces: true })
 })
 await test('segurar W anda e soltar para', async () => {
-  const place = async () => (await (await api('/sim/world?player=1')).json()).y
-  const key = (type) => ({ type, key: 'w', code: 'KeyW', keyCode: 87, modifiers: 0 })
+  const place = async () => (await page.world()).y
   const start = await place()
-  await api('/sim/input?player=1', [key('keydown')])
-  await new Promise((resolve) => setTimeout(resolve, 500))
-  await api('/sim/input?player=1', [{ type: 'release' }])
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  await page.press('w', 'KeyW', 87, ['keyDown'])
+  await pause(500)
+  await page.press('w', 'KeyW', 87, ['keyUp'])
+  await pause(100)
   const stop = await place()
   if (stop - start < 1) throw new Error(`andou ${stop - start} m`)
-  await new Promise((resolve) => setTimeout(resolve, 200))
+  await pause(200)
   equal(await place(), stop)
 })
 await test('a planta traz veículos no tamanho deles e o que os scripts desenham', async () => {
@@ -258,7 +334,7 @@ await test('a planta traz veículos no tamanho deles e o que os scripts desenham
       end
     end)
     Wait(200)`)
-  const world = await (await api('/sim/world?player=1')).json()
+  const world = await page.world()
   const car = world.entities.find(({ type }) => type === 'vehicle')
   equal([car.model, car.heading, car.box], ['adder', 90, [-1.07, -2.21, -0.6, 1.07, 2.29, 0.63]])
   const [marker] = world.drawn.markers
@@ -267,11 +343,10 @@ await test('a planta traz veículos no tamanho deles e o que os scripts desenham
   equal(await lua('local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }'), [1, 0.5, 0.5])
   equal(await lua("local a, b = GetModelDimensions(GetHashKey('adder')) return b.y > a.y"), true)
   // Quem já tem as paredes daqui não as recebe de novo.
-  equal([!!world.plan, 'plan' in (await (await api(`/sim/world?player=1&known=${world.plan.at.join(',')}`)).json())], [true, false])
+  equal([!!world.plan, 'plan' in (await page.evaluate(`fetch('world.json?known=${world.plan.at.join()}').then((r) => r.json())`))], [true, false])
 })
 await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {
-  const world = async () => (await api('/sim/world?player=1')).json()
-  equal((await world()).scene, undefined)
+  equal((await page.world()).scene, undefined)
   const [x, y] = await lua(`
     local ped = PlayerPedId()
     SetPedComponentVariation(ped, 11, 7, 2, 0)
@@ -285,10 +360,10 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
     local _, x, y = GetScreenCoordFromWorldCoord(head.x, head.y, head.z)
     return { x, y }`)
   equal([Math.round(x * 100), Math.round(y * 100)], [50, 50])
-  const { scene } = await world()
+  const { scene } = await page.world()
   equal([scene.actors[0].type, scene.actors[0].components[11]], ['ped', [7, 2]])
   await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
-  equal((await world()).scene, undefined)
+  equal((await page.world()).scene, undefined)
 })
 await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do simulador', async () => {
   equal(
@@ -307,13 +382,11 @@ await test('coords_check sem mapa ali responde desconhecido', async () => {
   const { points } = await call('coords_check', { points: [{ x: 0, y: 0, z: 70 }] })
   equal([points[0].status, points[0].nearest], ['unknown', null])
 })
-await test('a planta 2D sai pelo daemon, só com o token', async () => {
+await test('o daemon só responde a quem tem o token', async () => {
   const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
-  const world = await (await fetch('http://127.0.0.1:30925/sim/world?player=1', { headers: { 'x-fxpilot-token': token } })).json()
-  equal(typeof world.x, 'number')
   const joined = await fetch('http://127.0.0.1:30925/sim/connect?player=1', { method: 'POST', headers: { 'x-fxpilot-token': token } })
   equal((await joined.json()).already, true)
-  equal((await fetch('http://127.0.0.1:30925/sim/world')).status, 403)
+  equal((await fetch('http://127.0.0.1:30925/sim/screen')).status, 403)
   equal((await fetch('http://127.0.0.1:30940/sim/status', { method: 'POST' })).status, 403)
 })
 await test('o console da janela lê o log do simulador e manda o comando para ele', async () => {
@@ -340,9 +413,7 @@ await test('o console da janela lê o log do simulador e manda o comando para el
 })
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })
-  const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
-  const world = await (await fetch('http://127.0.0.1:30925/sim/world?player=1', { headers: { 'x-fxpilot-token': token } })).json()
-  const far = world.entities.filter((entity) => entity.x > 2900)
+  const far = (await page.world()).entities.filter((entity) => entity.x > 2900)
   equal([far.length, far[0]?.type, !!far[0]?.name, Math.round(far[0]?.y / 10)], [1, 'ped', true, 400])
 })
 await test('a janela acompanha o modo de quem foi iniciado', async () => {
@@ -354,6 +425,7 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
   await call('game_connect')
   equal(await mode(), 'headless')
 })
+page.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
 
 child.kill()

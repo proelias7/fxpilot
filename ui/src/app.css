@@ -447,45 +447,7 @@ button:disabled {
 }
 
 /* Planta 2D do simulador: ocupa o lugar todo, e as NUIs ficam no meio, em 16:9. */
-.sim-area {
-  position: relative;
-  overflow: hidden;
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-}
-
-.sim-area[data-pointing] {
-  cursor: default;
-}
-
-/* O teclado está com o jogador simulado. */
-.sim-area:focus {
-  outline: none;
-}
-
-.sim-area:focus::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  border: 2px solid var(--brand);
-  pointer-events: none;
-}
-
-.sim-area canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-
-.sim-area canvas[hidden] {
-  display: block;
-  visibility: hidden;
-}
-
-/* Tudo do simulador numa linha fina: nada fica por cima da planta. */
+/* Tudo do simulador numa linha fina: nada pode ficar por cima da janela dele. */
 .sim-bar {
   height: 24px;
   gap: 12px;

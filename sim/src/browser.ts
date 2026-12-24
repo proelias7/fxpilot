@@ -1,27 +1,31 @@
-import { type ChildProcess, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, rmSync } from 'node:fs'
 
 import type { NuiFrame, NuiResponse } from '../engine/src/core/engine/index.ts'
 import page from './page/game.html?raw'
+import ground from './page/ground.js?raw'
 import plan from './page/plan.js?raw'
 import root from './page/root.js?raw'
 import scene from './page/scene.js?raw'
+import tiles from './page/tiles.js?raw'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
-import { NEAR, SCREEN as SIZE } from './drawn.ts'
-import type { InputEvent } from './input.ts'
+import { SCREEN as SIZE } from './drawn.ts'
 import { gameKey } from './keys.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
+import { findBrowser, openHeadless, openWindow, type Shell } from './window.ts'
 
 /** A página raiz da NUI. No FiveM é nui://game/ui/root.html, esquema que só o navegador dele tem. */
 export const ROOT = 'https://cfx-nui-game/ui/root.html'
-/** Metros à volta do player que a planta carrega. */
-const RADIUS = 90
+/** Metros à volta do player cujas paredes a página desenha. */
+const RADIUS = 200
+/** Sem a janela do fxpilot perguntando pela tela por este tempo, a página para de desenhar o mundo. */
+const UNWATCHED = 3000
 
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
+const JSON_TYPE = [{ name: 'Content-Type', value: 'application/json' }]
+const SCRIPTS: Record<string, string> = { 'ground.js': ground, 'plan.js': plan, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles }
 
-/** O que o CEF do FiveM dá às páginas. */
+/** O que o CEF do FiveM dá às páginas, e o que o simulador precisa saber de cada uma: o teclado e o mouse chegam direto a elas. */
 const FRAME_SCRIPT = `(() => {
   const define = (name, value) => Object.defineProperty(window, name, { value, writable: true, configurable: true })
   define('nuiTargetGame', 'gta5')
@@ -30,6 +34,13 @@ const FRAME_SCRIPT = `(() => {
   define('invokeNative', () => {})
   window.registerEpoxyHandler = () => {}
   define('sendEpoxyMessage', () => {})
+  const report = window.__fxpilot
+  const tell = (message) => report?.(JSON.stringify(message))
+  for (const type of ['keydown', 'keyup']) {
+    window.addEventListener(type, (event) => {
+      if (event.isTrusted && !event.repeat) tell({ type, code: event.code })
+    }, true)
+  }
   // Atalhos do navegador (F5 recarrega, Ctrl+P imprime) não existem na NUI do jogo; os de edição ficam.
   window.addEventListener('keydown', (event) => {
     if (/^F\\d+$/.test(event.key) || (event.ctrlKey && !event.altKey && !/^[azyxcv]$/i.test(event.key) && event.key.length === 1)) event.preventDefault()
@@ -37,37 +48,41 @@ const FRAME_SCRIPT = `(() => {
   if (window.parent !== window && window.parent === window.top) {
     const resource = window.name
     window.GetParentResourceName = () => resource
+    let at
+    window.addEventListener('mousemove', ({ clientX, clientY }) => {
+      if (at === undefined) requestAnimationFrame(() => {
+        tell({ type: 'cursor', ...at })
+        at = undefined
+      })
+      at = { x: clientX, y: clientY }
+    }, true)
   }
 })()`
 
-/** Caminhos comuns do Chromium: o Edge vem com o Windows, então ali sempre há um. */
-export function findBrowser(configured: string | undefined): string {
-  const { env } = process
-  const windows = [env['ProgramFiles(x86)'], env.ProgramFiles, env.LOCALAPPDATA].filter((path) => path !== undefined)
-  const candidates = [
-    configured,
-    env.FXPILOT_BROWSER,
-    ...windows.map((path) => join(path, 'Microsoft/Edge/Application/msedge.exe')),
-    ...windows.map((path) => join(path, 'Google/Chrome/Application/chrome.exe')),
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/microsoft-edge',
-  ]
-  const found = candidates.find((path) => path !== undefined && path !== '' && existsSync(path))
-  if (found === undefined) throw new Error('não achei Edge nem Chrome; aponte um em sim.browser no fxpilot.toml')
-  return found
+/** O que as páginas contam por window.__fxpilot. */
+type Told =
+  | { readonly type: 'keydown' | 'keyup'; readonly code: string }
+  | { readonly type: 'cursor'; readonly x: number; readonly y: number }
+  | { readonly type: 'view'; readonly view: View }
+
+/** O que a janela do fxpilot escolheu ver (sim/src/page/root.js). */
+interface View {
+  readonly interfaces: boolean
+  readonly follow: boolean
+}
+
+export interface ScreenOptions {
+  /** O fxpilot-ui, que sabe abrir a tela numa janela dele. */
+  readonly app?: string | undefined
+  readonly browser?: string | undefined
+  readonly profile: string
+  /** De onde vêm os quadros do mapa desenhado: o endereço do daemon e a chave dele. */
+  readonly map: { readonly url: string; readonly token: string }
+  /** A tela fechou sem ninguém pedir. */
+  readonly onLost: () => void
 }
 
 type Params = Record<string, unknown>
-
-const BUTTONS = ['left', 'middle', 'right']
-/** Atalhos de edição: num navegador sem janela, quem os executa é este comando, e não a tecla. */
-const EDITS: Record<string, string> = { a: 'selectAll', z: 'undo', y: 'redo', x: 'cut', c: 'copy' }
-/** Ctrl+W, T e N são do navegador, que não deixa a página impedi-los. */
-const RESERVED = /^2 Key[WTN]$/
-/** Sem ninguém pedindo a tela por este tempo, o navegador para de mandá-la. */
-const UNWATCHED = 5000
 
 /** Fecha o navegador que um simulador encerrado à força deixou na porta; o de qualquer outro programa fica. */
 export async function closeLeftover(port: number): Promise<void> {
@@ -97,38 +112,46 @@ export async function closeLeftover(port: number): Promise<void> {
   }
 }
 
-/** A tela de um client: um Chromium sem janela com as NUIs de verdade, na porta de DevTools que o fxpilot usa. */
+/**
+ * A tela de um client: as NUIs dele num Chromium de verdade, sobre o mundo em volta do player. No Windows ela é uma
+ * janela que o fxpilot põe no palco, e quem testa usa a mesma página que o agente alcança pelo DevTools.
+ */
 export class Screen {
-  readonly #process: ChildProcess
+  readonly #shell: Shell
   readonly #socket: WebSocket
   readonly #client: Client
   readonly #simulator: Simulator
+  readonly #options: ScreenOptions
   readonly #calls = new Map<number, { resolve: (value: Params) => void; reject: (error: Error) => void }>()
   #id = 0
+  #closing = false
   /** O que a página raiz ainda não recebeu: vai tudo num envio só. */
   #queue: unknown[] = []
   #flushing = false
   /** A página da bridge carregou: é por ela que o fxpilot fala com o client. */
   readonly #bridge: Promise<void>
   #bridgeLoaded = () => {}
-  /** A tela das NUIs para a janela do fxpilot: o último quadro e quem espera o próximo. */
-  #frame: { readonly id: number; readonly png: Buffer } | undefined
-  #frames = 0
-  readonly #watchers = new Set<() => void>()
-  #casting = false
-  #idle: NodeJS.Timeout | undefined
-  /** Uma captura em curso põe a planta no fundo da página: os quadros dela não são da janela. */
+  /** Uma captura por vez: durante ela a página não obedece à janela. */
   #shot: Promise<unknown> = Promise.resolve()
-  #shooting = false
+  #view: View = { interfaces: true, follow: true }
+  /** A janela tem o teclado: quem testa está jogando nela. */
+  #playing = false
+  #watched: NodeJS.Timeout | undefined
   /** Teclas do jogo que estão seguradas. */
   readonly #held = new Set<string>()
 
-  private constructor(child: ChildProcess, socket: WebSocket, simulator: Simulator, client: Client) {
-    this.#process = child
+  private constructor(shell: Shell, socket: WebSocket, simulator: Simulator, client: Client, options: ScreenOptions) {
+    this.#shell = shell
     this.#socket = socket
     this.#simulator = simulator
     this.#client = client
+    this.#options = options
     this.#bridge = new Promise((resolve) => (this.#bridgeLoaded = resolve))
+    shell.onFocus = (focused) => {
+      this.#playing = focused
+      // Sem o teclado ninguém solta as teclas: o player não fica andando sozinho.
+      if (!focused) this.#release()
+    }
   }
 
   /** Espera a página da bridge, por até 10 s. */
@@ -136,45 +159,20 @@ export class Screen {
     await Promise.race([this.#bridge, sleep(10_000)])
   }
 
-  static async open(simulator: Simulator, client: Client, port: number, options: { browser: string; profile: string }): Promise<Screen> {
+  static async open(simulator: Simulator, client: Client, port: number, options: ScreenOptions): Promise<Screen> {
     await closeLeftover(port)
-    // Perfil novo: um cache velho serviria a NUI de antes da edição.
-    rmSync(options.profile, { recursive: true, force: true })
+    // Perfil novo: um cache velho serviria a NUI de antes da edição. Quem o usava pode ainda estar saindo.
+    rmSync(options.profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     mkdirSync(options.profile, { recursive: true })
-    const child = spawn(
-      options.browser,
-      [
-        '--headless=new',
-        `--remote-debugging-port=${port}`,
-        `--user-data-dir=${options.profile}`,
-        `--window-size=${SIZE.width},${SIZE.height}`,
-        // Como no CEF do FiveM: uma NUI fala com qualquer origem, e todas ficam no mesmo processo.
-        '--disable-web-security',
-        '--disable-site-isolation-trials',
-        '--disable-features=IsolateOrigins,site-per-process,HttpsUpgrades,Translate,BlockInsecurePrivateNetworkRequests,LocalNetworkAccessChecks',
-        '--allow-running-insecure-content',
-        '--autoplay-policy=no-user-gesture-required',
-        '--disable-background-timer-throttling',
-        '--disable-renderer-backgrounding',
-        '--disable-backgrounding-occluded-windows',
-        '--disable-extensions',
-        '--disable-sync',
-        '--disable-component-update',
-        '--hide-scrollbars',
-        '--mute-audio',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--force-device-scale-factor=1',
-        // Aberto por um processo que nasceu do Explorer, o Edge se relança e este sai com código 0, como se
-        // tivesse falhado. O mesmo ao tirar o privilégio de administrador.
-        '--edge-skip-compat-layer-relaunch',
-        '--do-not-de-elevate',
-        // Só nos testes em contêiner, onde o Chromium roda como root e não aceita a sandbox.
-        ...(process.platform === 'linux' && process.getuid?.() === 0 ? ['--no-sandbox'] : []),
-        'about:blank',
-      ],
-      { stdio: 'ignore', windowsHide: true },
-    )
+    let shell: Shell | undefined
+    if (options.app !== undefined) {
+      shell = await openWindow(options.app, port, options.profile).catch((error: Error) => {
+        simulator.notes.push({ channel: 'screen', text: `the interfaces have no window here (${error.message}); using a browser without one` })
+        return undefined
+      })
+    }
+    shell ??= openHeadless(findBrowser(options.browser), port, options.profile)
+    const child = shell.process
     let failure: string | undefined
     child.once('error', (error) => (failure = error.message))
     child.once('exit', (code) => (failure ??= `saiu com código ${code}`))
@@ -190,14 +188,14 @@ export class Screen {
     }
     if (url === undefined) {
       child.kill()
-      throw new Error(`o navegador do simulador não abriu (${options.browser}): ${failure ?? `sem DevTools na porta ${port} em 15 s`}`)
+      throw new Error(`a tela do simulador não abriu (${child.spawnfile}): ${failure ?? `sem DevTools na porta ${port} em 15 s`}`)
     }
     const socket = new WebSocket(url)
     await new Promise<void>((resolve, reject) => {
       socket.addEventListener('open', () => resolve(), { once: true })
-      socket.addEventListener('error', () => reject(new Error('não conectei no navegador do simulador')), { once: true })
+      socket.addEventListener('error', () => reject(new Error('não conectei na tela do simulador')), { once: true })
     })
-    const screen = new Screen(child, socket, simulator, client)
+    const screen = new Screen(shell, socket, simulator, client, options)
     socket.addEventListener('message', ({ data }) => screen.#receive(JSON.parse(String(data))))
     socket.addEventListener('close', () => screen.#closed())
     await screen.#start()
@@ -206,8 +204,13 @@ export class Screen {
 
   async #start(): Promise<void> {
     await this.#call('Page.enable')
+    // Sem isto o navegador não põe a função nas páginas.
+    await this.#call('Runtime.enable')
+    await this.#call('Runtime.addBinding', { name: '__fxpilot' })
     await this.#call('Page.addScriptToEvaluateOnNewDocument', { source: FRAME_SCRIPT })
-    await this.#dress()
+    // Para as páginas a tela está sempre em uso, como a do jogo: o foco nos campos não depende de a janela ter o teclado.
+    await this.#call('Emulation.setFocusEmulationEnabled', { enabled: true })
+    if (this.#shell.window === undefined) await this.#call('Emulation.setDeviceMetricsOverride', { ...SIZE, deviceScaleFactor: 1, mobile: false })
     await this.#call('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
     await this.#call('Page.navigate', { url: ROOT })
     for (let i = 0; i < 200; i++) {
@@ -218,8 +221,7 @@ export class Screen {
     const nui = this.#client.manager.nui!
     const tell = (event: unknown) => {
       this.#simulator.touch()
-      this.#queue.push(event)
-      void this.#flush()
+      this.#tell(event)
     }
     const create = (frame: NuiFrame) => tell({ type: 'create', name: frame.resource, url: hosted(frame.url) })
     for (const frame of nui.frames) create(frame)
@@ -234,109 +236,76 @@ export class Screen {
     })
   }
 
-  /** JPEG (base64) da tela inteira: as NUIs sobre a planta. */
+  /** Uma coisa para a página raiz fazer (`__sim`, em sim/src/page/root.js). */
+  #tell(event: unknown): void {
+    if (this.#closing) return
+    this.#queue.push(event)
+    void this.#flush()
+  }
+
+  /** O que a janela do fxpilot mostra desta tela. Enquanto ela pergunta, a página desenha o mundo ao vivo. */
+  look(): { window: number | null; playing: boolean; view: View } {
+    if (this.#watched === undefined) this.#tell({ type: 'watch', on: true })
+    clearTimeout(this.#watched)
+    this.#watched = setTimeout(() => {
+      this.#watched = undefined
+      this.#tell({ type: 'watch', on: false })
+    }, UNWATCHED)
+    return { window: this.#shell.window ?? null, playing: this.#playing, view: this.#view }
+  }
+
+  /** Uma escolha dos botões da janela do fxpilot. */
+  choose(view: Record<string, unknown>): void {
+    this.#tell({ ...view, type: 'view' })
+  }
+
+  /** JPEG (base64) da tela inteira: as NUIs sobre o mundo. */
   shoot(): Promise<string> {
-    const shot = this.#shot.then(async () => {
-      this.#shooting = true
+    return this.#alone(async () => {
+      await this.#run('__shoot(true)')
       try {
-        await this.#call('Runtime.evaluate', { expression: '__scene(true)', awaitPromise: true })
         const { data } = (await this.#call('Page.captureScreenshot', { format: 'jpeg', quality: 70 })) as { data: string }
         return data
       } finally {
-        await this.#call('Runtime.evaluate', { expression: '__scene(false)', awaitPromise: true }).catch(() => {})
-        this.#shooting = false
+        await this.#run('__shoot(false)').catch(() => {})
       }
     })
+  }
+
+  /** JPEG (base64) do cenário simulado, sem a NUI. */
+  picture(): Promise<string> {
+    return this.#alone(async () => (await this.#run('__picture()')) as string)
+  }
+
+  #alone<T>(run: () => Promise<T>): Promise<T> {
+    const shot = this.#shot.then(run)
     this.#shot = shot.catch(() => {})
     return shot
   }
 
-  /** O quadro das NUIs depois do `since`, em PNG com transparência; undefined se nada mudou em `patience` ms. */
-  async frame(since: number, patience: number): Promise<{ id: number; png: Buffer } | undefined> {
-    clearTimeout(this.#idle)
-    if (!this.#casting) {
-      this.#casting = true
-      await this.#call('Page.startScreencast', { format: 'png', everyNthFrame: 1 })
-    }
-    // Um id de outra tela (o simulador reiniciou) não vale aqui.
-    const news = () => this.#frame !== undefined && this.#frame.id !== since
-    if (!news()) {
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          clearTimeout(timer)
-          this.#watchers.delete(done)
-          resolve()
-        }
-        const timer = setTimeout(done, patience)
-        this.#watchers.add(done)
-      })
-    }
-    clearTimeout(this.#idle)
-    this.#idle = setTimeout(() => {
-      if (this.#watchers.size > 0) return
-      this.#casting = false
-      this.#frame = undefined
-      this.#call('Page.stopScreencast').catch(() => {})
-    }, UNWATCHED)
-    return news() ? this.#frame : undefined
-  }
-
-  /** O mouse e o teclado de quem testa: as teclas vão para o jogo, ou para a NUI que tem o foco. */
-  async input(events: readonly InputEvent[]): Promise<void> {
+  /** O que uma página contou: uma tecla, onde está o mouse ou como ficou a vista. */
+  #heard(told: Told): void {
     const nui = this.#client.manager.nui!
-    const sent: Promise<unknown>[] = []
-    for (const event of events) {
-      if (event.type === 'release') this.#release()
-      else if (event.type === 'text') {
-        if (nui.focused) sent.push(this.#call('Input.insertText', { text: event.text }))
-      } else if ('code' in event) {
-        const down = event.type === 'keydown'
-        // A tecla que abre a NUI (F5, por exemplo) é do jogo: a página só recebe as seguintes.
-        const typing = nui.focused
-        const key = gameKey(event.code)
-        // A tecla solta sempre chega ao jogo: quem a segurava pode ter perdido o foco no meio.
-        if (key !== undefined && event.repeat !== true && (!down || !nui.focused || nui.keepingInput)) {
-          if (down) this.#held.add(key)
-          else this.#held.delete(key)
-          this.#simulator.key(this.#client, key, down)
-        }
-        if (typing && !RESERVED.test(`${event.modifiers & 3} ${event.code}`)) sent.push(this.#key(event, down))
-      } else {
-        nui.cursor = { x: Math.round(event.x), y: Math.round(event.y) }
-        if (nui.cursorShown) sent.push(this.#mouse(event))
-      }
+    if (told.type === 'view') this.#view = told.view
+    else if (told.type === 'cursor') nui.cursor = { x: Math.round(told.x), y: Math.round(told.y) }
+    else {
+      const key = gameKey(told.code)
+      const down = told.type === 'keydown'
+      // Com uma NUI em foco a tecla é só dela; já a solta sempre chega ao jogo, que pode ter visto quando apertou.
+      if (key === undefined || (down && nui.focused && !nui.keepingInput)) return
+      if (down) this.#held.add(key)
+      else this.#held.delete(key)
+      this.#simulator.key(this.#client, key, down)
     }
-    this.#simulator.touch()
-    await Promise.all(sent)
   }
 
-  #key({ key, code, keyCode, modifiers, repeat }: Extract<InputEvent, { type: 'keydown' | 'keyup' }>, down: boolean): Promise<unknown> {
-    // Alt (1) e Ctrl (2) juntos são o AltGr, que escreve.
-    const shortcut = (modifiers & 3) !== 0 && (modifiers & 3) !== 3
-    const text = key === 'Enter' ? '\r' : key.length === 1 && !shortcut ? key : undefined
-    const command = (modifiers & 3) === 2 ? EDITS[key.toLowerCase()] : undefined
-    return this.#call('Input.dispatchKeyEvent', {
-      type: !down ? 'keyUp' : text === undefined ? 'rawKeyDown' : 'keyDown',
-      key,
-      code,
-      modifiers,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-      autoRepeat: repeat === true,
-      ...(down && text !== undefined ? { text } : {}),
-      ...(down && command !== undefined ? { commands: [command] } : {}),
-    })
-  }
-
-  #mouse({ type, x, y, button = 0, buttons = 0, clicks = 1, dx = 0, dy = 0 }: Extract<InputEvent, { x: number }>): Promise<unknown> {
-    const kind = { move: 'mouseMoved', down: 'mousePressed', up: 'mouseReleased', wheel: 'mouseWheel' }[type]
-    return this.#call('Input.dispatchMouseEvent', {
-      type: kind,
-      x,
-      y,
-      buttons,
-      ...(type === 'move' ? {} : type === 'wheel' ? { deltaX: dx, deltaY: dy } : { button: BUTTONS[button] ?? 'none', clickCount: clicks }),
-    })
+  /** O mundo para a página desenhar. Os textos presos a um lugar dele caem conforme a escala dela. */
+  #world(query: URLSearchParams): unknown {
+    const { drawn } = this.#client.body
+    const scale = Number(query.get('scale'))
+    if (scale > 0) drawn.scale = Math.max(4, Math.min(100, scale))
+    const known = query.get('known')?.split(',').map(Number)
+    return this.#simulator.world(this.#client, RADIUS, known)
   }
 
   /** Solta o que estiver segurado: a janela perdeu o teclado. */
@@ -345,51 +314,34 @@ export class Screen {
     this.#held.clear()
   }
 
-  /** O tamanho da tela e só as NUIs, sem fundo: a janela do fxpilot as desenha por cima da planta dela. */
-  async #dress(): Promise<void> {
-    await this.#call('Emulation.setDeviceMetricsOverride', { ...SIZE, deviceScaleFactor: 1, mobile: false })
-    await this.#call('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } })
-  }
-
-  #cast({ data, sessionId }: { data: string; sessionId: number }): void {
-    this.#call('Page.screencastFrameAck', { sessionId }).catch(() => {})
-    if (this.#shooting) return
-    const png = Buffer.from(data, 'base64')
-    // Outra conexão de DevTools que fecha (cada chamada do fxpilot pela linha de comando) desfaz o tamanho e a
-    // transparência: a tela viria branca. Tipo de cor 6 é RGB com transparência.
-    if (png[25] !== 6 || png.readUInt32BE(16) !== SIZE.width || png.readUInt32BE(20) !== SIZE.height) {
-      this.#dress().catch(() => {})
-      return
-    }
-    this.#frame = { id: ++this.#frames, png }
-    for (const watcher of [...this.#watchers]) watcher()
-  }
-
-  /** JPEG (base64) do cenário simulado, sem a NUI. */
-  async picture(): Promise<string> {
-    const { result } = (await this.#call('Runtime.evaluate', {
-      expression: '__picture()',
-      awaitPromise: true,
-      returnByValue: true,
-    })) as { result: { value: string } }
-    return result.value
-  }
-
   close(): void {
-    clearTimeout(this.#idle)
+    this.#closing = true
+    clearTimeout(this.#watched)
     this.#socket.close()
-    this.#process.kill()
+    this.#shell.process.kill()
   }
 
   #closed(): void {
-    for (const { reject } of this.#calls.values()) reject(new Error('o navegador do simulador fechou'))
+    for (const { reject } of this.#calls.values()) reject(new Error('a tela do simulador fechou'))
     this.#calls.clear()
-    for (const watcher of [...this.#watchers]) watcher()
+    if (this.#closing) return
+    this.close()
+    this.#options.onLost()
+  }
+
+  /** Avalia na página raiz e espera o resultado. */
+  async #run(expression: string): Promise<unknown> {
+    const { result, exceptionDetails } = (await this.#call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })) as {
+      result: { value?: unknown; description?: string }
+      exceptionDetails?: unknown
+    }
+    if (exceptionDetails !== undefined) throw new Error(result.description ?? 'erro na página do simulador')
+    return result.value
   }
 
   #call(method: string, params: Params = {}): Promise<Params> {
     return new Promise((resolve, reject) => {
-      if (this.#socket.readyState !== WebSocket.OPEN) return reject(new Error('o navegador do simulador fechou'))
+      if (this.#socket.readyState !== WebSocket.OPEN) return reject(new Error('a tela do simulador fechou'))
       this.#calls.set(++this.#id, { resolve, reject })
       this.#socket.send(JSON.stringify({ id: this.#id, method, params }))
     })
@@ -420,8 +372,8 @@ export class Screen {
       this.#calls.delete(message.id)
       if (message.error !== undefined) call?.reject(new Error(message.error.message))
       else call?.resolve(message.result ?? {})
-    } else if (message.method === 'Page.screencastFrame') {
-      this.#cast(message.params as unknown as { data: string; sessionId: number })
+    } else if (message.method === 'Runtime.bindingCalled') {
+      this.#heard(JSON.parse((message.params as { payload: string }).payload) as Told)
     } else if (message.method === 'Page.frameNavigated') {
       const { url } = (message.params as { frame: { url: string } }).frame
       if (url.startsWith('https://cfx-nui-agent_bridge/')) this.#bridgeLoaded()
@@ -442,10 +394,15 @@ export class Screen {
         body: Buffer.from(body).toString('base64'),
       })
     if (url.host === 'cfx-nui-game') {
-      if (url.pathname === '/ui/root.html') return void (await fulfill(200, HTML, page))
-      if (url.pathname === '/ui/root.js') return void (await fulfill(200, SCRIPT, [plan, scene, root].join('\n').replaceAll('export function', 'function')))
-      if (url.pathname === '/ui/world.json') {
-        return void (await fulfill(200, [{ name: 'Content-Type', value: 'application/json' }], JSON.stringify({ ...this.#simulator.world(this.#client, RADIUS), scale: NEAR })))
+      const file = url.pathname.replace('/ui/', '')
+      if (file === 'root.html') return void (await fulfill(200, HTML, page))
+      if (SCRIPTS[file] !== undefined) return void (await fulfill(200, SCRIPT, SCRIPTS[file]))
+      if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
+      if (file.startsWith('map/')) {
+        const { url: at, token } = this.#options.map
+        const tile = await fetch(`${at}/${file}`, { headers: { 'x-fxpilot-token': token } }).catch(() => undefined)
+        const body = tile?.ok === true ? new Uint8Array(await tile.arrayBuffer()) : ''
+        return void (await fulfill(tile?.status ?? 502, [{ name: 'Content-Type', value: 'image/webp' }], body))
       }
       if (url.pathname.endsWith('/jquery.js')) return void (await fulfill(200, SCRIPT, jquery))
       return void (await fulfill(404, [], ''))

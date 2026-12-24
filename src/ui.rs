@@ -1,7 +1,7 @@
 //! Abre a interface do fxpilot (`fxpilot-ui.exe`, app Tauri em `ui/`) e confirma que a janela subiu.
 
 use crate::config::Config;
-use crate::proc::{NoWindow, process_running};
+use crate::proc::NoWindow;
 use crate::shell::{self, Shortcut};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -10,7 +10,6 @@ use std::time::Duration;
 use tokio::process::Command;
 
 const UI_EXE: &str = "fxpilot-ui.exe";
-const UI_PROCESS: &str = "fxpilot-ui";
 /// Onde o build do Tauri deixa o executável, a partir da raiz do repositório.
 const UI_BUILD_DIR: &[&str] = &["ui", "src-tauri", "target", "release"];
 
@@ -65,15 +64,35 @@ async fn open_by_shell(cfg: &Config, exe: &Path) -> Result<()> {
     let target = shell::create(&Shortcut { lnk: &lnk, exe, args: &args, folder: None, minimized: false }).await?;
     shell::open(&target).await?;
     if !appeared().await {
-        bail!("{UI_PROCESS} não apareceu entre os processos em 15 s");
+        bail!("a janela não apareceu em 15 s");
     }
     Ok(())
 }
 
-/// A janela do Tauri leva um instante para aparecer na lista de processos.
+/// A janela da interface está aberta? Pela janela e não pelo processo: as telas do simulador são do mesmo
+/// executável (`fxpilot-ui --screen`).
+#[cfg(windows)]
+fn is_open() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    // A classe que o Tauri dá às janelas e o título da principal (ui/src-tauri/tauri.conf.json).
+    let (class, title) = (wide("Tauri Window"), wide("fxpilot"));
+    // SAFETY: dois textos terminados em zero, vivos durante a chamada.
+    !unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) }.is_null()
+}
+
+#[cfg(not(windows))]
+fn is_open() -> bool {
+    false
+}
+
+/// A janela do Tauri leva um instante para aparecer.
 async fn appeared() -> bool {
     for _ in 0..30 {
-        if process_running(UI_PROCESS).await == Some(true) {
+        if is_open() {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -81,9 +100,9 @@ async fn appeared() -> bool {
     false
 }
 
-/// Abre a interface (se já não estiver aberta) e só devolve ok depois de ver o processo de pé.
+/// Abre a interface (se já não estiver aberta) e só devolve ok depois de ver a janela dela.
 pub async fn open(cfg: &Config) -> Result<Value> {
-    if process_running(UI_PROCESS).await == Some(true) {
+    if is_open() {
         return Ok(json!({ "ok": true, "already_running": true }));
     }
     let exe = find(cfg)?;
@@ -92,7 +111,7 @@ pub async fn open(cfg: &Config) -> Result<Value> {
         Err(e) => eprintln!("fxpilot: não abri a interface pelo Explorer ({e:#}); abrindo como processo filho"),
     }
     // Pode ter aparecido depois do prazo: não abre uma segunda.
-    if process_running(UI_PROCESS).await == Some(true) {
+    if is_open() {
         return Ok(json!({ "ok": true, "already_running": false, "path": exe }));
     }
     // Start-Process não repassa os handles herdados (mesmo motivo do daemon) e deixa a janela
@@ -113,7 +132,7 @@ pub async fn open(cfg: &Config) -> Result<Value> {
     if appeared().await {
         return Ok(json!({ "ok": true, "already_running": false, "pid": pid, "path": exe }));
     }
-    bail!("a interface do fxpilot não abriu: {} não apareceu entre os processos em 15 s", exe.display())
+    bail!("a interface do fxpilot não abriu: a janela de {} não apareceu em 15 s", exe.display())
 }
 
 /// Abre a interface junto com o jogo, se `client.open_ui` deixar. Devolve `disabled`, `already_open`,

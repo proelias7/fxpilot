@@ -2,12 +2,6 @@
 // no navegador (vite dev), de VITE_FXPILOT_URL e VITE_FXPILOT_TOKEN em .env.local.
 import { invoke } from "@tauri-apps/api/core";
 
-import type { InputEvent } from "../../sim/src/input.ts";
-import type { drawWorld } from "../../sim/src/page/plan.js";
-
-export type World = Parameters<typeof drawWorld>[1];
-export type { InputEvent };
-
 export const inTauri = "__TAURI_INTERNALS__" in window;
 // A janela "draw" é a folha que fica por cima do game encaixado enquanto o usuário desenha.
 export const isDrawWindow = inTauri && (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label === "draw";
@@ -67,30 +61,18 @@ export const control = (target: Target, action: Action) => call<{ done: string[]
 export const getLogs = (env: Env, source: Source, since?: number) =>
   call<LogPage>(`/logs/${source}?env=${env}&raw=1&limit=${since === undefined ? 400 : 2000}${since === undefined ? "" : `&since=${since}`}`);
 
-/** O mundo simulado em volta do jogador, no formato de drawWorld; null = ele ainda não entrou. */
-export const getSimWorld = (player: Player, scale: number, known?: number[]) =>
-  call<World | null>(`/sim/world?player=${player}&scale=${scale.toFixed(2)}${known ? `&known=${known.join(",")}` : ""}`);
+/** O que se vê na tela do jogador simulado: as interfaces dos scripts, e a vista presa a ele. */
+export type SimView = { interfaces: boolean; follow: boolean };
+/**
+ * A tela de um jogador simulado: onde ele está, a janela dela (null = roda num navegador sem janela) e se o teclado
+ * está com ele. `map` diz se algum mapa traz a colisão dali.
+ */
+export type SimScreen = { x: number; y: number; z: number; heading: number; map: boolean; window: number | null; playing: boolean; view: SimView };
 
-/** O quadro das NUIs do jogador simulado depois do `since`; o daemon espera até haver um. null = nada mudou. */
-export async function getSimScreen(player: Player, since: number, signal: AbortSignal): Promise<{ id: number; png: Blob } | null> {
-  const { url, token } = await daemon();
-  const res = await fetch(`${url}/sim/screen?player=${player}&since=${since}`, { headers: { "x-fxpilot-token": token }, signal });
-  if (res.status === 204) return null;
-  if (!res.ok) throw new Error(`the daemon answered ${res.status}`);
-  const bytes = await res.arrayBuffer();
-  return { id: new DataView(bytes).getUint32(0, true), png: new Blob([new Uint8Array(bytes, 4)], { type: "image/png" }) };
-}
-
-/** Mouse e teclado para o jogador simulado. */
-export const sendSimInput = (player: Player, events: InputEvent[]) => call<unknown>(`/sim/input?player=${player}`, "POST", events);
-
-/** Um quadro do mapa desenhado de Los Santos; o daemon baixa na primeira vez e guarda. */
-export async function getMapTile(zoom: number, x: number, y: number): Promise<ImageBitmap> {
-  const { url, token } = await daemon();
-  const res = await fetch(`${url}/map/${zoom}/${x}/${y}`, { headers: { "x-fxpilot-token": token } });
-  if (!res.ok) throw new Error(`the daemon answered ${res.status}`);
-  return createImageBitmap(await res.blob());
-}
+/** null = o jogador ainda não entrou. Enquanto alguém pergunta, a tela desenha o mundo ao vivo. */
+export const getSimScreen = (player: Player) => call<SimScreen | null>(`/sim/screen?player=${player}`);
+/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos. */
+export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
 
 /** Põe o jogador no servidor simulado, subindo-o se preciso. */
 export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
@@ -109,6 +91,9 @@ export const dockGame = (player: Player, rect: Rect) => invoke<void>("dock_game"
 /** Mostra o game no palco durante o carregamento. `rect` relativo à área interna da janela; false = a janela do game ainda não existe. */
 export const previewGame = (player: Player, rect: Rect) => invoke<boolean>("preview_game", { player, rect });
 export const undockGame = (player: Player) => invoke<void>("undock_game", { player });
+/** Encaixa a janela da tela simulada na área do palco; `focus` dá o teclado a ela. */
+export const dockScreen = (screen: number, rect: Rect, focus: boolean) => invoke<void>("dock_screen", { screen, rect, focus });
+export const undockScreen = (screen: number) => invoke<void>("undock_screen", { screen });
 export const controlGame = (player: Player) => invoke<void>("control_game", { player });
 
 /** `sentTo`: conversa do Claude que recebeu o desenho na hora; null = nenhuma aberta. */

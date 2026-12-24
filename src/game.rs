@@ -130,6 +130,10 @@ const LOCATE: &str = r#"
   const r = el.getBoundingClientRect();
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), tag: el.tagName.toLowerCase(), text: (el.innerText || el.placeholder || '').trim().slice(0, 80) };"#;
 
+/// Quanto a página raiz encolhe as NUIs.
+const FIT: &str =
+    "(() => { const f = document.querySelector('iframe'); return f?.offsetWidth ? f.getBoundingClientRect().width / f.offsetWidth : 1 })()";
+
 const SNAPSHOT: &str = r#"
   const elements = [];
   for (const e of document.querySelectorAll('*')) {
@@ -423,7 +427,10 @@ impl Game {
     ) -> Result<Value> {
         let el = self.nui_locate(resource, text, selector, timeout_ms).await?;
         let before = if settle_ms > 0 { self.watch(resource).await.ok().map(|(n, _)| n) } else { None };
-        let (x, y) = (el["x"].clone(), el["y"].clone());
+        // O clique é na página raiz. A tela do simulador encaixada na janela do fxpilot mostra as NUIs menores.
+        let fit = self.cdp.call("Runtime.evaluate", json!({ "expression": FIT, "returnByValue": true })).await?;
+        let fit = fit["result"]["value"].as_f64().unwrap_or(1.0);
+        let [x, y] = ["x", "y"].map(|side| el[side].as_f64().unwrap_or_default() * fit);
         self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
         self.cdp
             .call("Input.dispatchMouseEvent", json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }))

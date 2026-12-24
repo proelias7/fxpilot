@@ -402,6 +402,12 @@ const BLIP_COLORS: Record<number, string> = {
 
 const cm = (value: number) => Math.round(value * 100) / 100
 
+/** Onde o player está, e se ali algum mapa diz o que é chão e o que é parede. */
+export function placeOf(client: ResourceManager, map: GameMap) {
+  const { x, y, z, rotation } = client.world!.playerPed
+  return { x, y, z, heading: headingOf(rotation), map: map.ground(x, y, z) !== undefined }
+}
+
 /**
  * O que o desenho da planta precisa saber do mundo de um client. Quem já tem as paredes de perto daqui
  * (`known`, o lugar que veio junto delas) não as recebe de novo.
@@ -468,19 +474,11 @@ export function describeWorld(
   // Objetos por baixo, depois veículos e peds; o player por cima de todos.
   const layer = { object: 0, vehicle: 1, ped: 2 }
   entities.sort((a, b) => Number(a.self) - Number(b.self) || layer[a.type] - layer[b.type])
-  const nui = client.nui!
   const at = [ped.x, ped.y, feet] as const
   const seen = known?.length === 3 && Math.hypot(at[0] - known[0]!, at[1] - known[1]!) < 40 && Math.abs(at[2] - known[2]!) < 0.4
   return {
-    x: ped.x,
-    y: ped.y,
-    z: ped.z,
-    heading: headingOf(ped.rotation),
-    speed: Math.abs((ped.vehicle ?? ped).speed),
-    time: Math.round(engine.clock.now),
-    map: map.ground(ped.x, ped.y, ped.z) !== undefined,
+    ...placeOf(client, map),
     fade: Math.round(world.screen.level(client.time()) * 100) / 100,
-    nui: { focus: nui.focused, cursor: nui.cursorShown },
     entities,
     blips: [...world.blips.all].map((blip) => ({
       x: blip.coords[0],

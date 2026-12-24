@@ -1,9 +1,10 @@
-// A vista da câmera de um script: um boneco (ou um carro) desenhado aqui mesmo, no lugar da cena 3D que as telas
-// de personagem, roupa, barbearia e garagem mostram atrás da interface. Nada vem do jogo: as cores só dizem que a
-// peça mudou, e as medidas são as mesmas dos ossos em sim/src/scene.ts.
+// A vista da câmera de um script: o chão (ground.js) e um boneco ou um carro desenhado aqui mesmo, no lugar da
+// cena 3D que as telas de personagem, roupa, barbearia e garagem mostram atrás da interface. Nada vem do jogo: as
+// cores só dizem que a peça mudou, e as medidas são as mesmas dos ossos em sim/src/scene.ts.
 
 const SKINS = ['#f0cdb0', '#e6b893', '#d9a47c', '#c78d63', '#ad7449', '#8d5a36', '#6d4227', '#50301c']
 const HAIRS = ['#15110f', '#33241b', '#5a4030', '#846246', '#b08d66', '#dac39b', '#6b2b1c', '#b84d24', '#7239a0', '#c92f7b', '#2f67c9', '#1fa3a3', '#57b947', '#e8c62a', '#7c7d80', '#e6e6e4']
+const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 const EYES = ['#5b3a22', '#3f6f9e', '#4f7d4a', '#7a7f86', '#8a5a2b']
 
 /** Uma cor para cada peça e textura: troca quando o script troca a roupa. */
@@ -14,11 +15,11 @@ function clothColor(slot, [drawable, texture]) {
 }
 
 /**
- * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number }} Place
+ * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean }} Place
  * @typedef {Place & { type: 'ped', female: boolean, freemode: boolean, components: Record<string, number[]>, props: Record<string, number[]>,
  *   beard: number, beardColour: number, lips: number, lipsColour: number, hair: number, eyes: number, skin: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], paint?: readonly number[], colour: number, doors: number[] }} Car
- * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, actors: (Actor | Car)[] }} Scene
+ * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, floor: number, actors: (Actor | Car)[] }} Scene
  */
 
 /** As partes do corpo: cada uma vai de um ponto a outro (direita, frente, cima a partir da origem) e afina de um raio ao outro. */
@@ -71,53 +72,77 @@ function bodyParts(actor) {
   return parts
 }
 
+/** Quem está escondido ou translúcido é desenhado aqui e vai inteiro para a tela: as peças não somam transparência. */
+const layer = new OffscreenCanvas(1, 1)
+
 /**
  * @param {CanvasRenderingContext2D} g
  * @param {Scene} scene
- * @param {{ x: number, y: number, width: number, height: number }} screen onde a tela simulada cai no canvas
+ * @param {CanvasImageSource} backdrop o céu e o chão
+ * @param {import('./plan.js').Drawn} drawn
+ * @param {number} ratio pixels do canvas por pixel da tela, para os textos
  */
-export function drawScene(g, { camera, actors }, screen) {
+export function drawScene(g, { camera, floor, actors }, backdrop, { markers, labels }, ratio) {
   const { width, height } = g.canvas
-  const zoom = screen.height / 2 / Math.tan((camera.fov * Math.PI) / 360)
-  const middle = { x: screen.x + screen.width / 2, y: screen.y + screen.height / 2 }
+  const zoom = height / 2 / Math.tan((camera.fov * Math.PI) / 360)
   const c = camera.m
   /** Um ponto do mundo na câmera: direita, cima e distância à frente. */
   const see = (x, y, z) => {
     const [dx, dy, dz] = [x - camera.x, y - camera.y, z - camera.z]
     return [c[0] * dx + c[3] * dy + c[6] * dz, c[2] * dx + c[5] * dy + c[8] * dz, c[1] * dx + c[4] * dy + c[7] * dz]
   }
-  const put = ([right, up, ahead]) => [middle.x + (right / ahead) * zoom, middle.y - (up / ahead) * zoom]
+  const put = ([right, up, ahead]) => [width / 2 + (right / ahead) * zoom, height / 2 - (up / ahead) * zoom]
   const NEAREST = 0.08
 
   g.save()
   g.setTransform(1, 0, 0, 1, 0, 0)
-  const wall = g.createRadialGradient(middle.x, middle.y * 0.8, 0, middle.x, middle.y, Math.max(width, height) * 0.7)
-  wall.addColorStop(0, '#39414f')
-  wall.addColorStop(1, '#14171e')
-  g.fillStyle = wall
-  g.fillRect(0, 0, width, height)
+  g.imageSmoothingQuality = 'high'
+  g.drawImage(backdrop, 0, 0, width, height)
 
-  // O chão, na altura dos pés de quem está em cena: uma malha de um metro que diz para onde a câmera olha.
+  // Uma malha de um metro no chão em volta de quem está em cena: diz a escala e o quanto a câmera anda.
   const [first] = actors
-  const floor = first.type === 'ped' ? first.z - 1 : first.z + first.box[2]
-  const line = (a, b) => {
-    let [p, q] = [see(...a), see(...b)]
-    if (p[2] < NEAREST && q[2] < NEAREST) return
-    if (p[2] < NEAREST) [p, q] = [q, p]
-    if (q[2] < NEAREST) {
-      const k = (p[2] - NEAREST) / (p[2] - q[2])
-      q = p.map((value, i) => value + (q[i] - value) * k)
+  if (first !== undefined) {
+    const line = (a, b) => {
+      let [p, q] = [see(...a), see(...b)]
+      if (p[2] < NEAREST && q[2] < NEAREST) return
+      if (p[2] < NEAREST) [p, q] = [q, p]
+      if (q[2] < NEAREST) {
+        const k = (p[2] - NEAREST) / (p[2] - q[2])
+        q = p.map((value, i) => value + (q[i] - value) * k)
+      }
+      g.moveTo(...put(p))
+      g.lineTo(...put(q))
     }
-    g.moveTo(...put(p))
-    g.lineTo(...put(q))
+    const [ox, oy] = [Math.round(first.x), Math.round(first.y)]
+    g.lineWidth = ratio
+    for (let i = -12; i <= 12; i++) {
+      g.strokeStyle = `rgba(20,24,30,${(0.2 * (1 - Math.abs(i) / 13)).toFixed(3)})`
+      g.beginPath()
+      line([ox + i, oy - 12, floor], [ox + i, oy + 12, floor])
+      line([ox - 12, oy + i, floor], [ox + 12, oy + i, floor])
+      g.stroke()
+    }
   }
-  const [ox, oy] = [Math.round(first.x), Math.round(first.y)]
-  g.lineWidth = 1
-  for (let i = -12; i <= 12; i++) {
-    g.strokeStyle = `rgba(255,255,255,${(0.11 * (1 - Math.abs(i) / 13)).toFixed(3)})`
+
+  /** Uma elipse deitada no mundo; false se parte dela está atrás da câmera. */
+  const ring = (at, w, l) => {
+    const points = Array.from({ length: 28 }, (_, i) => see(...at(Math.cos((i / 14) * Math.PI) * w, Math.sin((i / 14) * Math.PI) * l)))
+    if (points.some((p) => p[2] < NEAREST)) return false
     g.beginPath()
-    line([ox + i, oy - 12, floor], [ox + i, oy + 12, floor])
-    line([ox - 12, oy + i, floor], [ox + 12, oy + i, floor])
+    for (const p of points) g.lineTo(...put(p))
+    g.closePath()
+    return true
+  }
+  for (const marker of markers) {
+    // O tamanho do marker é o diâmetro, menos no da esfera, em que é o raio.
+    const k = marker.type === 28 ? 1 : 0.5
+    const [cos, sin] = [Math.cos((marker.heading * Math.PI) / 180), Math.sin((marker.heading * Math.PI) / 180)]
+    if (!ring((a, b) => [marker.x + a * cos - b * sin, marker.y + a * sin + b * cos, marker.z], marker.w * k, marker.l * k)) continue
+    const [r, green, b] = marker.color
+    g.fillStyle = `rgba(${r},${green},${b},.3)`
+    g.fill()
+    g.strokeStyle = `rgba(${r},${green},${b},.95)`
+    g.lineWidth = 2 * ratio
     g.stroke()
   }
 
@@ -126,23 +151,50 @@ export function drawScene(g, { camera, actors }, screen) {
   for (const actor of far) {
     const at = world(actor)
     const spot = (point) => see(...at(point))
+    const opacity = actor.hidden ? 0.45 : actor.alpha
     // Sombra no chão.
     const [w, l, low] = actor.type === 'ped' ? [0.34, 0.26, -0.995] : [(actor.box[3] - actor.box[0]) / 1.9, (actor.box[4] - actor.box[1]) / 1.9, actor.box[2]]
-    const ring = Array.from({ length: 28 }, (_, i) => spot([Math.cos((i / 14) * Math.PI) * w, Math.sin((i / 14) * Math.PI) * l, low]))
-    if (ring.every((p) => p[2] > NEAREST)) {
-      g.fillStyle = 'rgba(0,0,0,.35)'
-      g.beginPath()
-      for (const p of ring) g.lineTo(...put(p))
+    if (ring((a, b) => at([a, b, low]), w, l)) {
+      g.fillStyle = `rgba(0,0,0,${0.35 * opacity})`
       g.fill()
     }
-    if (actor.type === 'ped') drawFigure(g, actor, spot, put, zoom, NEAREST)
+    let on = g
+    if (opacity < 1) {
+      // Mudar o tamanho também limpa.
+      layer.width = width
+      layer.height = height
+      on = layer.getContext('2d')
+    }
+    if (actor.type === 'ped') drawFigure(on, actor, spot, put, zoom, NEAREST)
     else {
       const [m, dx, dy, dz] = [actor.m, camera.x - actor.x, camera.y - actor.y, camera.z - actor.z]
       const eye = [m[0] * dx + m[3] * dy + m[6] * dz, m[1] * dx + m[4] * dy + m[7] * dz]
-      drawCar(g, actor, spot, put, NEAREST, eye)
+      drawCar(on, actor, spot, put, NEAREST, eye)
     }
+    if (on === g) continue
+    g.globalAlpha = opacity
+    g.drawImage(layer, 0, 0)
+    g.globalAlpha = 1
   }
-  drawCaption(g, screen, actors.some(({ type }) => type === 'ped') ? 'Stand-in figure: not the real model or clothes' : 'Stand-in vehicle: real size, not the real model')
+
+  g.textAlign = 'center'
+  g.lineJoin = 'round'
+  for (const { x, y, z, text, color } of labels) {
+    const at = see(x, y, z)
+    if (at[2] < NEAREST) continue
+    const [left, top] = put(at)
+    const size = 13 * ratio
+    g.font = `600 ${size}px ${FONT}`
+    g.lineWidth = 3 * ratio
+    g.strokeStyle = 'rgba(13,15,20,.85)'
+    g.fillStyle = `rgba(${color[0]},${color[1]},${color[2]},${color[3] / 255})`
+    text.split('\n').forEach((row, i, rows) => {
+      const line = top + (i - rows.length + 1) * size * 1.25
+      g.strokeText(row, left, line)
+      g.fillText(row, left, line)
+    })
+  }
+  if (first !== undefined) drawCaption(g, captionOf(actors), ratio)
   g.restore()
 }
 
@@ -281,10 +333,21 @@ function hsl(hue, saturation, light) {
 }
 
 /** Diz que é um boneco: quem testa não pode achar que está vendo a roupa. */
-function drawCaption(g, screen, text) {
-  const size = Math.max(11, screen.height * 0.015)
-  g.font = `600 ${size}px Nunito, "Segoe UI", system-ui, sans-serif`
+function captionOf(actors) {
+  const peds = actors.filter(({ type }) => type === 'ped')
+  if (peds.length === 0) return 'Stand-in vehicle: real size, not the real model'
+  if (peds.every(({ hidden }) => hidden)) return 'Stand-in figure, see-through because a script has it hidden'
+  return 'Stand-in figure: not the real model or clothes'
+}
+
+function drawCaption(g, text, ratio) {
+  const { width, height } = g.canvas
+  const size = 12 * ratio
+  g.font = `600 ${size}px ${FONT}`
   g.textAlign = 'center'
-  g.fillStyle = 'rgba(255,255,255,.55)'
-  g.fillText(text, screen.x + screen.width / 2, screen.y + screen.height - size)
+  g.lineWidth = 3 * ratio
+  g.strokeStyle = 'rgba(13,15,20,.6)'
+  g.strokeText(text, width / 2, height - size)
+  g.fillStyle = '#fff'
+  g.fillText(text, width / 2, height - size)
 }

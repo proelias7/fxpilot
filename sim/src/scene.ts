@@ -39,7 +39,7 @@ interface Link {
 
 /** A câmera que um script põe no lugar da do jogo, e quem ela mostra: é o que a janela desenha atrás das telas de personagem e de garagem. */
 export class Scene {
-  /** Se há alguém para mostrar na câmera do script. */
+  /** Se é a câmera de um script que se vê, e não a do jogo. */
   shown = false
   readonly #world: ClientWorld
   readonly #links = new Map<Camera, Link>()
@@ -55,7 +55,7 @@ export class Scene {
       if (this.#world.cameras.get(camera.handle) !== camera) this.#links.delete(camera)
       else this.#follow(camera, link)
     }
-    this.shown = this.#actors().length > 0
+    this.shown = this.#world.cameras.rendered !== undefined
   }
 
   #follow(camera: Camera, { at, on }: Link): void {
@@ -86,14 +86,12 @@ export class Scene {
     return { ...at, visible: at.x >= 0 && at.x <= 1 && at.y >= 0 && at.y <= 1 }
   }
 
-  /** Quem a câmera do script mostra; vazio quando ela não está no ar ou só mostra a paisagem. */
-  #actors(): ClientEntity[] {
-    const camera = this.#world.cameras.rendered
-    if (camera === undefined) return []
+  /** Quem a câmera do script mostra. Um personagem que o script escondeu também vem: a janela o desenha translúcido. */
+  #actors(camera: Camera): ClientEntity[] {
     const seen = [...this.#world.entities].filter((entity) => {
       const type = entityTypeOf(entity.type)
       const reach = REACH[type]
-      if (reach === undefined || !entity.visible || entity.alpha === 0 || entity.vehicle !== undefined) return false
+      if (reach === undefined || entity.vehicle !== undefined || (hidden(entity) && type !== EntityType.ped)) return false
       if (Math.hypot(entity.x - camera.x, entity.y - camera.y, entity.z - camera.z) > reach) return false
       // De perto só um pedaço cabe na tela: vale qualquer altura do corpo.
       return [-0.9, -0.45, 0, 0.4, 0.66].some((up) => this.project(entity.x, entity.y, entity.z + up).visible)
@@ -103,12 +101,21 @@ export class Scene {
 
   describe() {
     const camera = this.#world.cameras.rendered
-    const actors = this.shown ? this.#actors() : []
-    if (camera === undefined || actors.length === 0) return undefined
+    if (camera === undefined) return undefined
+    const actors = this.#actors(camera)
     return {
       camera: { x: camera.x, y: camera.y, z: camera.z, m: camera.rotation, fov: camera.fov },
+      floor: this.#floor(camera, actors[0]),
       actors: actors.map((entity) => {
-        const place = { x: entity.x, y: entity.y, z: entity.z, m: entity.rotation, model: entity.model >>> 0 }
+        const place = {
+          x: entity.x,
+          y: entity.y,
+          z: entity.z,
+          m: entity.rotation,
+          model: entity.model >>> 0,
+          alpha: Math.round((entity.alpha / 255) * 100) / 100,
+          hidden: hidden(entity),
+        }
         if (entityTypeOf(entity.type) === EntityType.vehicle) {
           const { parts } = entity
           return {
@@ -138,6 +145,15 @@ export class Scene {
         }
       }),
     }
+  }
+
+  /** A altura do chão que a câmera vê: a dos pés de quem está em cena, ou do player se ele está por perto. */
+  #floor(camera: Camera, first: ClientEntity | undefined): number {
+    if (first !== undefined) return entityTypeOf(first.type) === EntityType.ped ? first.z - 1 : first.z + (vehicleBox(first.model)?.[2] ?? -0.6)
+    const ped = this.#world.playerPed
+    if (Math.hypot(ped.x - camera.x, ped.y - camera.y) < 400) return ped.z - 1
+    // Uma vista da cidade: a altura em que ficam quase todas as ruas dela.
+    return Math.min(30, camera.z - 2)
   }
 
   #natives(client: ResourceManager): void {
@@ -193,6 +209,8 @@ export class Scene {
     set('GetEntityBonePosition_2', 'Vector3', 'Entity entity, int bone', (handle: number, id: number) => bone(handle, id))
   }
 }
+
+const hidden = (entity: ClientEntity): boolean => !entity.visible || entity.alpha === 0
 
 function boneOf(entity: ClientEntity, bone: number): Vec {
   return (entityTypeOf(entity.type) === EntityType.ped ? BONES[bone] : undefined) ?? [0, 0, 0]

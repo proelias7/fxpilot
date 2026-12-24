@@ -10,7 +10,7 @@ use crate::logbuf::clean;
 use crate::players::{Player, Players};
 use crate::proc::NoWindow;
 use crate::shell::{self, Shortcut};
-use crate::sim::{Env, View};
+use crate::sim::Env;
 use crate::supervisor::Supervisor;
 use crate::updater::Updater;
 use anyhow::{Context, Result};
@@ -232,34 +232,17 @@ async fn db_editor(State(app): State<Arc<App>>) -> Response {
     reply(crate::mariadb::open_editor(&app.cfg).await.map(|msg| json!({ "done": [msg] })))
 }
 
-/// A planta 2D ao vivo do simulador, que a interface desenha.
-async fn sim_world(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Query(view): Query<View>) -> Response {
-    reply(app.sup.sim.world(q.player, &view).await)
+/// A tela do player simulado, que a interface põe no palco.
+async fn sim_screen(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
+    reply(app.sup.sim.screen(q.player).await)
 }
 
-#[derive(Deserialize)]
-struct ScreenQuery {
-    #[serde(default)]
-    player: Player,
-    #[serde(default)]
-    since: u32,
+/// Os botões da vista do player simulado: interfaces, seguir e cidade.
+async fn sim_view(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(view): Json<Value>) -> Response {
+    reply(app.sup.sim.view(q.player, &view).await)
 }
 
-/// As NUIs do player simulado, para a interface pôr por cima da planta: espera o quadro depois do `since`.
-async fn sim_screen(State(app): State<Arc<App>>, Query(q): Query<ScreenQuery>) -> Response {
-    match app.sup.sim.screen(q.player, q.since).await {
-        Ok(frame) if frame.is_empty() => StatusCode::NO_CONTENT.into_response(),
-        Ok(frame) => ([("content-type", "application/octet-stream")], frame).into_response(),
-        Err(e) => reply(Err(e)),
-    }
-}
-
-/// Mouse e teclado de quem testa, para o jogo simulado ou a NUI com foco.
-async fn sim_input(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(events): Json<Value>) -> Response {
-    reply(app.sup.sim.input(q.player, &events).await)
-}
-
-/// Um quadro do mapa desenhado de Los Santos, fundo da planta.
+/// Um quadro do mapa desenhado de Los Santos, que a tela do simulador pede.
 async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
     match crate::city_map::tile(zoom, x, y).await {
         Ok(bytes) => ([("content-type", "image/webp")], bytes).into_response(),
@@ -387,9 +370,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/shutdown", post(shutdown))
         .route("/control/{target}/{action}", post(control))
         .route("/logs/{source}", get(logs))
-        .route("/sim/world", get(sim_world))
         .route("/sim/screen", get(sim_screen))
-        .route("/sim/input", post(sim_input))
+        .route("/sim/view", post(sim_view))
         .route("/sim/connect", post(sim_connect))
         .route("/sim/disconnect", post(sim_disconnect))
         .route("/mode/{name}", post(set_mode))

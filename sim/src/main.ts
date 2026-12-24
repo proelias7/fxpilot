@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { closeLeftover, findBrowser, Screen } from './browser.ts'
+import { closeLeftover, Screen } from './browser.ts'
 import { type Assets, Simulator, type SimulatorOptions } from './simulator.ts'
 import { Wire } from './wire.ts'
 
@@ -11,7 +11,11 @@ interface Settings extends Omit<SimulatorOptions, 'port'> {
   readonly listen: string
   /** Porta de DevTools de cada player, a partir do 1. */
   readonly devtools: readonly number[]
+  /** O fxpilot-ui, que abre a tela de um player numa janela; sem ele, um navegador sem janela. */
+  readonly app?: string
   readonly browser?: string
+  /** Endereço do daemon do fxpilot, de onde vem o mapa desenhado. */
+  readonly daemon: string
   /** Pasta para os perfis do navegador. */
   readonly work: string
 }
@@ -50,11 +54,19 @@ async function enter(player: number): Promise<unknown> {
   if (devtools === undefined) throw new Error(`player inválido: ${player}`)
   if (simulator.clients.has(player) && screens.has(player)) return { ok: true, already: true }
   const started = performance.now()
-  const browser = findBrowser(settings.browser)
   const opening: Promise<Screen>[] = []
   try {
     await simulator.connect(player, (client) => {
-      const screen = Screen.open(simulator, client, devtools, { browser, profile: join(settings.work, `browser-${player}`) })
+      const screen = Screen.open(simulator, client, devtools, {
+        app: settings.app,
+        browser: settings.browser,
+        profile: join(settings.work, `browser-${player}`),
+        map: { url: `http://${settings.daemon}`, token: settings.token },
+        onLost: () => {
+          simulator.notes.push({ channel: 'screen', text: `the screen of player ${player} closed, so the player left` })
+          leave(player)
+        },
+      })
       // Pode falhar antes de o player terminar de entrar: sem quem a ouça, a falha derrubaria o simulador.
       screen.catch(() => {})
       opening.push(screen)
