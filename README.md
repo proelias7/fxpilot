@@ -346,7 +346,7 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 | Group | Tools |
 |---|---|
-| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (emulator maps) |
+| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (emulator maps), `perf_check` (emulator) |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
 | Interface | `ui_open` |
@@ -397,6 +397,7 @@ What it does:
 - Keeps the state scripts set and read back: vehicle models, parts, damage and paint, weapons and ammo, ragdoll, scenarios, synchronized scenes, particles, relationship groups, the HUD. The server reads what each client did to its entities. The models are those of GTA V, plus the ones in the `vehicles.meta` and `weapons.meta` of your resources.
 - Lists the natives that do nothing in it, and return zero, in `logs` with `source: simulator`.
 - Checks coordinates. `coords_check` says whether a ped fits at a position, whether it is inside a wall, under the ground or in the air, and the nearest free spot. Where no resource brings a map it answers `unknown`, never free: the GTA base map is not read.
+- Reports performance problems. `perf_check` lists the resources with problems and where each one is (file, line, function and reason), plus the cost of every resource. Counts (`measured`) hold in the game; what depends on time (`suspect`) is to be confirmed with `resmon`: the milliseconds here are only for comparing resources, and before and after a change.
 - Skips waiting: while a call waits on the game (`Wait`, `go_to`, `wait_until`) and nothing else is going on, its clock runs as fast as the machine allows.
 - Keeps the database in memory, starting from a copy of the real one made at every start. The real database is only read; if it is stopped, fxpilot starts it for the copy and stops it again. The copy stays in `.sim/database.sql`, next to `fxpilot.toml`, and holds the same data as your database, so do not share it. To always start from the same data, point `sim.seed` at a `db_snapshot`. Your server folder is only read.
 - Creates the tables your scripts use and the real database lacks, in memory only, and says so in the server console. The structure comes from a `.sql` of the resources, from the `CREATE TABLE` of a script or, with neither, from a guess by the queries, adjusted to the values the scripts send. Tables with a definition are created at start; one that would be a guess only when a script first queries it, and `db_tables` shows it as `pending` until then. `db_tables` lists them, and `define` replaces a wrong guess. The real database still lacks them: run the SQL there yourself. `sim.create_tables = false` turns it off.

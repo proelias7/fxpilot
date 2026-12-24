@@ -336,6 +336,16 @@ async fn sim_view(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Jso
     reply(app.sup.sim.view(q.player, &view).await)
 }
 
+/// O relatório de desempenho do emulador, para a interface.
+async fn sim_perf(State(app): State<Arc<App>>) -> Response {
+    reply(app.sup.sim.perf(false).await)
+}
+
+/// Zera as medidas de desempenho, para comparar antes e depois.
+async fn sim_perf_reset(State(app): State<Arc<App>>) -> Response {
+    reply(app.sup.sim.perf(true).await)
+}
+
 /// Um quadro do mapa desenhado de Los Santos, que a tela do simulador pede.
 async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
     match crate::city_map::tile(zoom, x, y).await {
@@ -517,6 +527,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/sim/screen", get(sim_screen))
         .route("/sim/view", post(sim_view))
         .route("/sim/connect", post(sim_connect))
+        .route("/sim/perf", get(sim_perf))
+        .route("/sim/perf/reset", post(sim_perf_reset))
         .route("/sim/disconnect", post(sim_disconnect))
         .route("/mode/{name}", post(set_mode))
         .route("/map/{zoom}/{x}/{y}", get(map_tile))

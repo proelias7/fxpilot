@@ -145,6 +145,11 @@ impl Simulator {
         self.bridge()?.sim("view", &json!({ "player": player.number(), "view": view })).await
     }
 
+    /// O relatório de desempenho do emulador, o mesmo da tool `perf_check`; com `reset`, zera as medidas depois de ler.
+    pub async fn perf(&self, reset: bool) -> Result<Value> {
+        self.bridge()?.sim("perf", &json!({ "full": true, "reset": reset })).await
+    }
+
     pub async fn connect(&self, player: Player) -> Result<Value> {
         self.bridge()?.sim("connect", &json!({ "player": player.number() })).await
     }

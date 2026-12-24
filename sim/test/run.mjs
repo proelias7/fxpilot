@@ -870,6 +870,43 @@ await test('até 4 players no emulador, cada um com a sua conta, cor, tela e log
   for (const n of [3, 4]) await daemon(`/sim/disconnect?player=${n}`, {})
   equal((await inside()).players.toSorted(), [1, 2])
 })
+await test('perf_check aponta a resource pesada, com o arquivo, a linha e o motivo, e poupa o que está certo', async () => {
+  await call('server_command', { command: 'ensure pesada' })
+  // O relógio do emulador corre enquanto um script espera.
+  const wait = (ms) => run({ do: 'lua', code: `Wait(${ms})`, timeoutMs: 60_000 })
+  await wait(11_000)
+  await wait(12_000)
+  await call('server_command', { command: 'pesada_nomes' })
+  const report = await call('perf_check', { resource: 'pesada' })
+  const client = readFileSync(join(here, 'server/resources/[demo]/pesada/client.lua'), 'utf8').split('\n')
+  const server = readFileSync(join(here, 'server/resources/[demo]/pesada/server.lua'), 'utf8').split('\n')
+  const at = ({ kind, side, file, line, certainty }) => [kind, side, file, (side === 'client' ? client : server)[line - 1].trim().slice(0, 22), certainty]
+  const counted = report.problems.filter(({ certainty }) => certainty === 'measured').map(at).sort((a, b) => (a.join() < b.join() ? -1 : 1))
+  equal(counted, [
+    ['event', 'client', 'pesada/client.lua', "TriggerServerEvent('pe", 'measured'],
+    ['loop', 'client', 'pesada/client.lua', 'CreateThread(function(', 'measured'],
+    ['native', 'client', 'pesada/client.lua', 'GetGameTimer()', 'measured'],
+    ['nui', 'client', 'pesada/client.lua', 'SendNUIMessage({ hora ', 'measured'],
+    ['query', 'server', 'pesada/server.lua', "MySQL.scalar('SELECT n", 'measured'],
+    ['query', 'server', 'pesada/server.lua', 'nome(1)', 'measured'],
+  ])
+  const loop = report.problems.find(({ kind }) => kind === 'loop')
+  equal([loop.line, loop.players, loop.text.includes('Wait na linha 9')], [6, [1, 2], true])
+  const query = report.problems.find(({ kind, text }) => kind === 'query' && text.includes('20 vezes no mesmo tick'))
+  if (!query) throw new Error(JSON.stringify(report.problems.filter(({ kind }) => kind === 'query')))
+
+  // O histórico do servidor só cresce: aparece depois de algumas limpezas seguidas.
+  for (let i = 0; i < 4; i++) await wait(40_000)
+  const leak = (await call('perf_check', { resource: 'pesada', reset: true })).problems.find(({ kind }) => kind === 'memory')
+  equal([leak?.side, leak?.file], ['server', 'pesada/server.lua'])
+
+  // Reiniciada, ou com as medidas zeradas, começa do zero.
+  equal((await call('perf_check', { resource: 'pesada' })).problems, [])
+  const all = await call('perf_check')
+  equal(all.problems.some(({ resource }) => resource === 'agent_bridge' || resource === 'oxmysql'), false)
+  await fails('perf_check', { resource: 'nada' }, 'nada')
+  await call('server_command', { command: 'stop pesada' })
+})
 await test('a janela acompanha o modo de quem foi iniciado', async () => {
   const mode = async () => (await call('env_status')).mode
   equal(await mode(), 'emulator')
