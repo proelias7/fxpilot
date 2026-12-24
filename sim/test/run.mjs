@@ -2128,7 +2128,7 @@ await test('em primeira pessoa a câmera não treme: parada, andando, na escada 
       const before = rows[Math.max(0, i - 1)]
       const [seconds, x, y, z, pitch, turn] = row.map((n, k) => (k === 0 ? Math.max(n, before[0]) : n - before[k]))
       // De lado e no giro, nada; para a frente, só o que o passo dá; para cima, um degrau aos poucos, nunca de uma vez.
-      if (Math.abs(x) > 0.002 || Math.abs(pitch) + Math.abs(turn) > 0.001 || y < -0.001 || y > 7.2 * seconds + 0.01 || z < -0.001 || z > 0.002 + 4 * seconds) throw new Error(`${fps} FPS, frame ${i}: ${[seconds, x, y, z, pitch, turn]}`)
+      if (Math.abs(x) > 0.002 || Math.abs(pitch) + Math.abs(turn) > 0.001 || y < -0.001 || y > 7.2 * seconds + 0.01 || z < -0.002 || z > 0.002 + 4 * seconds) throw new Error(`${fps} FPS, frame ${i}: ${[seconds, x, y, z, pitch, turn]}`)
     }
   }
   await page.evaluate("__sim([{ type: 'view', fps: 60 }])")
@@ -2329,7 +2329,12 @@ await test('/ai chega à conversa escolhida, com quem pediu e onde, e a resposta
   await noticed(second, 'Sent to Falsa.')
   // Mais de 99 bytes com acentos: o feed recebe em pedaços, sem cortar um caractere.
   const reply = `Pronto: ${'é'.repeat(150)}.`
+  const skipped = async () => (await call('env_status')).sim.skipped_ms
+  const before = await skipped()
   equal(await call('game_reply', { player: 2, text: reply }), { ok: true })
+  // Mostrar um texto não adianta o relógio: o aviso fica na tela o tempo dele.
+  const ran = (await skipped()) - before
+  if (ran > 1000) throw new Error(`o relógio pulou ${ran} ms ao mostrar um texto`)
   await noticed(second, reply)
   await api('/agent/result', { id: other.id, delivered: false })
   await noticed(second, 'It did not get into the conversation')
