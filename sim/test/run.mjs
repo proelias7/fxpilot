@@ -2113,7 +2113,15 @@ const until = async (what, find, ms = 8000) => {
 }
 /** Os avisos no feed do GTA na tela de um player. */
 const notices = async (screen) => (await screen.world()).drawn.notices
-const noticed = (screen, part) => until(part, async () => (await notices(screen)).find((text) => text.includes(part)))
+const noticed = async (screen, part) => {
+  const seen = new Set()
+  const find = async () => {
+    const now = await notices(screen)
+    for (const text of now) seen.add(text)
+    return now.find((text) => text.includes(part))
+  }
+  return until(part, find).catch((error) => { throw new Error(`${error.message}; vieram: ${JSON.stringify([...seen])}`) })
+}
 const ai = (text, player = 1) => run({ do: 'command', command: `ai ${text}`.trim(), player })
 let second
 await test('/ai sem conversa escolhida avisa o player, e o relógio não corre enquanto se espera', async () => {
