@@ -8,13 +8,16 @@ type Props = {
   client: ClientState | undefined;
   /** Mostra o nome do jogador: só quando há dois games no palco. */
   named: boolean;
+  /** Modo segundo plano: carregado, o game sai do palco e fica minimizado. */
+  background: boolean;
+  onShow: () => void;
   startDisabled: boolean;
   onStart: () => void;
   onNotice: (text: string, error: boolean) => void;
 };
 
 /** Lugar de um game no palco: encaixa a janela do FiveM do jogador nesta área e a faz acompanhar o fxpilot. */
-export default function GameSlot({ player, client, named, startDisabled, onStart, onNotice }: Props) {
+export default function GameSlot({ player, client, named, background, onShow, startDisabled, onStart, onNotice }: Props) {
   const wantKey = player === 1 ? "wantDock" : "wantDock2";
   const [docked, setDocked] = useState(false);
   // O game fica encaixado por padrão; "Show game window" o solta só naquela abertura.
@@ -51,6 +54,7 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
   const known = client !== undefined;
   const up = client?.running ?? false;
   const loaded = client?.loaded ?? false;
+  const hidden = background && up && loaded;
   // Carregando: a área mostra a imagem ao vivo da janela do game, que só é encaixada depois de entrar no servidor.
   const loading = inTauri && up && wantDock && !docked && !loaded;
 
@@ -112,8 +116,14 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
     if (!inTauri) return;
     if (!up) return setDocked(false);
     // Só depois de o game carregar: mexer na janela dele durante o carregamento o trava.
-    if (wantDock && !docked && loaded) place().then(() => setDocked(true), () => {});
-  }, [client, up, loaded, wantDock, docked, place]);
+    if (wantDock && !docked && loaded && !hidden) place().then(() => setDocked(true), () => {});
+  }, [client, up, loaded, hidden, wantDock, docked, place]);
+
+  useEffect(() => {
+    if (!inTauri || !hidden) return;
+    setDocked(false);
+    void undockGame(player, true);
+  }, [hidden, player]);
 
   // Solta o game só nesta abertura, para usar o menu do FiveM com o mouse.
   const release = async () => {
@@ -131,6 +141,7 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
       {(named || previewing) && (
         <header className="slot-bar">
           <span className="slot-name">{named ? `Player ${player}` : "Loading"}</span>
+          {client?.problem && <span className="slot-problem">{client.problem}</span>}
           {previewing && (
             <button className="link" onClick={release} title="Moves FiveM back to its own window so you can use its menu">
               Show game window
@@ -141,13 +152,17 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
       <div className="slot-area" ref={areaRef}>
         {!docked && !previewing && (
           <div className="stage-empty">
-            <h2>{up ? "Game not docked" : "FiveM closed"}</h2>
+            <h2>{!up ? "FiveM closed" : client?.problem ? "FiveM is stuck" : hidden ? "Running in the background" : "Game not docked"}</h2>
             <p>
               {!up
                 ? player === 1
                   ? "Start FiveM so the agent can play. It opens and joins the local server."
                   : "The second FiveM is starting. Pick another character in it to test multiplayer."
-                : loaded
+                : client?.problem
+                  ? client.problem
+                  : hidden
+                    ? "The game is minimized and the agent keeps playing in it."
+                    : loaded
                   ? wantDock
                     ? "Looking for the game window to dock here."
                     : "Dock the game to see it here. The agent plays without using your keyboard and mouse."
@@ -155,7 +170,11 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
                     ? "Waiting for the game window."
                     : "The game is loading in its own window. You can dock it once it joins the server."}
             </p>
-            {up ? (
+            {hidden ? (
+              <button className="btn primary" onClick={onShow}>
+                Show game
+              </button>
+            ) : client?.problem ? null : up ? (
               <button className="btn primary" onClick={dock} disabled={!inTauri || !loaded || wantDock} title={inTauri ? undefined : "Only available in the app"}>
                 Dock game
               </button>

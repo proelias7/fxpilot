@@ -4,9 +4,10 @@
 use crate::bridge::Bridge;
 use crate::cdp::{Cdp, Place};
 use crate::config::Config;
+use crate::launch_check::{self, Trouble};
 use crate::logbuf::clean;
 use crate::players::Player;
-use crate::supervisor::port_open;
+use crate::supervisor::{kill_under, port_open};
 use anyhow::{Context, Result, anyhow, bail};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -194,6 +195,8 @@ pub struct Game {
     pub cdp: Cdp,
     /// Resource do último nui_click: é onde nui_type escreve quando não recebe resource.
     last_nui: std::sync::Mutex<Option<String>>,
+    /// Log em que a abertura está parada no passo do áudio, e desde quando.
+    waiting_audio: std::sync::Mutex<Option<(PathBuf, Instant)>>,
 }
 
 /// Linha do log do client que só sai depois de o FiveM criar a NetLibrary.
@@ -247,10 +250,17 @@ fn newest_log(dir: &Path, player: Player) -> Result<PathBuf> {
         })
 }
 
+fn client_log_path(player: Player) -> Result<PathBuf> {
+    newest_log(&PathBuf::from(std::env::var("LOCALAPPDATA")?).join("FiveM/FiveM.app/logs"), player)
+}
+
 /// Lê o log mais recente do client FiveM do player a partir do byte `since` (ou os últimos 128 KB).
 fn client_log(player: Player, since: Option<u64>) -> Result<(Vec<String>, u64)> {
-    let dir = PathBuf::from(std::env::var("LOCALAPPDATA")?).join("FiveM/FiveM.app/logs");
-    let mut file = std::fs::File::open(newest_log(&dir, player)?)?;
+    read_log(&client_log_path(player)?, since)
+}
+
+fn read_log(path: &Path, since: Option<u64>) -> Result<(Vec<String>, u64)> {
+    let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
     let start = match since {
         Some(s) if s <= len => s,
@@ -266,7 +276,14 @@ fn client_log(player: Player, since: Option<u64>) -> Result<(Vec<String>, u64)> 
 
 impl Game {
     pub fn new(cfg: Arc<Config>, bridge: Arc<Bridge>, player: Player) -> Result<Self> {
-        Ok(Self { cdp: Cdp::new(&cfg.devtools(player)), bridge, cfg, player, last_nui: Default::default() })
+        Ok(Self {
+            cdp: Cdp::new(&cfg.devtools(player)),
+            bridge,
+            cfg,
+            player,
+            last_nui: Default::default(),
+            waiting_audio: Default::default(),
+        })
     }
 
     /// Executa uma ação da bridge no client, pelo NUI callback (não passa pelo servidor).
@@ -517,6 +534,33 @@ impl Game {
         Ok(r["data"].as_str().context("o DevTools não devolveu imagem")?.to_string())
     }
 
+    /// Por que o FiveM aberto não chega ao servidor, pelo log dele. `ignore` = log de uma execução anterior.
+    fn trouble(&self, ignore: Option<&Path>) -> Option<Trouble> {
+        let found = client_log_path(self.player).ok().filter(|p| Some(p.as_path()) != ignore).and_then(|path| {
+            let (lines, _) = read_log(&path, Some(0)).ok()?;
+            Some((path, launch_check::trouble(&lines)?))
+        });
+        let mut waiting = self.waiting_audio.lock().unwrap();
+        match found {
+            Some((path, Trouble::WaitingAudio)) => {
+                if waiting.as_ref().is_none_or(|(p, _)| *p != path) {
+                    *waiting = Some((path, Instant::now()));
+                }
+                let stuck = waiting.as_ref().is_some_and(|(_, since)| since.elapsed().as_secs() >= launch_check::STUCK_SECS);
+                stuck.then_some(Trouble::WaitingAudio)
+            }
+            other => {
+                *waiting = None;
+                other.map(|(_, trouble)| trouble)
+            }
+        }
+    }
+
+    /// O mesmo, em texto, para o status e a interface.
+    pub fn launch_problem(&self) -> Option<String> {
+        self.trouble(None).map(|t| t.to_string())
+    }
+
     /// Leva o client para dentro do servidor configurado e espera a bridge responder.
     pub async fn connect(&self) -> Result<Value> {
         if self.cfg.simulated {
@@ -531,12 +575,16 @@ impl Game {
         // A interface vem antes do FiveM, para o game já abrir encaixado nela.
         let interface = crate::ui::open_with_game(&self.cfg).await;
         let mut light_profile: Option<String> = None;
+        // Até o FiveM novo criar o log dele, o mais recente é o da execução anterior.
+        let mut old_log: Option<PathBuf> = None;
+        let mut reopened = false;
         let how = match self.cdp.place().await {
             Place::InServer => "já estava no servidor",
             Place::Menu(_) => "conectou pelo menu do FiveM",
             // O player 2 ainda carregando: abrir de novo criaria outra instância.
             Place::Closed if self.player == Player::Two && port_open(&self.cfg.devtools(self.player)).await => "o FiveM já estava abrindo",
             Place::Closed => {
+                old_log = client_log_path(self.player).ok();
                 light_profile = Some(crate::launch::open_client(&self.cfg, self.player).await?);
                 "abriu o FiveM"
             }
@@ -569,8 +617,23 @@ impl Game {
                 }
                 _ => {}
             }
+            match self.trouble(old_log.as_deref()) {
+                // Acontece de vez em quando sem motivo aparente; a janela de erro fica aberta e precisa sair antes.
+                Some(Trouble::RefusedLaunch) if !reopened => {
+                    reopened = true;
+                    old_log = client_log_path(self.player).ok();
+                    let folder = self.cfg.client.exe.parent().context("client.exe sem pasta")?.to_string_lossy().into_owned();
+                    kill_under(&folder, Some(self.player)).await?;
+                    sleep(Duration::from_secs(2)).await;
+                    crate::launch::open_client(&self.cfg, self.player).await?;
+                }
+                Some(trouble) => bail!("{trouble}"),
+                None => {}
+            }
             if Instant::now() >= deadline {
-                bail!("o client não entrou no servidor em 420 s ({how})");
+                let log = client_log(self.player, Some(0)).map(|(lines, _)| lines).unwrap_or_default();
+                let last = launch_check::connection_error(&log).map(|e| format!("; último erro do FiveM: {e}")).unwrap_or_default();
+                bail!("o client não entrou no servidor em 420 s ({how}){last}");
             }
             sleep(Duration::from_secs(2)).await;
         }

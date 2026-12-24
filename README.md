@@ -175,6 +175,7 @@ Keys:
 | `client.devtools2` | optional: NUI DevTools of player 2 (`FiveM.exe -cl2`). Default: `[::1]` with the port of `client.devtools` |
 | `client.light` | optional `[client.light]` (`enabled`, `width`, `height`, `disable_reshade`): FiveM opened by fxpilot runs with low graphics in a small window; your `gta5_settings.xml` is backed up and restored when it closes (if it doesn't exist, one is created from `Documents/Rockstar Games/GTA V/settings.xml` or a minimal file, and deleted afterwards). With `disable_reshade = true` (default) ReShade DLLs in `FiveM.app/plugins` are renamed to `*.fxpilot-off` meanwhile. `game_connect` and `env_control` report the result in `light_profile`. `enabled = false` turns it off |
 | `client.open_ui` | optional, under `[client]`, default `true`: `game_connect` and `env_control` (client/all) also open the fxpilot interface, and report it in `interface` (`opened`, `already_open`, `disabled` or `failed: reason`). A missing interface never stops the game from opening |
+| `client.background` | optional, under `[client]`, default `false`: starts in background mode, with the game minimized once it is in the server |
 | `daemon.listen` | leave `127.0.0.1:30125`, or another free port. Each `fxpilot.toml` has its own token, so two of them cannot share a running daemon: the second one gets an error and nothing is stopped |
 
 ### 3.1 Embedded database (optional)
@@ -349,10 +350,12 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 | Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (simulator maps) |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
-| Interface | `ui_open` |
+| Interface | `ui_open`, `game_background` |
 | Database | `db_query`, `db_snapshot`, `db_restore`, `db_snapshots` |
 
 `ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `game_connect` and `env_control` (client/all) already open it along with the game (`client.open_ui`); call `ui_open` when the user asks only to open fxpilot, or when `interface` came back as `failed`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
+
+`game_background` with `{"on": true}` keeps FiveM minimized once it is in the server, while every game tool keeps working. On the PC where it was measured, the graphics card went from 67% to 6% and the game from 270 to 22 FPS; memory use stays the same. `{"on": false}` shows the game again. The **Background** button in the interface does the same, and `client.background = true` starts that way. While loading, the game is still visible.
 
 `game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs. When the last step is `nui_click`, `nui_key` or `command`, it also waits up to `settle_ms` (default 1000, 0 turns it off) for the interface to react and returns it in `screen`: the new `nui_snapshot`, the interfaces that opened or closed, or a note that nothing changed. The standalone `nui_click` and `nui_key` do the same, so the agent does not need a second call to see the result.
 
@@ -415,7 +418,7 @@ A remote agent (for example one that reaches your PC through Portspace and runs 
 
 FiveM can run a second client on the same PC (`FiveM.exe -cl2`), and fxpilot drives both.
 
-> **Experimental.** The second FiveM sometimes hangs while loading, right after it connects to the server. If `game_connect` with `{"player": 2}` takes more than 2 minutes, close it with `env_control` (`target: client2`, `action: stop`) and open it again.
+> **If FiveM hangs while loading** (either player), right after it connects to the server, the cause we found is the Windows Audio service (`Audiosrv`) not responding. Opening the game again does not help; restart the PC. `game_connect` recognizes it after 30 s and says so instead of waiting.
 
 1. `game_connect` opens player 1.
 2. `game_connect` with `{"player": 2}` opens player 2. Player 1 must already be open: both use DevTools port 13172, the first client gets `127.0.0.1` and the second falls back to IPv6 `[::1]` (`client.devtools2`).

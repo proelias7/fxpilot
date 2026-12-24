@@ -6,6 +6,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Modo segundo plano: o FiveM fica minimizado depois de entrar no servidor e segue rodando, com as tools de jogo valendo e pouco uso da placa de vídeo (6% contra 67% no PC em que foi medido, a uns 22 FPS). Botão "Background" na interface, tool `game_background`, `client.background` no `fxpilot.toml` e rota `POST /background/{on|off}` do daemon.
+- `game_connect` diz por que o FiveM não abre, em vez de esperar 420 s: serviço Áudio do Windows travado, versão do client recusada, ou o último erro de conexão. O motivo também aparece no lugar do jogo na interface (`problem` no `/status`). Quando o FiveM recusa a abertura ("should be launched directly from the shell"), o `game_connect` o fecha e abre de novo uma vez.
 - Modos Headless e Game. No Headless, a lateral mostra só Server (o servidor simulado) e Simulator (o player dentro dele); no Game, o banco, o servidor e o FiveM de verdade. O agente escolhe o modo e a janela acompanha (`mode` no `/status`, rota `POST /mode/{headless|game}`); trocar não inicia nem para nada.
 - Simulador: a cada início copia o banco real sozinho, só lendo, sem precisar de `sim.seed`. Se o banco estiver parado, sobe só para a cópia. Quando não há cópia, o erro de quem não entra diz por que e o que fazer.
 - Simulador: todas as tools de jogo, NUI, servidor, log e banco aceitam `env: "sim"` e agem num servidor simulado que roda as resources do disco sem FiveM, FXServer nem MariaDB. NUIs num navegador de verdade sem janela, dois players, banco em memória (com `sim.seed` para partir de um snapshot), relógio que corre enquanto a chamada espera o jogo, colisão lida dos mapas das resources (`.ybn` e `.ymap`) e planta 2D ao vivo na janela do fxpilot (linha "Simulator" e um lugar no palco; sobre o mapa desenhado de Los Santos, baixado no primeiro uso para `~/.fxpilot/map`; rotas `GET /sim/world`, `POST /sim/connect` e `GET /map/{zoom}/{x}/{y}` do daemon). O console da janela mostra os logs do simulador e manda os comandos para ele; com o servidor de verdade também rodando, um seletor "Real / Simulator" diz de quem é (`env=sim` em `/logs`, `/command` e `/client-command`). `env_control` e `env_status` ganham `sim`. Precisa do Node 22. O motor é o FiveRunner (MIT).
@@ -39,7 +41,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Problemas conhecidos
 
-- O segundo FiveM (player 2) às vezes trava ao carregar, logo depois de conectar no servidor. Se `game_connect` com player 2 demorar mais de 2 minutos, feche-o com `env_control` (target `client2`, action `stop`) e abra de novo. A causa ainda não foi encontrada.
+- O FiveM (player 1 ou 2) trava ao carregar, logo depois de conectar no servidor, quando o serviço Áudio do Windows para de responder. Não é causado pelo fxpilot, e reabrir o jogo não resolve: reinicie o PC.
 
 ### Corrigido
 

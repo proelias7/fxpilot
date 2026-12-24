@@ -49,12 +49,13 @@ async function call<T>(path: string, method = "GET", payload?: unknown): Promise
 }
 
 export type ProcState = { running: boolean; owned: boolean };
-export type ClientState = ProcState & { loaded?: boolean };
+/** `problem`: por que o FiveM aberto não chega ao servidor. */
+export type ClientState = ProcState & { loaded?: boolean; problem?: string };
 /** `client2` (segunda instância do FiveM) falta em daemon antigo. */
-export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] }; mode?: Mode };
+export type Status = { db: ProcState; server: ProcState; client: ClientState; client2?: ClientState; sim?: ProcState & { players?: Player[] }; mode?: Mode; background?: boolean };
 /** Headless: o simulador. Game: o banco, o servidor e o FiveM de verdade. */
 export type Mode = "headless" | "game";
-export type Proc = Exclude<keyof Status, "mode">;
+export type Proc = Exclude<keyof Status, "mode" | "background">;
 export type Player = 1 | 2;
 export type Target = Proc | "all";
 export type Action = "start" | "stop" | "restart";
@@ -85,6 +86,9 @@ export const leaveSim = (player: Player) => call<{ ok: boolean }>(`/sim/disconne
 
 export const setMode = (mode: Mode) => call<{ mode: Mode }>(`/mode/${mode}`, "POST");
 
+/** Modo segundo plano: o game fica minimizado e segue rodando. */
+export const setBackground = (on: boolean) => call<{ background: boolean; minimized: Player[] }>(`/background/${on ? "on" : "off"}`, "POST");
+
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");
 
 /** Comando no console do servidor (`env`: de verdade ou simulado) ou, nas abas de client, no F8 do jogador. */
@@ -95,7 +99,8 @@ export type Rect = { x: number; y: number; width: number; height: number };
 export const dockGame = (player: Player, rect: Rect) => invoke<void>("dock_game", { player, rect });
 /** Mostra o game no palco durante o carregamento. `rect` relativo à área interna da janela; false = a janela do game ainda não existe. */
 export const previewGame = (player: Player, rect: Rect) => invoke<boolean>("preview_game", { player, rect });
-export const undockGame = (player: Player) => invoke<void>("undock_game", { player });
+/** `minimize`: a janela solta vai para a barra de tarefas em vez de aparecer. */
+export const undockGame = (player: Player, minimize = false) => invoke<void>("undock_game", { player, minimize });
 /** Põe os ícones Control e Draw por cima do game encaixado. */
 export const openActions = (player: Player) => invoke<void>("open_actions", { player });
 export const actionsReady = (player: Player) => invoke<void>("actions_ready", { player });

@@ -23,10 +23,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ClipCursor, FindWindowExW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetClipCursor, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA, SMTO_ABORTIFHUNG,
-    SMTO_BLOCK, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WM_NULL, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, LWA_ALPHA,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_HIDE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, WM_NULL, WS_CAPTION, WS_EX_LAYERED,
+    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{PWSTR, w};
 
@@ -184,6 +185,10 @@ fn preview_game(window: WebviewWindow, preview: State<Preview>, player: Player, 
         let Some(game) = game else { return Ok(false) };
         let mut r = RECT::default();
         GetWindowRect(game, &mut r).map_err(|e| e.to_string())?;
+        // Minimizada, a posição dela é fora da tela: não a persegue.
+        if IsIconic(game).as_bool() {
+            return Ok(true);
+        }
         let (width, height) = (r.right - r.left, r.bottom - r.top);
         if live.is_none() {
             let thumb = DwmRegisterThumbnail(app, game).map_err(|e| e.to_string())?;
@@ -307,6 +312,11 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rec
     let preview = stop_preview(window.app_handle(), player);
     unsafe {
         let game = find_game(player).ok_or("game window not found; is FiveM open?")?;
+        // Saindo do modo segundo plano: encaixa na próxima tentativa, já com o tamanho de verdade.
+        if IsIconic(game).as_bool() {
+            let _ = ShowWindowAsync(game, SW_SHOWNOACTIVATE);
+            return Err("the game window is minimized".into());
+        }
         let fresh = saved.as_ref().is_none_or(|o| o.hwnd != game.0 as isize);
         if fresh {
             // Estado deixado por uma execução anterior que não chegou a soltar o game.
@@ -373,13 +383,21 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rec
     }
 }
 
-fn restore(app: &AppHandle, player: Player) {
+/// `minimize`: em vez de aparecer, a janela vai direto para a barra de tarefas (modo segundo plano).
+fn restore(app: &AppHandle, player: Player, minimize: bool) {
     if let Some(l) = stop_preview(app, player)
         && let Some(rect) = l.rect
     {
-        let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
+        let game = HWND(l.hwnd as *mut _);
+        let mut flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
+        if minimize {
+            flags |= SWP_NOZORDER;
+        }
         unsafe {
-            let _ = SetWindowPos(HWND(l.hwnd as *mut _), Some(HWND_TOP), rect[0], rect[1], 0, 0, flags);
+            // O daemon pode tê-la minimizado antes: mover uma janela minimizada deixa um toco dela na tela.
+            if !IsIconic(game).as_bool() {
+                let _ = SetWindowPos(game, Some(HWND_TOP), rect[0], rect[1], 0, 0, flags);
+            }
         }
     }
     // O game vai sair do palco: um desenho em andamento perde o lugar.
@@ -398,6 +416,11 @@ fn restore(app: &AppHandle, player: Player) {
         }
     }
     hide_actions(app, player);
+    if minimize && let Some(game) = find_game(player) {
+        unsafe {
+            let _ = ShowWindowAsync(game, SW_SHOWMINNOACTIVE);
+        }
+    }
 }
 
 /// `clip` é um retângulo não vazio e inteiro dentro de `game`?
@@ -772,8 +795,8 @@ fn end_drawing(app: AppHandle, sent: bool, copied: bool, sent_to: Option<String>
 
 /// Devolve a janela do game ao estilo, dono e posição originais.
 #[tauri::command]
-fn undock_game(app: AppHandle, player: Player) {
-    restore(&app, player);
+fn undock_game(app: AppHandle, player: Player, minimize: bool) {
+    restore(&app, player, minimize);
 }
 
 /// Reabre a interface depois de uma atualização. A interface pede `/shutdown` ao daemon antes, para a
@@ -802,7 +825,7 @@ async fn restart_app(app: AppHandle) -> Result<(), String> {
         handle
             .run_on_main_thread(move || {
                 for player in Player::ALL {
-                    restore(&main, player);
+                    restore(&main, player, false);
                 }
                 main.exit(0);
             })
@@ -878,7 +901,7 @@ pub fn run() {
             // Fechar o fxpilot não pode levar o game junto. As janelas por cima dele fecham junto com a principal.
             if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {
                 for player in Player::ALL {
-                    restore(window.app_handle(), player);
+                    restore(window.app_handle(), player, false);
                 }
                 for label in ["draw", actions_label(Player::One), actions_label(Player::Two)] {
                     if let Some(overlay) = window.app_handle().get_webview_window(label) {

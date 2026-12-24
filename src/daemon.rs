@@ -13,6 +13,7 @@ use crate::shell::{self, Shortcut};
 use crate::sim::Env;
 use crate::supervisor::Supervisor;
 use crate::updater::Updater;
+use crate::window::{self, Window};
 use anyhow::{Context, Result};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{Method, StatusCode};
@@ -23,6 +24,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
@@ -39,6 +41,8 @@ struct App {
     sup: Supervisor,
     updater: Updater,
     agents: Agents,
+    /// Modo segundo plano: o game fica minimizado depois de entrar no servidor.
+    background: AtomicBool,
     /// Modo da janela: Headless (simulador) ou Jogo.
     mode: Mutex<Env>,
     /// Arquivo de descoberta gravado na partida, apagado no `/shutdown`.
@@ -54,10 +58,26 @@ impl App {
             sup: Supervisor::new(cfg.clone()),
             updater,
             agents: Agents::default(),
+            background: AtomicBool::new(cfg.client.background),
             mode: Mutex::new(saved_mode(&cfg)),
             discovery: OnceLock::new(),
             cfg,
         })
+    }
+
+    /// O game do player já carregou o servidor? Antes disso só existem a página raiz e a tela de loading.
+    async fn loaded(&self, player: Player) -> bool {
+        let names = self.game.get(player).cdp.resources().await;
+        names.is_ok_and(|r| r.iter().any(|n| n == "agent_bridge") || r.iter().filter(|n| *n != "game").count() >= 2)
+    }
+
+    /// Minimiza os games já carregados que estiverem à mostra.
+    async fn keep_minimized(&self) {
+        for player in Player::ALL {
+            if window::find(player) == Window::Visible && self.loaded(player).await {
+                window::minimize(player);
+            }
+        }
     }
 
     fn on(&self, env: Env) -> &Players {
@@ -184,20 +204,21 @@ async fn status(State(app): State<Arc<App>>) -> Response {
     let mut status = app.sup.status().await;
     if let Ok(s) = &mut status {
         s["version"] = env!("CARGO_PKG_VERSION").into();
+        s["background"] = app.background.load(Ordering::Relaxed).into();
         s["mode"] = if *app.mode.lock().unwrap() == Env::Game { "game" } else { "headless" }.into();
         // Durante o carregamento só existem a página raiz e a tela de loading. A interface espera
         // este sinal para encaixar o game: mexer na janela dele antes disso trava o carregamento.
         for player in Player::ALL {
             let name = player.client_name();
-            let loaded = s[name]["running"] == true
-                && app
-                    .game
-                    .get(player)
-                    .cdp
-                    .resources()
-                    .await
-                    .is_ok_and(|r| r.iter().any(|n| n == "agent_bridge") || r.iter().filter(|n| *n != "game").count() >= 2);
+            let running = s[name]["running"] == true;
+            let loaded = running && app.loaded(player).await;
             s[name]["loaded"] = loaded.into();
+            if running
+                && !loaded
+                && let Some(problem) = app.game.get(player).launch_problem()
+            {
+                s[name]["problem"] = problem.into();
+            }
         }
     }
     reply(status)
@@ -208,6 +229,36 @@ async fn control(State(app): State<Arc<App>>, Path((target, action)): Path<(Stri
         app.set_mode(mode);
     }
     reply(app.sup.control(&target, &action).await)
+}
+
+/// Liga (`on`) ou desliga (`off`) o modo segundo plano. Responde com os players já minimizados.
+async fn background(State(app): State<Arc<App>>, Path(mode): Path<String>) -> Response {
+    let on = match mode.as_str() {
+        "on" => true,
+        "off" => false,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    app.background.store(on, Ordering::Relaxed);
+    if on {
+        // Encaixado, o game só é solto quando a interface lê o estado novo, a cada 2 s.
+        for _ in 0..32 {
+            app.keep_minimized().await;
+            let mut pending = false;
+            for player in Player::ALL {
+                pending |= matches!(window::find(player), Window::Docked | Window::Visible) && app.loaded(player).await;
+            }
+            if !pending {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    } else {
+        for player in Player::ALL {
+            window::show(player).await;
+        }
+    }
+    let minimized: Vec<u8> = Player::ALL.into_iter().filter(|p| window::find(*p) == Window::Minimized).map(Player::number).collect();
+    Json(json!({ "background": on, "minimized": minimized })).into_response()
 }
 
 /// Troca o modo da janela: `headless` ou `game`.
@@ -368,6 +419,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/map/{zoom}/{x}/{y}", get(map_tile))
         .route("/command", post(command))
         .route("/db-editor", post(db_editor))
+        .route("/background/{mode}", post(background))
         .route("/watch-profile", post(watch_profile))
         .route("/client-command", post(client_command))
         .route("/drawing", post(save_drawing).layer(DefaultBodyLimit::max(DRAWING_LIMIT)))
@@ -426,6 +478,16 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&cfg.daemon.listen).await.with_context(|| format!("não abri {}", cfg.daemon.listen))?;
     eprintln!("fxpilot daemon em http://{}", cfg.daemon.listen);
     publish(&app, &listener);
+    // O game pode abrir, fechar ou restaurar a própria janela a qualquer momento.
+    let watched = app.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if watched.background.load(Ordering::Relaxed) {
+                watched.keep_minimized().await;
+            }
+        }
+    });
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -687,6 +749,12 @@ impl DaemonClient {
         self.send(self.http.post(format!("http://{}/control/{target}/{action}", self.cfg.daemon.listen))).await
     }
 
+    pub async fn background(&self, on: bool) -> Result<Value> {
+        self.ensure().await?;
+        let mode = if on { "on" } else { "off" };
+        self.send(self.http.post(format!("http://{}/background/{mode}", self.cfg.daemon.listen))).await
+    }
+
     /// Modo da janela: `headless` ou `game`.
     pub async fn set_mode(&self, mode: &str) -> Result<()> {
         self.ensure().await?;
@@ -833,6 +901,18 @@ mod tests {
         let res = tokio::time::timeout(Duration::from_secs(3), request.send()).await.expect("ficou esperando o servidor").unwrap();
         assert_eq!(res.status(), 500);
         assert!(res.json::<Value>().await.unwrap()["error"].as_str().unwrap().contains("não está rodando"));
+    }
+
+    #[tokio::test]
+    async fn segundo_plano_liga_e_desliga() {
+        let root = temp("segundo-plano");
+        let (cfg, listen) = testing::daemon(&root).await;
+        let client = DaemonClient::with_home(cfg.clone(), None).unwrap();
+        for on in [true, false] {
+            assert_eq!(client.background(on).await.unwrap(), json!({ "background": on, "minimized": [] }));
+        }
+        let request = reqwest::Client::new().post(format!("http://{listen}/background/talvez"));
+        assert_eq!(request.header("x-fxpilot-token", cfg.token().unwrap()).send().await.unwrap().status(), 404);
     }
 
     #[tokio::test]
@@ -990,6 +1070,7 @@ mod tests {
             sup: Supervisor::new(cfg.clone()),
             updater: Updater::new(&cfg),
             agents: Agents::default(),
+            background: AtomicBool::new(cfg.client.background),
             mode: Mutex::new(Env::Sim),
             discovery: OnceLock::new(),
         });

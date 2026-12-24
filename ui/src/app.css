@@ -227,16 +227,15 @@ input {
   padding-inline: 8px;
 }
 
-/* Botão "Banco de Dados": linha inteira, com ícone. */
-.side-actions .wide {
-  grid-column: 1 / -1;
+/* "Database": com ícone. */
+.side-actions .with-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
 }
 
-.side-actions .wide svg {
+.side-actions .with-icon svg {
   width: 15px;
   height: 15px;
 }
@@ -389,6 +388,16 @@ button:disabled {
 
 .slot-name {
   font-weight: 700;
+}
+
+.slot-bar:has(.slot-problem) {
+  height: auto;
+  padding-block: 6px;
+}
+
+.slot-problem {
+  flex: 1;
+  user-select: text;
 }
 
 .slot-area {
@@ -808,7 +817,9 @@ html[data-view] #root {
   text-wrap: pretty;
 }
 
-
+.stage-empty p::first-letter {
+  text-transform: uppercase;
+}
 
 /* Logs */
 .logs {
