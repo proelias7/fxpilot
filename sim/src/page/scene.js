@@ -2,7 +2,7 @@
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
 import { piecesIn } from './built.js'
 import { isDui, showDui } from './duis.js'
-import { drawFigure } from './figure.js'
+import { drawFigure, wornFigure } from './figure.js'
 import { drawItem, layered } from './hud.js'
 import { markerLayers } from './markers.js'
 import { drawTriangle, pictureOf, tinted } from './pictures.js'
@@ -12,7 +12,7 @@ const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /**
  * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
- * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number,
+ * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number, worn?: { slot: number, shape: string }[], whole?: boolean,
  *   weapon?: { group: string, model: string }, aim?: number, reloading?: boolean, shot?: number, struck?: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], base: number, shape: string, bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, coats: number[][], doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene
@@ -165,7 +165,7 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
     g.globalCompositeOperation = 'destination-out'
     g.drawImage(holes, 0, 0)
     g.globalCompositeOperation = 'source-over'
-    for (const { x, y, z, m, shape } of list) {
+    for (const { x, y, z, m, shape } of list.filter(({ figure }) => !figure)) {
       const at = ([a, b, h]) => see(x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h)
       for (const { image, planes } of pagesOn(shape, replaced, arrived)) for (const { corners, uv, piece } of planes) showDui(g, image, corners.map((p) => lens(at(p))), uv, 1, piece, true)
     }
@@ -355,9 +355,28 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
     ]
   }
 
+  /** Um ped com as peças que uma resource traz, a sombra dele e o clarão do tiro; undefined se vai o boneco inteiro. */
+  const pedLayers = (ped) => {
+    const pieces = (ped.worn ?? []).map(({ shape }) => shapeOf(shape, arrived)).filter((shape) => shape !== undefined)
+    if (pieces.length === 0) return undefined
+    const at = world(ped)
+    const far = see(ped.x, ped.y, ped.z)[2]
+    const [near, area] = [far - 0.35, areaOf(ped.x, ped.y, ped.z, 1.4)]
+    // Os eixos dele no mundo: os de quem morreu são os de quem está deitado.
+    const from = at([0, 0, 0])
+    const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((axis) => at(axis).map((value, i) => value - from[i]))
+    const m = [0, 1, 2].flatMap((row) => axes.map((axis) => axis[row]))
+    const figure = wornFigure(ped, pieces)
+    return [
+      { far: far + 0.004, near, area, draw: () => drawShadow(ped) },
+      { far, prop: { x: from[0], y: from[1], z: from[2], m, alpha: opacityOf(ped), pieces, figure } },
+      ...(figure.flash ? [{ far: far - 0.004, near, area, draw: () => figure.flash(g, (point) => see(...at(point)), put, NEAREST) }] : []),
+    ]
+  }
+
   // Do mais longe para o mais perto: paredes, objetos, carros e peds.
   const layers = actors.flatMap((actor) => {
-    const real = actor.type === 'vehicle' ? carLayers(actor) : undefined
+    const real = actor.type === 'vehicle' ? carLayers(actor) : pedLayers(actor)
     if (real !== undefined) return real
     const far = see(actor.x, actor.y, actor.z)[2]
     const radius = actor.type === 'ped' ? 1.4 : Math.hypot(actor.box[3] - actor.box[0], actor.box[4] - actor.box[1], actor.box[5] - actor.box[2]) / 2 + 0.3

@@ -1,0 +1,100 @@
+// node --test sim/test/clothes.test.ts   (Node 22.18 ou mais novo)
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+
+import type { PedAppearance } from '../engine/src/core/engine/world/appearance.ts'
+import { Clothes } from '../src/clothes.ts'
+import { joaat } from '../src/geometry/meta.ts'
+import { Props } from '../src/props.ts'
+import { readPaint, readWorn } from '../src/shapes.ts'
+import { POSED } from '../src/skeleton.ts'
+import { clothYdd } from './ydr.ts'
+import { ytd } from './ytd.mjs'
+
+const [MALE, FEMALE, SHIRT, SHOES] = [joaat('mp_m_freemode_01'), joaat('mp_f_freemode_01'), 11, 6]
+const root = mkdtempSync(join(tmpdir(), 'fxpilot-clothes-'))
+after(() => rmSync(root, { recursive: true, force: true }))
+
+/** Uma resource com estes arquivos em `stream`; um .ydd vem com a cor dele, para se saber qual é. */
+function resource(name: string, files: Record<string, Uint8Array | string>): string {
+  const folder = join(root, name)
+  mkdirSync(join(folder, 'stream'), { recursive: true })
+  for (const [file, bytes] of Object.entries(files)) writeFileSync(join(folder, 'stream', file), bytes)
+  return folder
+}
+/** No esqueleto dos peds do jogo, o osso 40 é o braço esquerdo, e o 4, o pé dele. */
+const [ARM, FOOT] = [40, 4]
+const cloth = (color: number, bone = ARM) => clothYdd('peca', [-0.1, -0.1, 0.1], [0.1, 0.1, 0.4], color, bone)
+const pack = 'mp_m_freemode_01_mp_m_loja'
+const loja = resource('loja', {
+  [`${pack}.ymt`]: '',
+  [`${pack}^jbib_000_u.ydd`]: cloth(1),
+  [`${pack}^jbib_001_u.ydd`]: cloth(2),
+  [`${pack}^jbib_diff_001_a_uni.ytd`]: ytd('camisa_a', 8, 8, () => 255),
+  [`${pack}^jbib_diff_001_b_uni.ytd`]: ytd('camisa_b', 8, 8, () => 255),
+  [`${pack}^feet_000_u.ydd`]: cloth(3, FOOT),
+})
+const outra = resource('outra', { 'mp_m_freemode_01_outra.ymt': '', 'mp_m_freemode_01_outra^jbib_000_u.ydd': cloth(4) })
+const troca = resource('troca', { 'mp_m_freemode_01^jbib_015_u.ydd': cloth(5) })
+const mel = resource('mel', { 'mel^jbib_002_u.ydd': cloth(6), 'mel.ymt': '' })
+
+const wardrobe = (folders: string[], build = 3095) => {
+  const [props, clothes] = [new Props(), new Clothes()]
+  props.learn(folders)
+  clothes.learn(props.racks, (extension, name) => props.fileOf(extension, name))
+  clothes.build = build
+  return clothes
+}
+const wearing = (slot: number, drawable: number, texture = 0) => ({ components: new Map([[slot, [drawable, texture, 0]]]) }) as unknown as PedAppearance
+const fileOf = (clothes: Clothes, model: number, slot: number, drawable: number) => {
+  const worn = clothes.wornBy(model, wearing(slot, drawable)).find((piece) => piece.slot === slot)
+  return worn && clothes.order(worn.shape)?.file.split(/[\\/]/).at(-1)
+}
+const opened = (bytes: Uint8Array) => {
+  const data = Buffer.from(bytes)
+  const length = data.readUInt32LE(0)
+  return { head: JSON.parse(data.subarray(4, 4 + length).toString()), piece: ([from, size]: [number, number]) => data.subarray(4 + ((length + 3) & ~3) + from).subarray(0, size) }
+}
+
+test('as peças de um pacote são numeradas depois das do jogo, na ordem em que as resources começaram', () => {
+  const clothes = wardrobe([loja, outra])
+  assert.deepEqual([533, 534, 535, 536].map((drawable) => fileOf(clothes, MALE, SHIRT, drawable)), [`${pack}^jbib_000_u.ydd`, `${pack}^jbib_001_u.ydd`, 'mp_m_freemode_01_outra^jbib_000_u.ydd', undefined])
+  assert.equal(fileOf(wardrobe([outra, loja]), MALE, SHIRT, 533), 'mp_m_freemode_01_outra^jbib_000_u.ydd')
+  assert.deepEqual([clothes.drawablesOf(MALE, SHIRT), clothes.drawablesOf(FEMALE, SHIRT), clothes.texturesOf(MALE, SHIRT, 534)], [536, 575, 2])
+  // As do jogo não estão em nenhuma resource, e as do masculino não servem no feminino.
+  assert.deepEqual([fileOf(clothes, MALE, SHIRT, 15), fileOf(clothes, FEMALE, SHIRT, 575)], [undefined, undefined])
+})
+
+test('cada build do jogo tem um número de peças, e de uma que não se conhece nada se adivinha', () => {
+  assert.equal(fileOf(wardrobe([loja], 2944), MALE, SHIRT, 504), `${pack}^jbib_000_u.ydd`)
+  const unknown = wardrobe([loja], 1604)
+  assert.deepEqual([fileOf(unknown, MALE, SHIRT, 533), unknown.drawablesOf(MALE, SHIRT)], [undefined, undefined])
+})
+
+test('sem pacote, um arquivo troca a peça do jogo que tem o mesmo número', () => {
+  const clothes = wardrobe([troca])
+  assert.deepEqual([fileOf(clothes, MALE, SHIRT, 15), clothes.drawablesOf(MALE, SHIRT)], ['mp_m_freemode_01^jbib_015_u.ydd', 533])
+})
+
+test('um ped de uma resource só tem as peças dela, e sem a resource iniciada não há nenhuma', () => {
+  const clothes = wardrobe([mel])
+  assert.deepEqual([fileOf(clothes, joaat('mel'), SHIRT, 2), clothes.drawablesOf(joaat('mel'), SHIRT), clothes.isFreemode(joaat('mel')), clothes.isFreemode(MALE)], ['mel^jbib_002_u.ydd', 3, false, true])
+  for (const model of [joaat('mel'), MALE]) assert.deepEqual(wardrobe([]).wornBy(model, wearing(SHIRT, 2)), [])
+})
+
+test('a peça chega à tela com os ossos que levam cada ponto e a textura que o ped escolheu', () => {
+  const clothes = wardrobe([loja])
+  const [{ shape }] = clothes.wornBy(MALE, wearing(SHIRT, 534, 1)) as [{ shape: string }]
+  const { head, piece } = opened(readWorn(clothes.order(shape)!)!)
+  assert.deepEqual([head.slot, head.parts.length, head.rest.parents.length, head.parts[0].name], [SHIRT, 1, POSED.length, 'camisa_b'])
+  assert.deepEqual([...piece(head.parts[0].bones).subarray(0, 8)], [POSED.indexOf(45509), 0, 0, 0, 255, 0, 0, 0])
+  assert.equal(opened(readPaint(clothes.paintOrder(head.parts[0].paint)!)!).head.width, 8)
+  // Sem o .ytd, vale a textura que vem no próprio modelo.
+  const [plain] = clothes.wornBy(MALE, wearing(SHOES, 147)) as [{ shape: string }]
+  const own = opened(readWorn(clothes.order(plain.shape)!)!).head.parts[0]
+  const paint = opened(readPaint(clothes.paintOrder(own.paint)!)!)
+  assert.equal(paint.piece(paint.head.data).readUInt16LE(0), 3)
+})

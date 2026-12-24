@@ -25,7 +25,8 @@ import { GameMap, hasMaps } from './geometry/map.ts'
 import { findMask } from './geometry/textures.ts'
 import { carryColors, type Entry, Log } from './log.ts'
 import { clips } from './clips.ts'
-import { props } from './props.ts'
+import { parseGameBuild } from '../engine/src/core/engine/constraints.ts'
+import { clothes, props } from './props.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
 import { Field } from './game/field.ts'
@@ -573,6 +574,8 @@ export class Simulator {
     this.#models = undefined
     learnWeapons(now)
     props.learn(now, learnVehicles(now))
+    clothes.learn(props.racks, (extension, name) => props.fileOf(extension, name))
+    clothes.build = parseGameBuild(this.engine.server.console.variables.find('sv_enforceGameBuild')?.value ?? '') ?? 0
     clips.forget()
     return maps
   }

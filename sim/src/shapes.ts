@@ -1,7 +1,8 @@
 import { readFileSync, statSync } from 'node:fs'
 
-import { drawableIn, embeddedIn, partsOf, texturesOf, wheelsOf } from './geometry/drawable.ts'
+import { drawableIn, embeddedIn, partsOf, textureNamesIn, texturesOf, wheelsOf } from './geometry/drawable.ts'
 import { Rsc } from './geometry/rsc.ts'
+import { bonesOf, wornOf } from './geometry/worn.ts'
 
 /** Onde está um modelo: os arquivos em que ele pode estar, na ordem em que o jogo procura, e o hash do nome dele. */
 export interface Modelled {
@@ -19,6 +20,21 @@ export interface ShapeOrder extends Modelled {
   /** Por que nome a tela pede as texturas que vêm no próprio modelo e as do .ytd dele, se a resource o traz. */
   readonly own: string
   readonly ytd: string | undefined
+}
+
+/** O que ler para uma peça de roupa (Clothes.order). */
+export interface WornOrder {
+  /** Por que nome a tela a pede, e as texturas dela. */
+  readonly key: string
+  readonly file: string
+  /** O nome dela no arquivo, em hash; 0 se ele só tem uma. */
+  readonly name: number
+  readonly slot: number
+  /** O .ytd da textura que o ped veste, e com o que o nome dela começa, se o arquivo tem as de outras peças. */
+  readonly ytd: string | undefined
+  readonly texture: string | undefined
+  /** O .yft do ped, se uma resource o traz. */
+  readonly skeleton: string | undefined
 }
 
 /** Uma textura, do primeiro dos .ytd `dicts` que a tem ou do próprio modelo (Props.paintOrder); com `sharp`, a de um veículo. */
@@ -81,6 +97,28 @@ export function readShape(order: ShapeOrder): Uint8Array | undefined {
         // As que o jogo base tem ficam sem.
         const from = mine !== undefined ? order.own : order.ytd
         return { name: texture, points: put(points), indices: put(indices), ...look, places: places?.map(forScreen), ...(texture !== undefined && from !== undefined ? { paint: `${from}/${texture}`, weight: mine?.data.length } : {}) }
+      }),
+    }))
+  })
+}
+
+/** Uma peça de roupa para a tela: a forma, como a de um modelo, com os ossos que levam cada ponto. */
+export function readWorn({ key, file, name, slot, ytd, texture, skeleton }: WornOrder): Uint8Array | undefined {
+  return attempt(() => {
+    const rsc = open(file)
+    const at = drawableIn(rsc, 'ydd', name)
+    if (at === undefined) return undefined
+    const { parts, rest, sleeves, sole } = wornOf(rsc, at, skeleton === undefined ? [] : (attempt(() => bonesOf(open(skeleton))) ?? []))
+    if (parts.length === 0) return undefined
+    // O jogo troca a textura de cor da peça pela que o ped veste, seja qual for o nome que o modelo lhe dá.
+    const named = ytd === undefined ? undefined : attempt(() => textureNamesIn(open(ytd)))?.find((own) => texture === undefined || own.startsWith(texture))
+    const embedded = embeddedIn(rsc, at)
+    const own = named !== undefined || embedded === undefined ? [] : texturesOf(rsc, embedded, new Set(parts.flatMap(({ texture }) => texture ?? [])), undefined, true)
+    return pack((put) => ({
+      dicts: [], rest, sleeves, sole, slot,
+      parts: parts.map(({ points, indices, texture, bones, ...look }) => {
+        const painted = named ?? own.find(({ name }) => name === texture)?.name
+        return { name: painted, points: put(points), indices: put(indices), bones: put(bones!), ...look, ...(painted === undefined ? {} : { paint: `${key}/${painted}` }) }
       }),
     }))
   })
