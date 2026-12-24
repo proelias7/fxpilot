@@ -1,4 +1,5 @@
 // O que os scripts põem na tela com as natives do jogo: DrawText, DrawRect e DrawSprite, no tamanho e na cor que eles pedem.
+import { isDui, showDui } from './duis.js'
 import { pictureOf, tinted } from './pictures.js'
 
 /** Na escala 1, a altura de uma letra em frações da tela. */
@@ -114,6 +115,12 @@ function drawUnknown(g, name, w, h, [r, green, b, a]) {
 
 function drawSprite(g, item, x, y, w, h, arrived) {
   const { color, turn, uv } = item
+  if (isDui(item.image)) {
+    const [u1, v1, u2, v2] = uv ?? [0, 0, 1, 1]
+    const [sin, cos] = [Math.sin(((turn ?? 0) * Math.PI) / 180), Math.cos(((turn ?? 0) * Math.PI) / 180)]
+    const corner = (a, b) => [x + w / 2 + a * w * cos - b * h * sin, y + h / 2 + a * w * sin + b * h * cos, 1]
+    return showDui(g, item.image, [corner(-0.5, -0.5), corner(0.5, -0.5), corner(-0.5, 0.5)], [[u1, v1], [u2, v1], [u1, v2]], color[3] / 255, [[u1, v1], [u2, v1], [u2, v2], [u1, v2]])
+  }
   const image = pictureOf(item.image, arrived)
   if (image === undefined && item.image !== undefined) return
   g.save()

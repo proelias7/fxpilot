@@ -188,7 +188,7 @@ export function screen(client: ResourceManager, scene: Scene): void {
   set('GetSafeCoordForPed', 'BOOL', `${FROM}, BOOL ground, Vector3* at, int flags`, node(1))
 
   quiet(client, `
-    SetFocusArea SendDuiMessage SetDuiUrl SendDuiMouseMove SendDuiMouseUp SendDuiMouseDown SendDuiMouseWheel SetStaticEmitterEnabled
+    SetFocusArea SetStaticEmitterEnabled
     LinkStaticEmitterToEntity SetEmitterRadioStation SetAmbientZoneListStatePersistent ReleaseScriptAudioBank IsStreamPlaying ReplaceHudColourWithRgba ClearAllHelpMessages
     ClearHelp ClearBrief ClearPrints ClearSmallPrints SetFloatingHelpTextWorldPosition SetFloatingHelpTextStyle SetDeepOceanScaler SetCamNearClip SetCamFarClip SetCamAffectsAiming
     SetCamShakeAmplitude SetGameplayCamShakeAmplitude DisableFirstPersonCamThisFrame SetGameplayCoordHint SetCinematicModeActive ShowCursorThisFrame SetMouseCursorActiveThisFrame

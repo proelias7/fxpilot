@@ -78,16 +78,4 @@ export function missing(client: ResourceManager): void {
   set('DecorGetBool', 'BOOL', DECORATED, (handle: number, name: string | null) => read(handle, name) === true)
   set('DecorGetInt', 'int', DECORATED, (handle: number, name: string | null) => Number(read(handle, name) ?? 0))
   set('DecorGetFloat', 'float', DECORATED, (handle: number, name: string | null) => Number(read(handle, name) ?? 0))
-
-  // Telas de DUI: existem para o script, que recebe um identificador, mas a página não é desenhada.
-  let lastDui = 0
-  const duis = new Set<number>()
-  set('CreateDui', 'int', 'char* url, int width, int height', () => {
-    if (lastDui === 0) client.output.diagnose('dui', 'CreateDui devolve um identificador, mas a página não é aberta nem desenhada em textura nenhuma.')
-    duis.add(++lastDui)
-    return lastDui
-  })
-  set('GetDuiHandle', 'char*', 'int dui', (dui: number) => (duis.has(dui) ? `dui_${dui}` : ''))
-  set('IsDuiAvailable', 'BOOL', 'int dui', (dui: number) => duis.has(dui))
-  set('DestroyDui', 'void', 'int dui', (dui: number) => void duis.delete(dui))
 }

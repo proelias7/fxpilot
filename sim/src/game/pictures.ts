@@ -1,6 +1,7 @@
 import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
 import type { Texture as Streamed } from '../geometry/drawable.ts'
 import { contextSetterOf, setterOf, vector } from '../natives.ts'
+import { Duis } from './dui.ts'
 import { props } from '../props.ts'
 
 /** Uma imagem para a página: um arquivo como a resource o traz, ou, com o tamanho, os pontos em RGBA. */
@@ -21,6 +22,8 @@ interface Texture {
   readonly pixels?: Uint8Array
   readonly width?: number
   readonly height?: number
+  /** A página de CreateDui que ela mostra: não há imagem para ler, a tela põe a própria página ali. */
+  readonly dui?: number
 }
 
 /** O lado maior de uma textura que um script cria: a placa de vídeo também não passa disto. */
@@ -32,19 +35,23 @@ export class Pictures {
   readonly #dicts = new Map<number, string>()
   readonly #named = new Map<string, Texture>()
   readonly #textures = new Map<number, Texture>()
+  /** As páginas que os scripts usam como textura. */
+  readonly duis: Duis
   #last = 0
 
   constructor(client: ResourceManager) {
     this.#client = client
+    this.duis = new Duis(client)
     this.#natives()
   }
 
   /**
-   * Como a página pede a imagem de uma textura: muda quando ela muda. As que as resources trazem na pasta stream vão pelo
-   * nome; undefined para as do jogo, que não estão aqui.
+   * Como a página pede a imagem de uma textura: muda quando ela muda. `dui.` e um número para a que é uma página. As que as
+   * resources trazem na pasta stream vão pelo nome; undefined para as do jogo, que não estão aqui.
    */
   find(dict: string | null, name: string | null): string | undefined {
     const texture = this.#named.get(keyOf(dict, name))
+    if (texture?.dui !== undefined) return `dui.${texture.dui}`
     if (texture !== undefined) return `${texture.id}.${texture.version}`
     return dict && name && props.brings(dict) ? `${keyOf(dict, name)}.0` : undefined
   }
@@ -95,8 +102,11 @@ export class Pictures {
       texture.version++
       return true
     })
-    // A página do DUI não é aberta: a textura existe, sem imagem.
-    set('CreateRuntimeTextureFromDuiHandle', 'long', 'long dict, char* name, char* dui', (dict: number, name: string | null) => add(dict, name, { read: () => undefined }))
+    set('CreateRuntimeTextureFromDuiHandle', 'long', 'long dict, char* name, char* dui', (dict: number, name: string | null, handle: string | null) => {
+      const dui = this.duis.idOf(handle)
+      const [width, height] = this.duis.sizeOf(dui) ?? [4, 4]
+      return add(dict, name, { read: () => undefined, width, height, ...(dui === undefined ? {} : { dui }) })
+    })
     set('SetRuntimeTexturePixel', 'void', 'long texture, int x, int y, int r, int g, int b, int a', (id: number, x: number, y: number, ...color: number[]) => {
       const { pixels, width = 0, height = 0 } = this.#textures.get(id) ?? {}
       if (pixels !== undefined && x >= 0 && y >= 0 && x < width && y < height) pixels.set(color, (y * width + x) * 4)

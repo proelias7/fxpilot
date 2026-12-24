@@ -1,5 +1,6 @@
 // As formas que DrawMarker desenha. O jogo não as entrega a ninguém, então aqui são refeitas: do tamanho, da cor e da
 // posição que o script pediu, com um traço parecido. Com uma textura do script, a imagem dela no lugar da forma.
+import { isDui, showDui } from './duis.js'
 import { drawTriangle, pictureOf, tinted } from './pictures.js'
 
 /**
@@ -156,11 +157,12 @@ export const moves = ({ bob, spin }) => bob === true || spin === true
  * Os markers como camadas da cena, cada uma com a distância dela: quem está dentro de um cilindro fica entre o fundo e a frente.
  * @param {CanvasRenderingContext2D} g
  * @param {Marker[]} markers
- * @param {{ camera: { x: number, y: number, z: number }, floor: number, zoom: number, see: (x: number, y: number, z: number) => Point, put: (seen: Point) => [number, number], nearest: number,
+ * @param {{ camera: { x: number, y: number, z: number }, floor: number, zoom: number, see: (x: number, y: number, z: number) => Point, put: (seen: Point) => [number, number],
+ *   lens: (seen: Point) => Point, nearest: number,
  *   arrived: () => void }} view `zoom` são pixels da tela por metro a um metro da câmera, e `arrived` avisa que uma textura chegou
  * @returns {{ far: number, draw: () => void }[]}
  */
-export function markerLayers(g, markers, { camera, floor, zoom, see, put, nearest, arrived }) {
+export function markerLayers(g, markers, { camera, floor, zoom, see, put, lens, nearest, arrived }) {
   const now = performance.now() / 1000
   const { width, height } = g.canvas
   /**
@@ -216,9 +218,16 @@ export function markerLayers(g, markers, { camera, floor, zoom, see, put, neares
       continue
     }
     const at = placed(marker, camera, now)
-    const image = pictureOf(marker.image, arrived)
-    if (image !== undefined) {
-      layers.push({ far: h === 0 && Math.abs(z - floor) < 0.5 ? SIGHT + far : far, draw: () => picture(g, image, marker, at, see, put, nearest) })
+    const page = isDui(marker.image)
+    const image = page ? undefined : pictureOf(marker.image, arrived)
+    if (page || image !== undefined) {
+      const draw = page
+        ? () => {
+            const seen = [[0, 0], [1, 0], [0, 1]].map(([u, v]) => see(...cornerOf(marker, at, u, v)))
+            if (seen.every((p) => p[2] >= nearest)) showDui(g, marker.image, seen.map(lens), [[0, 0], [1, 0], [0, 1]], color[3] / 255, [[0, 0], [1, 0], [1, 1], [0, 1]])
+          }
+        : () => picture(g, image, marker, at, see, put, nearest)
+      layers.push({ far: h === 0 && Math.abs(z - floor) < 0.5 ? SIGHT + far : far, draw })
       continue
     }
     const solid = SOLID[type]
@@ -270,13 +279,16 @@ export function markerLayers(g, markers, { camera, floor, zoom, see, put, neares
 }
 
 /**
- * A textura de um marker, num retângulo com o tamanho dele: em pé e de lado, que é como o jogo a guarda (os scripts a
- * põem de pé girando 90° em y), ou deitada, se ele não tem altura.
+ * Onde um ponto da textura de um marker cai no mundo. Ela é um retângulo com o tamanho dele: em pé e de lado, que é como o
+ * jogo a guarda (os scripts a põem de pé girando 90° em y), ou deitado, se ele não tem altura.
  */
-function picture(g, image, { w, l, h, color }, at, see, put, nearest) {
+const cornerOf = ({ w, l, h }, at, u, v) => (h === 0 ? at((u - 0.5) * w, (0.5 - v) * l, 0) : at((v - 0.5) * w, 0, (u - 0.5) * h))
+
+/** A textura de um marker, no lugar dele. */
+function picture(g, image, marker, at, see, put, nearest) {
+  const { color } = marker
   const sheet = tinted(image, color)
-  const flat = h === 0
-  const corner = (u, v) => (flat ? at((u - 0.5) * w, (0.5 - v) * l, 0) : at((v - 0.5) * w, 0, (u - 0.5) * h))
+  const corner = (u, v) => cornerOf(marker, at, u, v)
   // De perto, um triângulo só entortaria a imagem: a perspectiva vem dos pedaços.
   const depths = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([u, v]) => see(...corner(u, v))[2])
   const parts = Math.max(1, Math.min(8, Math.ceil((Math.max(...depths) / Math.max(nearest, Math.min(...depths)) - 1) * 8)))
