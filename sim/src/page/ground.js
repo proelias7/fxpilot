@@ -2,8 +2,22 @@
 // vídeo. Não há relevo nem prédios, mas dá para saber onde a câmera está, para onde olha e se ela se mexe.
 
 const TILE = 256
-/** Quantos quadros do mapa ficam na placa (16 MB): o que a câmera vê e um pouco do que acabou de ver. */
-const LAYERS = 64
+/** Quantos quadros do mapa ficam na placa (12 MB): o que a câmera vê e um pouco do que acabou de ver. */
+const LAYERS = 48
+/** Até quantos metros o chão aparece para quem está nele, e quantos mais a cada metro de altura da câmera. */
+const [REACH, HIGHER] = [150, 4]
+/** Em que parte do alcance a neblina começa. */
+const CLEAR = 0.2
+
+/** Até quantos metros da câmera há o que ver, com ela a `height` metros do chão. Dali em diante é tudo neblina. */
+export const reachOf = (height) => REACH + HIGHER * Math.max(0, height)
+
+/** Quanto da cor do horizonte cobre o que está a `far` metros da câmera, de 0 a 1. A conta é a mesma do chão, em FRAGMENT. */
+export function hazeAt(far, reach) {
+  const k = Math.max(0, Math.min(1, (far / reach - CLEAR) / (1 - CLEAR)))
+  return k * k * (3 - 2 * k)
+}
+
 /** Quantas linhas a tela teria para escolher o nível de cada quadro: mais que isto só traria mais quadros, sem mais detalhe. */
 const LINES = 540
 /** De quantos em quantos pontos da tela a câmera pergunta que quadro aparece ali. */
@@ -24,6 +38,7 @@ uniform mat3 camera;
 uniform vec4 screen;
 uniform vec4 place;
 uniform vec2 lens;
+uniform float reach;
 uniform int deepest;
 out vec4 color;
 const vec3 HORIZON = vec3(200.0, 214.0, 224.0) / 255.0;
@@ -42,6 +57,11 @@ void main() {
     color = vec4(mix(HORIZON, ZENITH, pow(min(1.0, normalize(ray).z * 1.8), 0.7)), 1.0);
     return;
   }
+  float haze = smoothstep(${CLEAR.toFixed(2)}, 1.0, t * length(ray) / reach);
+  if (haze >= 1.0) {
+    color = vec4(HORIZON, 1.0);
+    return;
+  }
   vec3 ground = BARE;
   if (all(greaterThanEqual(at, vec2(0.0))) && all(lessThan(at, vec2(1.0)))) {
     int level = clamp(int(ceil(log2(max(1.0, lens.y * down)))), 0, deepest);
@@ -51,7 +71,6 @@ void main() {
       ground = textureGrad(tiles, vec3(fract(at * size), float(found.r - 1u)), across * size, along * size).rgb;
     }
   }
-  float haze = 1.0 - exp(-min(t * length(ray), 9600.0) / 1800.0);
   color = vec4(ground * 0.86 * (1.0 - haze) + HORIZON * haze, 1.0);
 }`
 
@@ -88,7 +107,7 @@ function start() {
     return null
   }
   context.useProgram(program)
-  uniforms = Object.fromEntries(['tiles', 'table', 'camera', 'screen', 'place', 'lens', 'deepest'].map((name) => [name, context.getUniformLocation(program, name)]))
+  uniforms = Object.fromEntries(['tiles', 'table', 'camera', 'screen', 'place', 'lens', 'reach', 'deepest'].map((name) => [name, context.getUniformLocation(program, name)]))
   context.uniform1i(uniforms.table, 1)
   context.activeTexture(context.TEXTURE1)
   context.bindTexture(context.TEXTURE_2D, context.createTexture())
@@ -107,8 +126,8 @@ function start() {
   return context
 }
 
-/** Os quadros do mapa que a câmera vê, cada um no nível que a distância pede: nada fora da vista, e o longe em quadros maiores. */
-function seen(m, [ox, oy, perX, perY], [halfX, halfY], drop, detail, maxZoom) {
+/** Os quadros do mapa que a câmera vê até a neblina, cada um no nível que a distância pede: nada fora da vista, e o longe em quadros maiores. */
+function seen(m, [ox, oy, perX, perY], [halfX, halfY], drop, detail, maxZoom, reach) {
   const found = new Map()
   for (let row = 0; row < ROWS; row++) {
     const v = (1 - (2 * row + 1) / ROWS) * halfY
@@ -117,6 +136,7 @@ function seen(m, [ox, oy, perX, perY], [halfX, halfY], drop, detail, maxZoom) {
       const dz = m[7] + m[6] * u + m[8] * v
       if (dz > -1e-4) continue
       const t = drop / dz
+      if (t * Math.hypot(1, u, v) >= reach) continue
       const x = ox + t * (m[1] + m[0] * u + m[2] * v) * perX
       const y = oy + t * (m[4] + m[3] * u + m[5] * v) * perY
       if (!(x >= 0 && y >= 0 && x < 1 && y < 1)) continue
@@ -195,9 +215,10 @@ export function paintGround(camera, floor, city, tile, version, width, height) {
   const at = [(city.x + cx * city.perX) / TILE, (city.y - cy * city.perY) / TILE, city.perX / TILE, -city.perY / TILE]
   // O nível em que um ponto do mapa tem mais ou menos um ponto da tela vem de quantos dela cabem num dele.
   const detail = LINES / (2 * half * city.perX * drop)
+  const reach = reachOf(-drop)
   drawings++
   let changed = false
-  for (const [zoom, x, y] of seen(m, at, [wide, half], drop, detail, maxZoom)) {
+  for (const [zoom, x, y] of seen(m, at, [wide, half], drop, detail, maxZoom, reach)) {
     // Enquanto o quadro não chega vale o maior que já chegou para o lugar.
     for (let up = 0; up <= zoom; up++) {
       const name = `${zoom - up}/${x >> up}/${y >> up}`
@@ -217,6 +238,7 @@ export function paintGround(camera, floor, city, tile, version, width, height) {
   gl.uniform4f(uniforms.screen, width, height, wide, half)
   gl.uniform4f(uniforms.place, ...at)
   gl.uniform2f(uniforms.lens, drop, detail)
+  gl.uniform1f(uniforms.reach, reach)
   gl.uniform1i(uniforms.deepest, maxZoom)
   gl.drawArrays(gl.TRIANGLES, 0, 3)
   return canvas
