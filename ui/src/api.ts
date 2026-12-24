@@ -109,7 +109,7 @@ export type PerfProblem = {
   resource: string;
   side: Side;
   players?: Player[];
-  /** `resource/arquivo.lua`, a linha, o texto dela e o caminho no disco. */
+  /** `resource/arquivo.lua`, a linha (falta em arquivo ofuscado), o texto dela e o caminho no disco. */
   file?: string;
   line?: number;
   code?: string;

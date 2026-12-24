@@ -16,6 +16,7 @@ export interface Problem {
   /** Em quais players, para o que roda no client. */
   readonly players?: number[]
   readonly file?: string
+  /** Falta quando o arquivo é uma linha só (ofuscado ou minificado): ali ela não aponta nada. */
   readonly line?: number
   /** O texto da linha, e o caminho do arquivo no disco. */
   readonly code?: string
@@ -36,6 +37,10 @@ const DISK = /^(LoadResourceFile|SaveResourceFile|SetResourceKvp\w*|PerformHttpR
 /** O oxmysql e a bridge aqui são do emulador, e não os do servidor. */
 const OURS = new Set(['oxmysql', 'agent_bridge'])
 
+/** Uma linha maior que isto é código ofuscado ou minificado. */
+const PACKED = 2000
+const packed = (source: Source, { file, line }: Place) => (source(file)?.lines[Math.max(0, line - 1)]?.length ?? 0) > PACKED
+
 const round = (value: number, digits = 2) => Number(value.toFixed(digits))
 const grade = (value: number, medium: number, high: number): Severity | undefined => (value >= high ? 'high' : value >= medium ? 'medium' : undefined)
 const RANK = { high: 0, medium: 1, low: 2 } as const
@@ -45,7 +50,7 @@ const contextOf = ({ kind, name }: Summary) => (kind === 'event' ? `evento ${nam
 
 type Found = Omit<Problem, 'resource' | 'side' | 'players' | 'code' | 'path' | 'file' | 'line'> & { readonly place: Place | undefined }
 
-function problemsOf({ sites, ticks }: Reading['resources'][number], reading: Reading): Found[] {
+function problemsOf({ sites, ticks }: Reading['resources'][number], reading: Reading, source: Source): Found[] {
   const { side, frame } = reading
   const found: Found[] = []
   for (const site of sites) {
@@ -58,16 +63,20 @@ function problemsOf({ sites, ticks }: Reading['resources'][number], reading: Rea
     // Dois segundos seguidos sem falhar um tick.
     if ((site.kind === 'thread' || site.kind === 'timeout') && site.everyTick * frame >= 2000 && (side === 'server' || site.draws < site.everyTick / 2)) {
       const perTick = natives / site.ticks
-      const copies = Math.round(site.copies)
+      // Num arquivo de uma linha só, threads diferentes têm o mesmo lugar: são vários loops, e não cópias de um.
+      const mixed = site.place !== undefined && packed(source, site.place)
+      const running = Math.round(site.copies)
+      const copies = mixed ? 1 : running
+      const line = mixed ? undefined : site.wait?.line
       const severity: Severity = ms >= 0.1 || perTick >= 50 || copies >= 10 ? 'high' : ms >= 0.02 || perTick >= 5 || copies >= 3 ? 'medium' : 'low'
-      const wait = site.wait === undefined ? '' : ` (Wait na linha ${site.wait.line})`
+      const wait = line === undefined ? '' : ` (Wait na linha ${line})`
       add({
         kind: 'loop',
         severity,
         certainty: 'measured',
         place: site.place,
-        data: { copies, natives: round(perTick, 1), ms: round(ms, 3), ...(site.wait === undefined ? {} : { wait: site.wait.line }) },
-        text: `${copies > 1 ? `${copies} cópias do loop rodam` : 'o loop roda'} a cada ${side === 'server' ? 'tick' : 'frame'}${wait}, com ${round(perTick, 1)} natives por vez, ${side === 'server' ? 'e o servidor não desenha nada' : 'e não desenhou nem leu controle'}`,
+        data: { copies, ...(mixed ? { loops: running } : {}), natives: round(perTick, 1), ms: round(ms, 3), ...(line === undefined ? {} : { wait: line }) },
+        text: `${copies > 1 ? `${copies} cópias do loop rodam` : mixed && running > 1 ? `${running} loops rodam` : 'o loop roda'} a cada ${side === 'server' ? 'tick' : 'frame'}${wait}, com ${round(perTick, 1)} natives por vez, ${side === 'server' ? 'e o servidor não desenha nada' : 'e não desenhou nem leu controle'}`,
         fix: copies > 1 ? 'crie a thread uma vez só, ou encerre a anterior, e aumente o Wait' : `aumente o Wait (250 a 1000 ms), e só o reduza enquanto precisar`,
       })
     }
@@ -226,7 +235,7 @@ export function performanceReport(sides: readonly Side[], source: Source, only?:
     for (const resource of reading.resources) {
       const { name, memory, floors, sites, ticks } = resource
       if (OURS.has(name) || ticks === 0 || (only !== undefined && name !== only)) continue
-      const found = ticks * frame < 2000 ? [] : problemsOf(resource, reading)
+      const found = ticks * frame < 2000 ? [] : problemsOf(resource, reading, source)
       const leak = leaking(sites, floors)
       if (leak !== undefined) found.push(leak)
       for (const { place, ...rest } of found) {
@@ -238,15 +247,17 @@ export function performanceReport(sides: readonly Side[], source: Source, only?:
           continue
         }
         const text = place && source(place.file)
-        const code = place && text?.lines[Math.max(0, place.line - 1)]?.trim().slice(0, 160)
+        const blind = place !== undefined && packed(source, place)
+        const code = place && !blind && text?.lines[Math.max(0, place.line - 1)]?.trim().slice(0, 160)
         problems.set(key, {
           resource: name,
           side,
           ...(players === undefined ? {} : { players }),
-          ...(place === undefined ? {} : { file: place.file, line: Math.max(1, place.line) }),
+          ...(place === undefined ? {} : { file: place.file, ...(blind ? {} : { line: Math.max(1, place.line) }) }),
           ...(code ? { code } : {}),
           ...(text === undefined ? {} : { path: text.path }),
           ...rest,
+          ...(blind ? { text: `${rest.text}. O arquivo é ofuscado ou minificado, sem linha para apontar` } : {}),
         })
       }
       const seconds = (ticks * frame) / 1000

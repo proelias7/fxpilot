@@ -36,7 +36,7 @@ function explain({ kind, side, data: d }: PerfProblem): [string, string] {
   const tick = side === "server" ? "tick" : "frame";
   switch (kind) {
     case "loop": {
-      const who = Number(d.copies) > 1 ? `${d.copies} copies of this loop run` : "Runs";
+      const who = Number(d.copies) > 1 ? `${d.copies} copies of this loop run` : Number(d.loops) > 1 ? `${d.loops} loops run` : "Runs";
       const need = side === "server" ? "and the server has nothing to draw" : "without drawing or reading controls";
       return [`${who} every ${tick} ${need}${d.wait ? `. The Wait is on line ${d.wait}` : ""}`, Number(d.copies) > 1 ? "Create the thread once, and raise the Wait" : "Raise the Wait, and lower it only while needed"];
     }
@@ -78,7 +78,9 @@ function Place({ problem, onNotice }: { problem: PerfProblem; onNotice: Props["o
   }, [copied]);
   const { file, line, path, resource } = problem;
   if (!file) return null;
-  const full = `${path ?? file}:${line}`;
+  // Um arquivo ofuscado ou minificado não tem linha para apontar.
+  const at = line === undefined ? "" : `:${line}`;
+  const full = `${path ?? file}${at}`;
   const local = file.startsWith(`${resource}/`) ? file.slice(resource.length + 1) : `@${file}`;
   const cut = local.lastIndexOf("/") + 1;
   const copy = () =>
@@ -87,10 +89,11 @@ function Place({ problem, onNotice }: { problem: PerfProblem; onNotice: Props["o
       (e) => onNotice(`Could not copy the path: ${e.message ?? e}`, true),
     );
   return (
-    <button className="perf-place" data-copied={copied || undefined} onClick={copy} title={`Copy ${full}`} aria-label={copied ? "Path copied" : `Copy ${local}:${line}`}>
+    <button className="perf-place" data-copied={copied || undefined} onClick={copy} title={line === undefined ? `Copy ${full}. The file is obfuscated or minified, so there is no line to point to` : `Copy ${full}`} aria-label={copied ? "Path copied" : `Copy ${local}${at}`}>
       <span className="perf-dir">{local.slice(0, cut)}</span>
       <span className="perf-file">
-        {local.slice(cut)}:{line}
+        {local.slice(cut)}
+        {at}
       </span>
       <Icon name={copied ? "check" : "copy"} />
     </button>

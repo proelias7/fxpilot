@@ -880,18 +880,22 @@ await test('perf_check aponta a resource pesada, com o arquivo, a linha e o moti
   const report = await call('perf_check', { resource: 'pesada' })
   const client = readFileSync(join(here, 'server/resources/[demo]/pesada/client.lua'), 'utf8').split('\n')
   const server = readFileSync(join(here, 'server/resources/[demo]/pesada/server.lua'), 'utf8').split('\n')
-  const at = ({ kind, side, file, line, certainty }) => [kind, side, file, (side === 'client' ? client : server)[line - 1].trim().slice(0, 22), certainty]
+  const at = ({ kind, side, file, line, certainty }) => [kind, side, file, line ? (side === 'client' ? client : server)[line - 1].trim().slice(0, 22) : 'sem linha', certainty]
   const counted = report.problems.filter(({ certainty }) => certainty === 'measured').map(at).sort((a, b) => (a.join() < b.join() ? -1 : 1))
   equal(counted, [
     ['event', 'client', 'pesada/client.lua', "TriggerServerEvent('pe", 'measured'],
     ['loop', 'client', 'pesada/client.lua', 'CreateThread(function(', 'measured'],
+    ['loop', 'server', 'pesada/ofuscada.lua', 'sem linha', 'measured'],
     ['native', 'client', 'pesada/client.lua', 'GetGameTimer()', 'measured'],
     ['nui', 'client', 'pesada/client.lua', 'SendNUIMessage({ hora ', 'measured'],
     ['query', 'server', 'pesada/server.lua', "MySQL.scalar('SELECT n", 'measured'],
     ['query', 'server', 'pesada/server.lua', 'nome(1)', 'measured'],
   ])
-  const loop = report.problems.find(({ kind }) => kind === 'loop')
+  const loop = report.problems.find(({ kind, side }) => kind === 'loop' && side === 'client')
   equal([loop.line, loop.players, loop.text.includes('Wait na linha 9')], [6, [1, 2], true])
+  // Num arquivo de uma linha só, dois loops não são duas cópias de um.
+  const packed = report.problems.find(({ file }) => file === 'pesada/ofuscada.lua')
+  equal([packed.code, packed.text.startsWith('2 loops rodam a cada tick')], [undefined, true])
   const query = report.problems.find(({ kind, text }) => kind === 'query' && text.includes('20 vezes no mesmo tick'))
   if (!query) throw new Error(JSON.stringify(report.problems.filter(({ kind }) => kind === 'query')))
 
