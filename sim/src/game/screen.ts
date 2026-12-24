@@ -94,13 +94,10 @@ export function screen(client: ResourceManager, scene: Scene): void {
   const vision = { Nightvision: false, Seethrough: false }
   for (const name of ['Nightvision', 'Seethrough'] as const) set(`Set${name}`, 'void', 'BOOL on', (on: boolean) => void (vision[name] = on))
 
-  // HUD, radar e textos.
-  let [radar, hud] = [true, true]
-  set('DisplayRadar', 'void', 'BOOL on', (on: boolean) => void (radar = on))
+  // HUD e textos. O minimapa está em radar.ts.
+  let hud = true
   set('DisplayHud', 'void', 'BOOL on', (on: boolean) => void (hud = on))
-  set('IsRadarHidden', 'BOOL', '', () => !radar)
   set('IsHudHidden', 'BOOL', '', () => !hud)
-  set('IsMinimapRendering', 'BOOL', '', () => radar)
   set('IsRadarPreferenceSwitchedOn', 'BOOL', '', () => true)
   set('IsHudPreferenceSwitchedOn', 'BOOL', '', () => true)
   set('GetScreenResolution', 'void', 'int* width, int* height', (width: NativePointer<number>, height: NativePointer<number>) => {

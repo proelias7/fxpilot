@@ -122,14 +122,25 @@ const fixes = {
 }
 
 const require = createRequire(here('engine/package.json'))
-const { build } = await import(pathToFileURL(require.resolve('vite')).href)
+const { build, transformWithOxc } = await import(pathToFileURL(require.resolve('vite')).href)
+/** `?script`: o texto de um arquivo em TypeScript do motor como o navegador o lê, para as páginas. */
+const scripts = {
+  name: 'fxpilot-scripts',
+  enforce: 'pre',
+  async load(id) {
+    if (!id.endsWith('?script')) return null
+    const file = id.slice(0, -'?script'.length)
+    const { code } = await transformWithOxc(readFileSync(file, 'utf8'), file, { sourcemap: false })
+    return `export default ${JSON.stringify(code)}`
+  },
+}
 const out = here('dist')
 rmSync(out, { recursive: true, force: true })
 await build({
   configFile: false,
   root: here('.'),
   logLevel: 'warn',
-  plugins: [fixes],
+  plugins: [scripts, fixes],
   ssr: { noExternal: true },
   build: {
     ssr: here('src/main.ts'),
