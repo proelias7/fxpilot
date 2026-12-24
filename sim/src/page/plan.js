@@ -3,6 +3,10 @@
 
 const COLORS = { ped: '#e8e4dc', player: '#f78135', vehicle: '#6db3f2', object: '#9a8f80', blip: '#ffd166' }
 
+// As fontes da janela do fxpilot; fora dela valem as do sistema.
+const UI = 'Nunito, "Segoe UI", system-ui, sans-serif'
+const MONO = '"Geist Mono", ui-monospace, Consolas, monospace'
+
 // Onde um ponto do mundo cai no mapa desenhado, em pixels do nível 0 (um quadro de 256 px com tudo).
 const CITY = { x: 117.3, y: 172.8, perX: 0.02072, perY: 0.0205, tile: 256, maxZoom: 5, sea: '#0fa8d2' }
 
@@ -43,8 +47,9 @@ function drawCity(g, tile, X, Y, scale) {
  * @param {number} scale pixels por metro
  * @param {{ x: number, y: number }} center ponto do mundo no meio do desenho
  * @param {(zoom: number, x: number, y: number) => ImageBitmap | undefined} [tile] quadros do mapa desenhado de Los Santos, se houver
+ * @param {number} [ratio] pixels do canvas por pixel da tela, para os textos não encolherem em tela com escala
  */
-export function drawWorld(g, world, scale, center = world, tile) {
+export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
   const { width, height } = g.canvas
   const feet = world.z - 1
   const X = (x) => width / 2 + (x - center.x) * scale
@@ -87,45 +92,56 @@ export function drawWorld(g, world, scale, center = world, tile) {
   g.stroke()
 
   // Grade: diz a escala, e é tudo o que há onde nenhuma resource traz mapa.
-  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => s * scale >= 60) ?? 2000
-  g.font = '11px ui-monospace, Consolas, monospace'
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => s * scale >= 60 * ratio) ?? 2000
+  g.font = `${11 * ratio}px ${MONO}`
   g.lineWidth = 1
   for (let x = Math.ceil((center.x - width / 2 / scale) / step) * step; X(x) < width; x += step) {
     g.fillStyle = `rgba(${ink},.07)`
     g.fillRect(Math.round(X(x)), 0, 1, height)
     g.fillStyle = `rgba(${ink},${city ? 0.75 : 0.45})`
-    g.fillText(String(x), X(x) + 4, height - 6)
+    g.fillText(String(x), X(x) + 4 * ratio, height - 6 * ratio)
   }
   for (let y = Math.ceil((center.y - height / 2 / scale) / step) * step; Y(y) > 0; y += step) {
     g.fillStyle = `rgba(${ink},.07)`
     g.fillRect(0, Math.round(Y(y)), width, 1)
     g.fillStyle = `rgba(${ink},${city ? 0.75 : 0.45})`
-    g.fillText(String(y), 4, Y(y) - 4)
+    g.fillText(String(y), 4 * ratio, Y(y) - 4 * ratio)
   }
 
+  const placed = []
   const label = (text, x, y, color) => {
     if (!text) return
-    g.font = '12px system-ui, sans-serif'
+    g.font = `600 ${12 * ratio}px ${UI}`
+    const half = g.measureText(text).width / 2
+    // Nome em cima de nome (o jogador e o veículo dele): o segundo sobe uma linha.
+    const line = 15 * ratio
+    for (let i = 0; i < placed.length; i++) {
+      const other = placed[i]
+      if (Math.abs(other.x - x) >= other.half + half || Math.abs(other.y - y) >= line) continue
+      y = other.y - line
+      i = -1
+    }
+    placed.push({ x, y, half })
     g.textAlign = 'center'
-    g.lineWidth = 3
+    g.lineWidth = 3 * ratio
     g.lineJoin = 'round'
-    g.strokeStyle = 'rgba(12,13,16,.85)'
+    g.strokeStyle = 'rgba(13,15,20,.85)'
     g.strokeText(text, x, y)
     g.fillStyle = color
     g.fillText(text, x, y)
     g.textAlign = 'left'
   }
   // Vista de longe, a cidade inteira cabe na tela: só o essencial tem nome.
-  const far = scale < 0.4
+  const far = scale < 0.4 * ratio
   for (const blip of world.blips) {
     g.strokeStyle = COLORS.blip
-    g.lineWidth = 2
+    g.lineWidth = 2 * ratio
     g.beginPath()
-    g.arc(X(blip.x), Y(blip.y), far ? 4 : 6, 0, 7)
+    g.arc(X(blip.x), Y(blip.y), (far ? 4 : 6) * ratio, 0, 7)
     g.fillStyle = 'rgba(12,13,16,.7)'
     g.fill()
     g.stroke()
-    if (!far) label(blip.name, X(blip.x), Y(blip.y) - 11, COLORS.blip)
+    if (!far) label(blip.name, X(blip.x), Y(blip.y) - 11 * ratio, COLORS.blip)
   }
   for (const entity of world.entities) {
     const [x, y] = [X(entity.x), Y(entity.y)]
@@ -135,7 +151,7 @@ export function drawWorld(g, world, scale, center = world, tile) {
     g.rotate((-entity.heading * Math.PI) / 180)
     g.fillStyle = COLORS[entity.type]
     if (entity.type === 'ped') {
-      const r = Math.max(5, 0.45 * scale)
+      const r = Math.max(5 * ratio, 0.45 * scale)
       if (entity.self) g.fillStyle = COLORS.player
       g.beginPath()
       g.moveTo(0, -r * 1.5)
@@ -144,18 +160,34 @@ export function drawWorld(g, world, scale, center = world, tile) {
       g.lineTo(-r, r)
       g.closePath()
       g.fill()
-    } else g.fillRect((-w / 2) * scale, (-l / 2) * scale, Math.max(4, w * scale), Math.max(4, l * scale))
+    } else g.fillRect((-w / 2) * scale, (-l / 2) * scale, Math.max(4 * ratio, w * scale), Math.max(4 * ratio, l * scale))
     g.restore()
-    if (!far || entity.type === 'ped') label(entity.name, x, y - Math.max(12, scale * 1.1), entity.self ? COLORS.player : '#fff')
+    if (!far || entity.type === 'ped') label(entity.name, x, y - Math.max(12 * ratio, scale * 1.1), entity.self ? COLORS.player : '#fff')
   }
+}
 
-  g.font = '12px ui-monospace, Consolas, monospace'
-  g.fillStyle = 'rgba(12,13,16,.7)'
-  const line = `x ${world.x.toFixed(2)}  y ${world.y.toFixed(2)}  z ${world.z.toFixed(2)}  h ${world.heading.toFixed(0)}`
-  const note = world.map ? 'simulated' : 'simulated, no collision here'
-  g.fillRect(8, 8, g.measureText(`${line}  ${note}`).width + 16, 24)
-  g.fillStyle = '#fff'
-  g.fillText(line, 16, 24)
-  g.fillStyle = COLORS.player
-  g.fillText(note, 16 + g.measureText(`${line}  `).width, 24)
+/** A posição do jogador num cartão no canto, para as capturas. A janela do fxpilot mostra a dela em HTML. */
+export function drawStatus(g, world) {
+  const parts = [
+    ['X', world.x.toFixed(2)],
+    ['Y', world.y.toFixed(2)],
+    ['Z', world.z.toFixed(2)],
+    ['H', `${world.heading.toFixed(0)}°`],
+  ].flatMap(([name, value]) => [[name, '#98a2a6', 6], [value, '#eef1ef', 16]])
+  parts.push([world.map ? 'simulated' : 'simulated, no collision here', COLORS.player, 0])
+  g.font = `12px ${MONO}`
+  const width = parts.reduce((sum, [text, , gap]) => sum + g.measureText(text).width + gap, 0)
+  g.beginPath()
+  g.roundRect(10.5, 10.5, width + 24, 30, 10)
+  g.fillStyle = 'rgba(19,24,33,.92)'
+  g.fill()
+  g.strokeStyle = 'rgba(255,255,255,.15)'
+  g.lineWidth = 1
+  g.stroke()
+  let x = 22.5
+  for (const [text, color, gap] of parts) {
+    g.fillStyle = color
+    g.fillText(text, x, 30)
+    x += g.measureText(text).width + gap
+  }
 }

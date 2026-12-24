@@ -41,7 +41,9 @@ function __sim(events) {
 
 async function draw() {
   const world = await (await fetch('world.json')).json()
-  drawWorld(canvas.getContext('2d'), world, 14)
+  const g = canvas.getContext('2d')
+  drawWorld(g, world, 14)
+  drawStatus(g, world)
 }
 
 /** JPEG do cenário, sem a NUI. */

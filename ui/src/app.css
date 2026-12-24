@@ -423,6 +423,121 @@ button:disabled {
   visibility: hidden;
 }
 
+.sim-tools {
+  gap: 8px;
+}
+
+.segmented {
+  display: flex;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.segmented button {
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.segmented button + button {
+  border-left: 1px solid var(--line);
+}
+
+.segmented button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.segmented button[aria-pressed="true"] {
+  background: rgba(247, 129, 53, 0.14);
+  color: var(--accent-hi);
+}
+
+.segmented button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.segmented button:focus-visible {
+  outline-offset: -2px;
+  border-radius: 999px;
+}
+
+/* Posição do jogador, sobre a planta. Não pega o mouse: arrastar por cima move o mapa (menos no aviso, que tem dica). */
+.sim-status {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  max-width: calc(100% - 20px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: rgba(19, 24, 33, 0.96);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.sim-status dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin: 0;
+  font-family: var(--mono);
+}
+
+.sim-status dl div {
+  display: flex;
+  gap: 6px;
+}
+
+.sim-status dt {
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+/* Largura fixa: o cartão não treme enquanto o jogador anda. */
+.sim-status dd {
+  min-width: 8ch;
+  margin: 0;
+}
+
+.sim-status dl div:nth-child(3) dd {
+  min-width: 6ch;
+}
+
+.sim-status .sim-heading dd {
+  min-width: 4ch;
+}
+
+.sim-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent-hi);
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.sim-note::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 @container (max-aspect-ratio: 1 / 1) {
   .slots {
     flex-direction: column;

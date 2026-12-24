@@ -68,7 +68,7 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
     const k = window.devicePixelRatio;
     canvas.width = size.width * k;
     canvas.height = size.height * k;
-    if (world) drawWorld(canvas.getContext("2d")!, world, scale * k, (!follow && center) || world, (zoom, x, y) => cityTile(zoom, x, y, () => setTiles((n) => n + 1)));
+    if (world) drawWorld(canvas.getContext("2d")!, world, scale * k, (!follow && center) || world, (zoom, x, y) => cityTile(zoom, x, y, () => setTiles((n) => n + 1)), k);
   }, [world, scale, center, follow, size, tiles]);
 
   const showCity = () => {
@@ -95,18 +95,22 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
     <section className="slot" aria-label="Simulator" data-docked={world ? "" : undefined}>
       <header className="slot-bar">
         <span className="slot-name">Simulator</span>
-        <span className="slot-tools">
-          {([1, 2] as const).map((n) => (
-            <button key={n} className="link" aria-pressed={player === n} onClick={() => setPlayer(n)}>
-              Player {n}
+        <span className="slot-tools sim-tools">
+          <span className="segmented" role="group" aria-label="Player">
+            {([1, 2] as const).map((n) => (
+              <button key={n} aria-pressed={player === n} onClick={() => setPlayer(n)}>
+                Player {n}
+              </button>
+            ))}
+          </span>
+          <span className="segmented" role="group" aria-label="View">
+            <button aria-pressed={follow} onClick={toggleFollow} disabled={!world} title="Keep the player in the middle of the plan">
+              Follow
             </button>
-          ))}
-          <button className="link" aria-pressed={follow} onClick={toggleFollow} disabled={!world} title="Keep the player in the middle of the plan">
-            Follow
-          </button>
-          <button className="link" onClick={showCity} disabled={!world} title="Show the whole map">
-            City
-          </button>
+            <button onClick={showCity} disabled={!world} title="Show the whole map">
+              City
+            </button>
+          </span>
         </span>
       </header>
       <div className="slot-area sim-area">
@@ -119,6 +123,27 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
           onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
           onPointerMove={drag}
         />
+        {world && (
+          <div className="sim-status">
+            <dl>
+              {(["x", "y", "z"] as const).map((axis) => (
+                <div key={axis}>
+                  <dt>{axis}</dt>
+                  <dd>{world[axis].toFixed(2)}</dd>
+                </div>
+              ))}
+              <div className="sim-heading">
+                <dt title="Heading">h</dt>
+                <dd>{world.heading.toFixed(0)}°</dd>
+              </div>
+            </dl>
+            {!world.map && (
+              <span className="sim-note" title="No resource brings a readable map for this place, so walls and floors are unknown">
+                No collision here
+              </span>
+            )}
+          </div>
+        )}
         {world === null && (
           <div className="stage-empty">
             <h2>Player {player} is not in the simulator</h2>
