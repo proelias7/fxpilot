@@ -738,6 +738,8 @@ await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', a
   await lua('SetEntityCoords(PlayerPedId(), 500.0, 500.0, 30.0) SetEntityHeading(PlayerPedId(), 0.0) Wait(100) SetGameplayCamRelativeHeading(0.0)')
   await lua('SetEntityCoords(PlayerPedId(), 501.5, 502.0, 30.0) Wait(500) TaskGoStraightToCoord(PlayerPedId(), 501.5, 512.0, 30.0, 1.0, -1, 0.0, 0.0)', { player: 2 })
   const two = async () => (await page.world()).scene.actors.find(({ type, self }) => type === 'ped' && !self)
+  // A cor da roupa diz quem é quem.
+  equal([(await page.world()).scene.actors.find(({ self }) => self)?.player, (await two())?.player], [1, 2])
   const steps = []
   for (let i = 0; i < 12; i++) steps.push((await two()) ?? {}), await pause(50)
   const other = 'local me, ped = PlayerId() for _, id in ipairs(GetActivePlayers()) do if id ~= me then ped = GetPlayerPed(id) end end return '
