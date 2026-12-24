@@ -10,10 +10,13 @@ const MONO = '"Geist Mono", ui-monospace, Consolas, monospace'
 // Onde um ponto do mundo cai no mapa desenhado, em pixels do nível 0 (um quadro de 256 px com tudo).
 const CITY = { x: 117.3, y: 172.8, perX: 0.02072, perY: 0.0205, tile: 256, maxZoom: 5, sea: '#0fa8d2' }
 
-/** O mapa inteiro: o centro dele no mundo e a escala em que cabe em `width` x `height` pixels. */
+// A ilha no mundo, em metros, com uma folga: o resto do quadro é mar.
+const ISLAND = { left: -4000, right: 4700, bottom: -3900, top: 7500 }
+
+/** A ilha inteira: o centro dela no mundo e a escala em que cabe em `width` x `height` pixels. */
 export function wholeCity(width, height) {
-  const half = CITY.tile / 2
-  return { x: (half - CITY.x) / CITY.perX, y: (CITY.y - half) / CITY.perY, scale: Math.min(width, height) * (CITY.perX / CITY.tile) }
+  const { left, right, bottom, top } = ISLAND
+  return { x: (left + right) / 2, y: (bottom + top) / 2, scale: Math.min(width / (right - left), height / (top - bottom)) }
 }
 
 /** O mapa desenhado por baixo de tudo. Quadro que ainda não chegou é coberto pelo do nível de cima. */

@@ -3,6 +3,16 @@ import { drawWorld, wholeCity } from "../../sim/src/page/plan.js";
 import { cityTile } from "./cityMap";
 import { Player, World, getSimWorld, joinSim } from "./api";
 
+/** Pixels por metro ao entrar: dá para reconhecer as ruas em volta. */
+const START = 1.2;
+/** De mais perto que isso o desenho da cidade é só borrão; com a colisão do lugar, há o que ver de perto. */
+const CLOSEST = 2.5;
+const CLOSEST_WITH_MAP = 40;
+/** Até onde o meio da planta pode ir ao arrastar: a ilha e Cayo Perico. */
+const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 };
+
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
 /** Lugar do simulador no palco: a planta 2D ao vivo do que está em volta do jogador simulado. */
 export default function SimSlot({ onNotice }: { onNotice: (text: string, error: boolean) => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -11,9 +21,15 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [world, setWorld] = useState<World | null | undefined>(undefined);
   // Pixels por metro e o ponto do mundo no meio da planta (solta do jogador ao arrastar).
-  const [scale, setScale] = useState(2);
+  const [wanted, setWanted] = useState(START);
   const [center, setCenter] = useState<{ x: number; y: number } | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+
+  // De longe, até a ilha inteira caber. O limite de perto muda com o lugar, então vale na hora de desenhar.
+  const min = size.height ? wholeCity(size.width, size.height).scale : 0.02;
+  const scale = clamp(wanted, min, world?.map ? CLOSEST_WITH_MAP : CLOSEST);
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
 
   // Muda quando chega um quadro do mapa: redesenha sem esperar o próximo estado do mundo.
   const [tiles, setTiles] = useState(0);
@@ -54,7 +70,9 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
     // O React registra onWheel como passivo, e a página rolaria junto.
     const zoom = (event: WheelEvent) => {
       event.preventDefault();
-      setScale((old) => Math.max(0.02, Math.min(80, old * Math.exp(-event.deltaY / 500))));
+      // A partir do que está na tela: passar do limite não acumula.
+      scaleRef.current *= Math.exp(-event.deltaY / 500);
+      setWanted(scaleRef.current);
     };
     canvas.addEventListener("wheel", zoom, { passive: false });
     return () => {
@@ -75,20 +93,23 @@ export default function SimSlot({ onNotice }: { onNotice: (text: string, error: 
     const { x, y, scale } = wholeCity(size.width, size.height);
     setFollow(false);
     setCenter({ x, y });
-    setScale(scale);
+    setWanted(scale);
   };
 
   const toggleFollow = () => {
     setFollow(!follow);
     // Voltando da cidade inteira, o jogador seria só um ponto.
-    if (!follow && scale < 0.4) setScale(2);
+    if (!follow && scale < 0.4) setWanted(START);
   };
 
   const drag = (event: React.PointerEvent) => {
     if (!event.buttons || !world) return;
     const from = (!follow && center) || world;
     setFollow(false);
-    setCenter({ x: from.x - event.movementX / scale, y: from.y + event.movementY / scale });
+    setCenter({
+      x: clamp(from.x - event.movementX / scale, EDGE.left, EDGE.right),
+      y: clamp(from.y + event.movementY / scale, EDGE.bottom, EDGE.top),
+    });
   };
 
   return (
