@@ -23,7 +23,7 @@ export class Props {
   #index: Index | undefined
   readonly #boxes = new Map<number, Box | undefined>()
 
-  /** De onde vêm as pastas das resources que estão rodando; os arquivos só são procurados quando aparece o primeiro objeto. */
+  /** De onde vêm as pastas das resources, das que mandam mais para as que mandam menos; os arquivos só são procurados quando aparece o primeiro objeto. */
   learn(folders: () => readonly string[]): void {
     this.#folders = folders
     this.forget()
@@ -94,8 +94,10 @@ export class Props {
     const archetypes = new Map<number, Archetype>()
     for (const folder of this.#folders()) {
       for (const [file, name, extension] of streamed(join(folder, 'stream'))) {
-        if (extension !== 'ytyp') files[extension].set(joaat(name), file)
-        else for (const archetype of attempt(() => readYtyp(new Rsc(readFileSync(file)))) ?? []) archetypes.set(archetype.name, archetype)
+        // De dois com o mesmo nome vale o primeiro.
+        if (extension !== 'ytyp') {
+          if (!files[extension].has(joaat(name))) files[extension].set(joaat(name), file)
+        } else for (const archetype of attempt(() => readYtyp(new Rsc(readFileSync(file)))) ?? []) if (!archetypes.has(archetype.name)) archetypes.set(archetype.name, archetype)
       }
     }
     return (this.#index = { files, archetypes })
