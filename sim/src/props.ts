@@ -8,7 +8,7 @@ import { Rsc } from './geometry/rsc.ts'
 import type { Box } from './models.ts'
 import { attempt, type Modelled, modelIn, type PaintOrder, type ShapeOrder, timeOf } from './shapes.ts'
 
-type Extension = 'ydr' | 'ydd' | 'yft' | 'ytd'
+type Extension = 'ydr' | 'ydd' | 'yft' | 'ytd' | 'ycd'
 
 /** O lado maior de uma imagem que um script põe direto na tela, que é de 1920. */
 const ON_SCREEN = 2048
@@ -27,7 +27,7 @@ export class Props {
   /** Muda quando muda o que as resources trazem: a tela larga o que ninguém mais mostra (props.js). */
   stamp = 0
   readonly #folders = new PerFolder(indexOf)
-  #index: Index = { files: { ydr: new Map(), ydd: new Map(), yft: new Map(), ytd: new Map() }, archetypes: new Map() }
+  #index: Index = { files: { ydr: new Map(), ydd: new Map(), yft: new Map(), ytd: new Map(), ycd: new Map() }, archetypes: new Map() }
   readonly #boxes = new Map<number, Box | undefined>()
   readonly #stamps = new Map<number, string>()
   readonly #sizes = new Map<string, readonly [width: number, height: number] | undefined>()
@@ -36,7 +36,7 @@ export class Props {
   learn(folders: readonly string[]): void {
     const found = this.#folders.of(folders)
     const files = (extension: Extension) => merged(found.map((index) => index.files[extension]))
-    this.#index = { files: { ydr: files('ydr'), ydd: files('ydd'), yft: files('yft'), ytd: files('ytd') }, archetypes: merged(found.map(({ archetypes }) => archetypes)) }
+    this.#index = { files: { ydr: files('ydr'), ydd: files('ydd'), yft: files('yft'), ytd: files('ytd'), ycd: files('ycd') }, archetypes: merged(found.map(({ archetypes }) => archetypes)) }
     this.stamp++
     this.#boxes.clear()
     this.#stamps.clear()
@@ -87,6 +87,11 @@ export class Props {
     return file === undefined ? undefined : { file, texture }
   }
 
+  /** O arquivo das animações `dict`, se uma resource o traz. */
+  clipsOf(dict: string): string | undefined {
+    return this.#index.files.ycd.get(joaat(dict))
+  }
+
   /** Se uma resource traz o .ytd `dict`. */
   brings(dict: string): boolean {
     return this.#index.files.ytd.has(joaat(dict.toLowerCase()))
@@ -127,7 +132,7 @@ export const props = new Props()
 
 /** O que a pasta stream de uma resource traz. */
 function indexOf(folder: string): Index {
-  const files: Index['files'] = { ydr: new Map(), ydd: new Map(), yft: new Map(), ytd: new Map() }
+  const files: Index['files'] = { ydr: new Map(), ydd: new Map(), yft: new Map(), ytd: new Map(), ycd: new Map() }
   const archetypes = new Map<number, Archetype>()
   for (const [file, name, extension] of streamed(join(folder, 'stream'))) {
     // De dois com o mesmo nome vale o primeiro.
@@ -142,7 +147,7 @@ function* streamed(folder: string): Generator<[file: string, name: string, exten
   for (const entry of attempt(() => readdirSync(folder, { withFileTypes: true })) ?? []) {
     const file = join(folder, entry.name)
     if (entry.isDirectory()) yield* streamed(file)
-    const match = /^(.+)\.(ydr|ydd|yft|ytd|ytyp)$/i.exec(entry.name)
+    const match = /^(.+)\.(ydr|ydd|yft|ytd|ycd|ytyp)$/i.exec(entry.name)
     if (match !== null) yield [file, match[1]!, match[2]!.toLowerCase() as Extension | 'ytyp']
   }
 }

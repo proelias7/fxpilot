@@ -8,8 +8,9 @@ import type { TableSchema } from '../engine/src/core/db/schema.ts'
 import { sqliteDatabase } from '../engine/src/core/engine/index.ts'
 import { localTimeZone } from '../engine/src/core/scripting/time.ts'
 import { readable } from './database.ts'
+import { clipOf, lengthsOf } from './geometry/clips.ts'
 import { indexMap, type PlanOrder, readCells, slice, type Source } from './geometry/map.ts'
-import { type PaintOrder, readPaint, readShape, type ShapeOrder } from './shapes.ts'
+import { attempt, open, type PaintOrder, readPaint, readShape, type ShapeOrder } from './shapes.ts'
 
 /** Um banco inteiro, como passa de uma thread à outra. */
 export interface Image {
@@ -57,6 +58,9 @@ const READS = {
   shape: (order: ShapeOrder) => packed(readShape(order)),
   paint: (order: PaintOrder) => packed(readPaint(order)),
   cells: (source: Source) => readCells(source),
+  /** Quanto dura cada clipe de um .ycd, e os movimentos de um deles. */
+  lengths: (file: string) => attempt(() => lengthsOf(open(file))),
+  clip: ({ file, name, bones }: { file: string; name: string; bones: readonly number[] }) => attempt(() => clipOf(open(file), name, new Set(bones))),
   /** A planta já em JSON, como vai para a tela, com o lugar dela. */
   plan: (order: PlanOrder) => packed(Buffer.from(JSON.stringify({ at: order.at, ...slice(order) }))),
 }
@@ -137,7 +141,7 @@ export async function work(): Promise<void> {
   parentPort!.on('message', ([read, input]: [keyof Reads, never]) => {
     const value = READS[read](input)
     // A memória passa para lá, em vez de ser copiada; a mesma vista não pode ir duas vezes.
-    const views = value === undefined ? [] : value instanceof Uint8Array ? [value] : [value.triangles, value.starts, value.items]
+    const views = value instanceof Uint8Array ? [value] : value !== undefined && 'triangles' in value ? [value.triangles, value.starts, value.items] : []
     parentPort!.postMessage(value, [...new Set(views.map(({ buffer }) => buffer as ArrayBuffer))].filter(({ byteLength }) => byteLength > 8192))
   })
   await new Promise(() => {})
