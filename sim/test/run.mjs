@@ -715,7 +715,6 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
   equal((await page.world()).scene.game, true)
   const [x, y] = await lua(`
     local ped = PlayerPedId()
-    SetPedComponentVariation(ped, 11, 7, 2, 0)
     cam = CreateCam('DEFAULT_SCRIPTED_CAMERA', true)
     local c = GetOffsetFromEntityInWorldCoords(ped, 0.0, 1.2, 0.6)
     SetCamCoord(cam, c.x, c.y, c.z)
@@ -727,7 +726,7 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
     return { x, y }`)
   equal([Math.round(x * 100), Math.round(y * 100)], [50, 50])
   const { scene } = await page.world()
-  equal([scene.game, scene.actors[0].type, scene.actors[0].components[11]], [false, 'ped', [7, 2]])
+  equal([scene.game, scene.actors[0].type, scene.actors[0].self], [false, 'ped', true])
   await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
   equal((await page.world()).scene.game, true)
 })
@@ -849,6 +848,24 @@ await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', a
   if (speed[0] < 0.7 || speed[0] > 2.5 || speed[1]) throw new Error(JSON.stringify(speed))
   await lua('ClearPedTasksImmediately(PlayerPedId()) Wait(600)', { player: 2 })
   equal([(await two()).sway, await lua(`${other} GetEntitySpeed(ped)`)], [0, 0])
+})
+await test('trocar de roupa muda só a cor do boneco, e os scripts leem as peças que puseram', async () => {
+  const wear = (pieces) => lua(`for slot, piece in pairs({ ${pieces} }) do SetPedComponentVariation(PlayerPedId(), slot, piece, 1, 0) end Wait(150)`)
+  const seen = async () => (await page.world()).scene.actors.map(({ self, player, outfit }) => ({ self, player, outfit })).find(({ self }) => self)
+  // A roupa que o servidor põe inteira na entrada é a do player; o cabelo não é roupa.
+  await wear('[3] = 1, [4] = 10, [6] = 5, [8] = 15, [11] = 7')
+  await wear('[2] = 12')
+  equal(await seen(), { self: true, player: 1, outfit: 0 })
+  await pause(2100)
+  await wear('[11] = 8')
+  equal((await seen()).outfit, 1)
+  await wear('[1] = 51')
+  equal((await seen()).outfit, 2)
+  equal(await lua('local ped = PlayerPedId() return { GetPedDrawableVariation(ped, 11), GetPedTextureVariation(ped, 11), GetPedDrawableVariation(ped, 1), GetPedDrawableVariation(ped, 2) }'), [8, 1, 51, 12])
+  // De volta à de entrada, a cor também volta.
+  await wear('[11] = 7')
+  await lua('SetPedComponentVariation(PlayerPedId(), 1, 0, 0, 0) Wait(150)')
+  equal((await seen()).outfit, 0)
 })
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })

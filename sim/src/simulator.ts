@@ -26,6 +26,7 @@ import { Loading } from './game/loading.ts'
 import { ServerNatives } from './game/server.ts'
 import { learnWeapons } from './game/weapons.ts'
 import { learnVehicles, ModelNames } from './models.ts'
+import { Outfits } from './outfits.ts'
 import { Body, describeWorld } from './world.ts'
 
 const FRAME = 1000 / 60
@@ -140,6 +141,7 @@ export class Simulator {
   readonly #options: SimulatorOptions
   readonly #files: ServerFiles
   readonly #clients = new Map<number, Client>()
+  readonly #outfits = new Outfits()
   #models: ModelNames | undefined
   readonly #natives: ServerNatives
   readonly #clientLogs = new Map<string, Log>()
@@ -335,7 +337,7 @@ export class Simulator {
     )
     const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
     const playerOf = (netId: number | undefined) => (netId === undefined ? number : [...this.#clients.values()].find((other) => other.player.netId === netId)?.number)
-    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf)
+    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, this.#outfits)
     const client: Client = { number, manager, player, log, body, loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
