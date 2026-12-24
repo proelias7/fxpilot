@@ -6,10 +6,10 @@ import type { Input } from '../engine/src/core/engine/world/input.ts'
  * RegisterKeyMapping usa.
  */
 const KEYS: Record<string, readonly number[]> = {
-  W: [32, 71, 77, 87, 129, 136, 150, 232],
-  S: [33, 72, 78, 88, 130, 139, 151, 233, 302],
-  A: [34, 63, 89, 133, 147, 234, 338],
-  D: [35, 64, 90, 134, 148, 235, 339],
+  W: [32, 71, 77, 87, 129, 136, 150, 232, 268],
+  S: [33, 72, 78, 88, 130, 139, 151, 233, 269, 302],
+  A: [34, 63, 89, 133, 147, 234, 266, 278, 338],
+  D: [35, 64, 90, 134, 148, 235, 267, 279, 339],
   Q: [44, 52, 85, 138, 141, 152, 205, 264],
   E: [38, 46, 51, 54, 86, 103, 119, 153, 184, 206, 350, 351, 355, 356],
   R: [45, 80, 140, 250, 263, 310],
@@ -39,8 +39,8 @@ const KEYS: Record<string, readonly number[]> = {
   8: [162],
   9: [163],
   SPACE: [18, 22, 55, 76, 102, 143, 179, 203, 216, 255, 298, 321, 328, 353],
-  LSHIFT: [21, 61, 131, 155, 209, 254, 340, 352],
-  LCONTROL: [36, 62, 132, 210, 224, 326, 341],
+  LSHIFT: [21, 61, 131, 155, 209, 254, 280, 340, 352],
+  LCONTROL: [36, 62, 132, 210, 224, 281, 326, 341],
   LMENU: [19],
   TAB: [37, 192, 204, 211, 349],
   CAPITAL: [137, 171, 217],
@@ -87,11 +87,11 @@ const KEYS: Record<string, readonly number[]> = {
   IOM_WHEEL_DOWN: [14, 16, 50, 97, 180, 198, 242, 262, 334, 336],
 }
 
-/** Os que vão de -1 a 1, com a tecla de cada lado. */
+/** Os que vão de -1 a 1, com a tecla de cada lado. Os `_ONLY` do jogo são só meio eixo: ficam com as teclas. */
 const AXES: readonly (readonly [negative: string, positive: string, controls: readonly number[]])[] = [
-  ['A', 'D', [9, 30, 59, 146, 195, 218, 266, 267, 278, 279, 342]],
-  ['W', 'S', [8, 31, 149, 196, 219, 268, 269]],
-  ['LSHIFT', 'LCONTROL', [60, 280, 281, 343]],
+  ['A', 'D', [9, 30, 59, 146, 195, 218, 342]],
+  ['W', 'S', [8, 31, 149, 196, 219]],
+  ['LSHIFT', 'LCONTROL', [60, 343]],
   ['NUMPAD4', 'NUMPAD6', [107, 123]],
   ['NUMPAD8', 'NUMPAD5', [110, 126]],
 ]
