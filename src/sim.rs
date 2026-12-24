@@ -57,6 +57,18 @@ fn unpack(mut pack: &[u8]) -> Vec<(&str, &[u8])> {
     files
 }
 
+/// O script do simulador. Num build de debug, o que está montado no repositório: mudá-lo não recompila o fxpilot.
+fn script() -> Result<PathBuf> {
+    if cfg!(debug_assertions) {
+        let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("sim/dist/fxpilot-sim.js");
+        if !built.is_file() {
+            bail!("o emulador ainda não foi montado: rode `node sim/build.mjs`");
+        }
+        return Ok(built);
+    }
+    extract(&crate::agents::home_dir().context("sem USERPROFILE nem HOME")?)
+}
+
 /// Extrai o simulador para `~/.fxpilot/sim/<hash>` (uma vez por versão) e devolve o script dele.
 fn extract(home: &Path) -> Result<PathBuf> {
     if PACK.is_empty() {
@@ -172,7 +184,7 @@ impl Simulator {
         if port_open(&self.cfg.sim.listen).await {
             return Ok("o emulador já estava rodando".into());
         }
-        let script = extract(&crate::agents::home_dir().context("sem USERPROFILE nem HOME")?)?;
+        let script = script()?;
         std::fs::create_dir_all(self.cfg.dir.join("logs"))?;
         let errors = std::fs::File::create(self.cfg.dir.join("logs/sim.log"))?;
         let mut child = Command::new(&self.cfg.sim.node)
