@@ -186,8 +186,8 @@ const FORMATS: Record<number, readonly [Texture['format'], bytesPerBlock: number
   0x31545844: ['dxt1', 8], 0x33545844: ['dxt3', 16], 0x35545844: ['dxt5', 16], 0x20374342: ['bc7', 16], 21: ['bgra', 4],
 }
 
-/** As texturas de nomes `wanted` de um .ytd, ou do dicionário de um modelo, que começa em `at`. */
-export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>): Texture[] {
+/** As texturas de nomes `wanted` de um .ytd, ou do dicionário de um modelo, que começa em `at`, com no máximo `largest` pontos de lado. */
+export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>, largest = LARGEST): Texture[] {
   const list = rsc.pointer(at + 0x30)
   if (list === undefined) return []
   const found: Texture[] = []
@@ -202,7 +202,7 @@ export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>): T
     let [width, height] = [rsc.u16(texture! + 0x50), rsc.u16(texture! + 0x52)]
     const size = () => (format[0] === 'bgra' ? width * height * 4 : Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * format[1])
     // Cada versão tem metade do lado da anterior e vem logo depois dela.
-    for (let level = 1; level < rsc.u8(texture! + 0x5d) && Math.max(width, height) > LARGEST; level++) {
+    for (let level = 1; level < rsc.u8(texture! + 0x5d) && Math.max(width, height) > largest; level++) {
       data += size()
       ;[width, height] = [Math.max(1, width >> 1), Math.max(1, height >> 1)]
     }

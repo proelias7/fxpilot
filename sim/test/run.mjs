@@ -656,6 +656,19 @@ await test('sprites, markers com textura e textos chegam à tela como o script p
   equal(await page.evaluate(`fetch('picture/${led}').then(async (r) => [r.headers.get('x-size'), [...new Uint8Array(await r.arrayBuffer())].slice(-4)])`), ['8x2', [10, 20, 30, 255]])
   equal(await page.evaluate(`fetch('picture/${marker.image}').then(async (r) => (await createImageBitmap(await r.blob())).width)`), 1)
   equal((await call('logs', { source: 'simulator', contains: 'nao/existe.png' })).lines.length, 1)
+  // A de um .ytd da pasta stream vai como está no arquivo, e é a placa de vídeo da página que a lê.
+  equal(await lua("local r = GetTextureResolution('Recorte', 'radarmasksm') return { r.x, r.y }"), [64, 32])
+  const alphas = await page.evaluate(`(async () => {
+    const { pictureOf, picturesSettled } = await import('./pictures.js')
+    const id = 'recorte/radarmasksm.0'
+    pictureOf(id, () => {})
+    await picturesSettled()
+    const image = pictureOf(id, () => {})
+    const g = new OffscreenCanvas(64, 32).getContext('2d')
+    g.drawImage(image, 0, 0)
+    return [image.width, image.height, g.getImageData(5, 2, 1, 1).data[3], g.getImageData(5, 30, 1, 1).data[3]]
+  })()`)
+  equal(alphas, [64, 32, 255, 0])
   if (process.env.SIM_SHOTS) writeFileSync(join(process.env.SIM_SHOTS, 'desenhos.jpg'), Buffer.from((await call('game_screenshot')).data, 'base64'))
 })
 await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {

@@ -472,8 +472,8 @@ export class Screen {
         return void (await fulfill(mask === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'X-Size', value: size }], mask?.alpha ?? ''))
       }
       if (file.startsWith('picture/')) {
-        const picture = this.#client.body.drawn.pictures.read(file.slice(8))
-        const size = picture?.size === undefined ? [] : [{ name: 'X-Size', value: picture.size.join('x') }]
+        const picture = this.#client.body.drawn.pictures.read(decodeURIComponent(file.slice(8)))
+        const size = picture?.size === undefined ? [] : [{ name: 'X-Size', value: picture.size.join('x') }, { name: 'X-Format', value: picture.format ?? 'rgba' }]
         return void (await fulfill(picture === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }, ...size], picture?.bytes ?? ''))
       }
       if (file.startsWith('map/')) {

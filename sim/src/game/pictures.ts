@@ -1,10 +1,14 @@
 import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
+import type { Texture as Streamed } from '../geometry/drawable.ts'
 import { contextSetterOf, setterOf, vector } from '../natives.ts'
+import { props } from '../props.ts'
 
 /** Uma imagem para a página: um arquivo como a resource o traz, ou, com o tamanho, os pontos em RGBA. */
 export interface Picture {
   readonly bytes: Uint8Array
   readonly size?: readonly [width: number, height: number]
+  /** Sem ele, os pontos estão em RGBA; com ele, como o .ytd os guarda, e a placa de vídeo os lê assim. */
+  readonly format?: Streamed['format']
 }
 
 interface Texture {
@@ -35,14 +39,22 @@ export class Pictures {
     this.#natives()
   }
 
-  /** Como a página pede a imagem de uma textura: muda quando ela muda. undefined para as do jogo, que não estão aqui. */
+  /**
+   * Como a página pede a imagem de uma textura: muda quando ela muda. As que as resources trazem na pasta stream vão pelo
+   * nome; undefined para as do jogo, que não estão aqui.
+   */
   find(dict: string | null, name: string | null): string | undefined {
     const texture = this.#named.get(keyOf(dict, name))
-    return texture && `${texture.id}.${texture.version}`
+    if (texture !== undefined) return `${texture.id}.${texture.version}`
+    return dict && name && props.brings(dict) ? `${keyOf(dict, name)}.0` : undefined
   }
 
   read(id: string): Picture | undefined {
-    return this.#textures.get(Number.parseInt(id))?.read()
+    const key = id.slice(0, id.lastIndexOf('.'))
+    const slash = key.indexOf('/')
+    if (slash < 0) return this.#textures.get(Number(key))?.read()
+    const texture = props.textureOf(key.slice(0, slash), key.slice(slash + 1))
+    return texture && { bytes: texture.data, size: [texture.width, texture.height], format: texture.format }
   }
 
   #natives(): void {
@@ -97,7 +109,11 @@ export class Pictures {
     set('GetRuntimeTextureHeight', 'int', 'long texture', (id: number) => this.#sizeOf(this.#textures.get(id))[1])
     set('GetRuntimeTexturePitch', 'int', 'long texture', (id: number) => this.#sizeOf(this.#textures.get(id))[0] * 4)
     // 4 x 4 é o que o jogo dá para uma textura que ele não tem.
-    set('GetTextureResolution', 'Vector3', 'char* dict, char* name', (dict: string | null, name: string | null) => vector([...this.#sizeOf(this.#named.get(keyOf(dict, name))), 0]))
+    set('GetTextureResolution', 'Vector3', 'char* dict, char* name', (dict: string | null, name: string | null) => {
+      const key = keyOf(dict, name)
+      const streamed = this.#named.has(key) || !dict || !name ? undefined : props.textureOf(dict, name)
+      return vector(streamed ? [streamed.width, streamed.height, 0] : [...this.#sizeOf(this.#named.get(key)), 0])
+    })
     // As do jogo e as da pasta stream contam como carregadas: um script espera por elas num laço.
     set('HasStreamedTextureDictLoaded', 'BOOL', 'char* dict', () => true)
     set('RequestStreamedTextureDict', 'void', 'char* dict, BOOL now', () => {})

@@ -8,6 +8,9 @@ import type { Box } from './models.ts'
 
 type Extension = 'ydr' | 'ydd' | 'yft' | 'ytd'
 
+/** O lado maior de uma imagem que um script põe direto na tela, que é de 1920. */
+const ON_SCREEN = 2048
+
 /** Os arquivos da pasta stream das resources, pelo hash do nome, e o que os .ytyp delas dizem dos modelos. */
 interface Index {
   readonly files: Readonly<Record<Extension, Map<number, string>>>
@@ -57,6 +60,17 @@ export class Props {
       const parts = partsOf(rsc, at)
       return parts.length === 0 ? undefined : pack(parts, this.#textures(name, rsc, at, new Set(parts.flatMap(({ texture }) => texture ?? []))))
     })
+  }
+
+  /** Se uma resource traz o .ytd `dict`. */
+  brings(dict: string): boolean {
+    return this.#files().files.ytd.has(joaat(dict.toLowerCase()))
+  }
+
+  /** Uma textura do .ytd `dict` de uma resource, para DrawSprite e afins. */
+  textureOf(dict: string, name: string): Texture | undefined {
+    const file = this.#files().files.ytd.get(joaat(dict.toLowerCase()))
+    return file === undefined ? undefined : attempt(() => texturesOf(new Rsc(readFileSync(file)), 0, new Set([name.toLowerCase()]), ON_SCREEN))?.[0]
   }
 
   #measure(name: number): Box | undefined {
