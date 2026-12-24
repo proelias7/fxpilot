@@ -82,14 +82,14 @@ export const getLogs = (env: Env, source: Source, since?: number) =>
 export type SimView = { interfaces: boolean; follow: boolean };
 /**
  * A tela de um jogador simulado: onde ele está, a janela dela (null = roda num navegador sem janela) e se o teclado
- * está com ele. `map` diz se algum mapa traz a colisão dali.
+ * está com ele. `map` diz se algum mapa traz a colisão dali, e `loading`, se a loading screen do servidor ainda está aberta.
  */
-export type SimScreen = { x: number; y: number; z: number; heading: number; map: boolean; window: number | null; playing: boolean; view: SimView };
+export type SimScreen = { x: number; y: number; z: number; heading: number; map: boolean; window: number | null; playing: boolean; loading?: boolean; view: SimView };
 
 /** null = o jogador ainda não entrou. Enquanto alguém pergunta, a tela desenha o mundo ao vivo. */
 export const getSimScreen = (player: Player) => call<SimScreen | null>(`/sim/screen?player=${player}`);
-/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos. */
-export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
+/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8. */
+export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
 
 /** Põe o jogador no servidor simulado, subindo-o se preciso. */
 export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");

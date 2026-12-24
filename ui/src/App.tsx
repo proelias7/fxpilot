@@ -296,9 +296,9 @@ export default function App() {
       if (!player && action !== "start") await control("sim", "stop");
       if (player && action !== "start") await leaveSim(player);
       if (what === "server" && action !== "stop") await control("sim", "start");
-      if (what !== "server" && action !== "stop") await joinSim(player ?? 1);
-      // Quem acabou de entrar aparece.
+      // Quem vai entrar já aparece: a loading screen do servidor roda no lugar dele.
       if (player && action === "start") setSimPlayers((old) => (old === String(player) ? old : "both"));
+      if (what !== "server" && action !== "stop") await joinSim(player ?? 1);
       setStatus(await getStatus());
     } catch (e) {
       setNotice({ text: String((e as Error).message ?? e), error: true });

@@ -11,6 +11,8 @@ export interface Control {
   connect(player: number): Promise<unknown>
   disconnect(player: number): unknown
   screen(player: number): Screen | undefined
+  /** A janela do fxpilot está olhando a tela deste player, ou esperando por ela. */
+  look(player: number): ReturnType<Screen['look']> | undefined
   shutdown(): void
 }
 
@@ -105,8 +107,8 @@ export class Wire {
         return map.report
       case 'screen': {
         const client = clients.get(player)
-        const screen = this.#control.screen(player)
-        return client === undefined || screen === undefined ? null : { ...placeOf(client.manager, map), ...screen.look() }
+        const look = this.#control.look(player)
+        return client === undefined || look === undefined ? null : { ...placeOf(client.manager, map), ...look }
       }
       case 'view':
         this.#control.screen(player)?.choose(args.view as Record<string, unknown>)

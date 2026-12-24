@@ -7,6 +7,7 @@ import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import { ragdolled } from './game/peds.ts'
 import { placeOfPart } from './game/vehicles.ts'
+import type { Motion } from './game/motion.ts'
 import { vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
 
@@ -63,6 +64,7 @@ export class Scene {
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
+  readonly #motion: Motion
   readonly #links = new Map<Camera, Link>()
   readonly #game: Camera = { handle: 0, script: '', x: 0, y: 0, z: 0, rotation: IDENTITY, fov: DEFAULT_FOV }
   /** Para onde a câmera do jogo olha, em graus do mundo; sem valor, ela recomeça atrás do player. */
@@ -71,10 +73,11 @@ export class Scene {
   #zoom = 1
   #seen: Vec = [0, 0, 0]
 
-  constructor(client: ResourceManager, map: GameMap) {
+  constructor(client: ResourceManager, map: GameMap, motion: Motion) {
     this.#client = client
     this.#world = client.world!
     this.#map = map
+    this.#motion = motion
     this.#natives(client)
   }
 
@@ -201,10 +204,11 @@ export class Scene {
   }
 
   #place(entity: ClientEntity) {
+    const [x, y, z] = this.#motion.place(entity)
     return {
-      x: entity.x,
-      y: entity.y,
-      z: entity.z,
+      x,
+      y,
+      z,
       m: entity.rotation,
       model: entity.model >>> 0,
       alpha: Math.round((entity.alpha / 255) * 100) / 100,
@@ -235,7 +239,7 @@ export class Scene {
       ...this.#place(entity),
       type: 'ped' as const,
       dead: entity.health < 100 || ragdolled(entity, this.#client.time()),
-      moving: entity.speed > 0.2,
+      ...this.#motion.step(entity),
       female: entity.model === FEMALE,
       freemode: FREEMODE.has(entity.model),
       components: Object.fromEntries([...components].map(([slot, [drawable, texture]]) => [slot, [drawable, texture]])),

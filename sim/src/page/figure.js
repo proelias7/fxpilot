@@ -25,18 +25,27 @@ function seated([a, b, h]) {
   return [a * 1.7, b + thigh * 0.9 - shin * 0.35, -0.05 - thigh * 0.42 - shin * 0.92]
 }
 
-/** O passo de quem anda: as pernas e os braços balançam conforme o chão percorrido, então quem para, para no lugar. */
-function stride({ moving, x, y, m }) {
-  if (!moving) return (point) => point
-  const angle = Math.sin((x * m[1] + y * m[4]) * 2.6) * 0.5
+/**
+ * O passo de quem anda: as pernas e os braços balançam conforme o chão percorrido, então quem para, para no lugar. `sway`
+ * é quanto do passo aparece, para ele começar e acabar aos poucos.
+ */
+function stride({ walked, sway }) {
+  if (!sway) return (point) => point
+  const phase = walked * 2.6
+  /** Gira (frente, cima) em volta de uma junta. */
+  const turn = (b, h, [joint, height], angle) => {
+    const [sin, cos] = [Math.sin(angle), Math.cos(angle)]
+    return [joint + (b - joint) * cos - (h - height) * sin, height + (b - joint) * sin + (h - height) * cos]
+  }
   return ([a, b, h]) => {
     const leg = Math.abs(a) < 0.19
     if (leg ? h > -0.05 : h > 0.41) return [a, b, h]
     // A perna de um lado vai com o braço do outro.
-    const turn = angle * Math.sign(a) * (leg ? 1 : -1)
-    const from = leg ? -0.05 : 0.41
-    const [sin, cos] = [Math.sin(turn), Math.cos(turn)]
-    return [a, b * cos - (h - from) * sin, from + b * sin + (h - from) * cos]
+    const side = Math.sign(a) * (leg ? 1 : -1)
+    // O joelho dobra enquanto a perna vem de trás, e o cotovelo fica dobrado.
+    if (leg && h < -0.48) [b, h] = turn(b, h, [0.015, -0.48], -Math.max(0, Math.cos(phase) * side) * sway)
+    if (!leg && h < 0.15) [b, h] = turn(b, h, [-0.01, 0.15], 0.75 * sway)
+    return [a, ...turn(b, h, leg ? [0, -0.05] : [0, 0.41], Math.sin(phase) * side * 0.55 * sway)]
   }
 }
 
@@ -81,8 +90,8 @@ function bodyParts(actor) {
     ], shoe)
     const shoulder = female ? 0.191 : 0.206
     add(6, [
-      [side * (shoulder - 0.05), 0, 0.446, 0.02, 0.04],
-      [side * shoulder, 0, 0.4, 0.05, 0.064],
+      [side * (shoulder - 0.1), 0, 0.424, 0.036, 0.062],
+      [side * (shoulder - 0.012), 0, 0.392, 0.05, 0.07],
       [side * (shoulder + 0.014), -0.005, 0.28, 0.048, 0.056],
       [side * (shoulder + 0.03), -0.01, 0.15, 0.041, 0.045],
       [side * (shoulder + 0.045), 0.02, 0.03, 0.039, 0.043],
@@ -104,7 +113,7 @@ function bodyParts(actor) {
     [0, 0, 0.07, waist + 0.012, 0.106],
     [0, 0, 0.16, waist, 0.1],
     [0, female ? 0.026 : 0.008, 0.31, chest, female ? 0.132 : 0.124],
-    [0, 0, 0.415, chest + 0.004, 0.096],
+    [0, 0, 0.405, chest - 0.012, 0.1],
     [0, -0.004, 0.485, 0.076, 0.066],
   ], shirt)
   if (worn(9)) {
@@ -125,6 +134,8 @@ function bodyParts(actor) {
     [0, -0.006, 0.785, 0.07, 0.088],
     [0, -0.01, 0.82, 0.034, 0.046],
   ], [mask, mask, skin, skin, skin])
+  // Dá um perfil ao rosto; a máscara o cobre.
+  if (!worn(1)) add(4, [[0, 0.098, 0.684, 0.005, 0.006], [0, 0.111, 0.647, 0.011, 0.013], [0, 0.1, 0.634, 0.008, 0.006]], skin, 0.06)
   if (props[0]) {
     const hat = clothColor(20, props[0])
     add(8, [[0, 0, 0.735, 0.096, 0.116], [0, -0.004, 0.8, 0.084, 0.1], [0, -0.008, 0.838, 0.044, 0.056]], hat, 0.05)
@@ -163,8 +174,7 @@ function features({ skin: tone, components, props }) {
   // A máscara cobre do nariz para baixo.
   if ((components[1]?.[0] ?? 0) > 0) return painted
   const shade = mix(skin, [70, 30, 20], 0.26)
-  paint([[0.003, 0.678], [0.012, 0.642], [0.007, 0.637], [-0.007, 0.637], [-0.012, 0.642], [-0.001, 0.645]], shade)
-  for (const side of [-1, 1]) paint(oval(side * 0.0055, 0.6405, 0.0026, 0.0016, 6), mix(skin, [40, 18, 14], 0.62))
+  paint([[0.004, 0.676], [0.015, 0.643], [0.009, 0.636], [-0.009, 0.636], [-0.015, 0.643], [-0.004, 0.676]], shade)
   const lips = mix(skin, [150, 48, 52], 0.5)
   paint([[-0.021, 0.61], [-0.006, 0.6155], [0, 0.614], [0.006, 0.6155], [0.021, 0.61], [0.009, 0.6025], [-0.009, 0.6025]], lips)
   paint([[-0.021, 0.61], [0, 0.6112], [0.021, 0.61], [0, 0.6086]], mix(lips, [40, 14, 16], 0.6))

@@ -393,8 +393,8 @@ async function open(port = 13982) {
       await mouse('mouseReleased', to)
     },
     async press(key, code, keyCode, types = ['keyDown', 'keyUp']) {
-      const text = key.length === 1 ? { text: key } : {}
-      for (const type of types) await call('Input.dispatchKeyEvent', { type: type === 'keyDown' && key.length > 1 ? 'rawKeyDown' : type, key, code, windowsVirtualKeyCode: keyCode, ...(type === 'keyDown' ? text : {}) })
+      const text = key === 'Enter' ? { text: '\r' } : key.length === 1 ? { text: key } : undefined
+      for (const type of types) await call('Input.dispatchKeyEvent', { type: type === 'keyDown' && !text ? 'rawKeyDown' : type, key, code, windowsVirtualKeyCode: keyCode, ...(type === 'keyDown' ? text : {}) })
     },
   }
 }
@@ -732,10 +732,85 @@ await test('o console da janela lê o log do emulador e manda o comando para ele
   // Sem env é o servidor de verdade, que aqui não está rodando.
   equal((await api('/logs/server')).status, 500)
 })
+await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', async () => {
+  await lua('SetEntityCoords(PlayerPedId(), 500.0, 500.0, 30.0) SetEntityHeading(PlayerPedId(), 0.0) Wait(100) SetGameplayCamRelativeHeading(0.0)')
+  await lua('SetEntityCoords(PlayerPedId(), 501.5, 502.0, 30.0) Wait(500) TaskGoStraightToCoord(PlayerPedId(), 501.5, 512.0, 30.0, 1.0, -1, 0.0, 0.0)', { player: 2 })
+  const two = async () => (await page.world()).scene.actors.find(({ type, self }) => type === 'ped' && !self)
+  const steps = []
+  for (let i = 0; i < 12; i++) steps.push((await two()) ?? {}), await pause(50)
+  const other = 'local me, ped = PlayerId() for _, id in ipairs(GetActivePlayers()) do if id ~= me then ped = GetPlayerPed(id) end end return '
+  const speed = await lua(`${other} { GetEntitySpeed(ped), not not IsPedStill(ped) }`)
+  const ahead = (key) => steps.every((step, i) => i === 0 || step[key] >= steps[i - 1][key])
+  equal([ahead('y'), ahead('walked'), steps.at(-1).walked - steps[2].walked > 0.4, steps.at(-1).sway], [true, true, true, 1])
+  if (speed[0] < 0.7 || speed[0] > 2.5 || speed[1]) throw new Error(JSON.stringify(speed))
+  await lua('ClearPedTasksImmediately(PlayerPedId()) Wait(600)', { player: 2 })
+  equal([(await two()).sway, await lua(`${other} GetEntitySpeed(ped)`)], [0, 0])
+})
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })
   const far = (await page.world()).entities.filter((entity) => entity.x > 2900)
   equal([far.length, far[0]?.type, !!far[0]?.name, Math.round(far[0]?.y / 10)], [1, 'ped', true, 400])
+})
+await test('quem olha vê a loading screen do servidor, com o progresso dela, até as resources subirem', async () => {
+  const entrada = () => lua('return exports.entrada:entrada()', { player: 2 })
+  // Sem ninguém olhando ela não segura a entrada, e some assim que um script a fecha.
+  equal(await entrada(), { antes: 1, depois: false, enviou: 1 })
+  await api('/sim/disconnect?player=2', {})
+  let joined = false
+  const look = async () => (await api('/sim/screen?player=2')).json()
+  await look()
+  const joining = api('/sim/connect?player=2', {}).then(() => (joined = true))
+  const seen = []
+  let two
+  for (const end = performance.now() + 25_000; performance.now() < end; await pause(100)) {
+    const screen = await look()
+    if (screen === null) continue
+    two ??= await open(13983).catch(() => undefined)
+    const shown = await two?.evaluate(`(() => { const f = document.querySelector('iframe[name="loadingScreen"]'); return f?.contentDocument?.body && { text: f.contentDocument.body.innerText, over: document.elementFromPoint(960, 540) === f } })()`)
+    if (shown) seen.push({ ...shown, joined, loading: screen.loading, at: performance.now() })
+    else if (joined) break
+  }
+  await joining
+  const full = seen.filter(({ text }) => text.includes('Teste Agente 2'))
+  if (full.length < 10) throw new Error(JSON.stringify(seen.slice(0, 5)))
+  equal([full[0].joined, full.some(({ loading, over }) => loading && over), full.at(-1).joined], [false, true, true])
+  // Fechada pelos scripts, ela ainda fica até completar os 5 s, sem tomar os cliques.
+  equal([full.at(-1).loading, full.at(-1).over, full.at(-1).text.includes('quase')], [false, false, true])
+  const lasted = full.at(-1).at - full[0].at
+  if (lasted < 3500 || lasted > 9000) throw new Error(`durou ${Math.round(lasted)} ms`)
+  equal(await entrada(), { antes: 1, depois: false, enviou: 1 })
+  two.close()
+})
+await test('F8 abre o console do player: Enter roda o comando e ESC fecha só ele', async () => {
+  const shown = () => page.evaluate("!document.querySelector('#console').hidden")
+  const said = () => page.evaluate("document.querySelector('#console output').textContent")
+  await lua("Ditos = {} RegisterCommand('ditado', function(_, args) Ditos[#Ditos + 1] = table.concat(args, ' ') print('^2anotado') end)")
+  await page.press('F8', 'F8', 119)
+  equal(await shown(), true)
+  // As letras são do campo: o E e o P do texto não chegam aos scripts nem abrem o mapa.
+  await page.press('p', 'KeyP', 80)
+  await page.evaluate("document.querySelector('#console input').value = ''")
+  await page.call('Input.insertText', { text: '/ditado olá mundo' })
+  await page.press('Enter', 'Enter', 13)
+  await pause(700)
+  equal(await lua('return Ditos'), ['olá mundo'])
+  if (!/> \/ditado olá mundo\n.*anotado/.test(await said())) throw new Error(await said())
+  await page.press('ArrowUp', 'ArrowUp', 38)
+  equal(await page.evaluate("document.querySelector('#console input').value"), '/ditado olá mundo')
+  await page.press('Escape', 'Escape', 27)
+  await pause(200)
+  equal([await shown(), (await page.world()).paused], [false, false])
+  // Por cima de uma interface com o foco, o ESC não chega a ela.
+  await page.press('F5', 'F5', 116)
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  await page.press('F8', 'F8', 119)
+  equal(await shown(), true)
+  await page.press('Escape', 'Escape', 27)
+  await pause(200)
+  equal([await shown(), await focus()], [false, true])
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await focus(), (await page.world()).paused], [false, false])
 })
 await test('a janela acompanha o modo de quem foi iniciado', async () => {
   const mode = async () => (await call('env_status')).mode
@@ -746,7 +821,7 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
   await call('game_connect')
   equal(await mode(), 'emulator')
 })
-page.close()
+page?.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
 await test('fechada a janela, o emulador para sozinho', async () => {
   const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }

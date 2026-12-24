@@ -11,6 +11,7 @@ import type { Vec3 } from './geometry/rsc.ts'
 import { Drawn } from './drawn.ts'
 import { anims } from './game/anims.ts'
 import { entities } from './game/entities.ts'
+import { Motion } from './game/motion.ts'
 import { ofMenus, Pause } from './game/pause.ts'
 import { peds, ragdolled } from './game/peds.ts'
 import { screen } from './game/screen.ts'
@@ -76,6 +77,7 @@ export class Body {
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
+  readonly #motion: Motion
   readonly #tasks = new Map<ClientEntity, Task>()
   readonly #rays = new Map<number, RayHit | undefined>()
   /** Onde os scripts pediram a colisão, os últimos. */
@@ -96,7 +98,8 @@ export class Body {
     this.#client = client
     this.#world = client.world!
     this.#map = map
-    this.scene = new Scene(client, map)
+    this.#motion = new Motion(this.#world)
+    this.scene = new Scene(client, map, this.#motion)
     this.drawn = new Drawn(client, this.scene)
     missing(client)
     this.#controlsOf()
@@ -189,6 +192,7 @@ export class Body {
     }
     for (const [entity, task] of this.#tasks) this.#follow(entity, task, seconds)
     if (mover === ped) this.#drop(ped, seconds)
+    this.#motion.turn(now)
   }
 
   /** Leva o ped de `from` a (x, y) com colisão. */

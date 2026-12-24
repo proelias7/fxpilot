@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { closeLeftover, Screen } from './browser.ts'
-import { type Assets, Simulator, type SimulatorOptions } from './simulator.ts'
+import { closeLeftover, Screen, UNWATCHED } from './browser.ts'
+import { type Assets, type Client, Simulator, type SimulatorOptions } from './simulator.ts'
 import { Wire } from './wire.ts'
 
 /** O que o fxpilot manda pela entrada padrão, numa linha de JSON. */
@@ -48,6 +48,8 @@ const assets: Assets = { cfxlua, quickjs, sqlite }
 await Promise.allSettled(settings.devtools.map(closeLeftover))
 const simulator = await Simulator.start({ ...settings, port: Number(port) }, assets)
 const screens = new Map<number, Screen>()
+/** Quando a janela do fxpilot perguntou por cada player, mesmo antes de ele ter uma tela. */
+const asked = new Map<number, number>()
 /** Conexões em curso: dois pedidos ao mesmo tempo entram uma vez só. */
 const joining = new Map<number, Promise<unknown>>()
 
@@ -57,26 +59,32 @@ async function enter(player: number): Promise<unknown> {
   if (simulator.clients.has(player) && screens.has(player)) return { ok: true, already: true }
   const started = performance.now()
   const opening: Promise<Screen>[] = []
-  try {
-    await simulator.connect(player, (client) => {
-      const screen = Screen.open(simulator, client, devtools, {
-        player,
-        app: settings.app,
-        browser: settings.browser,
-        profile: join(settings.work, `browser-${player}`),
-        map: { url: `http://${settings.daemon}`, token: settings.token },
-        onLost: () => {
-          simulator.notes.push({ channel: 'screen', text: `the screen of player ${player} closed, so the player left` })
-          leave(player)
-        },
-      })
-      // Pode falhar antes de o player terminar de entrar: sem quem a ouça, a falha derrubaria o simulador.
-      screen.catch(() => {})
-      opening.push(screen)
+  const open = (client: Client) => {
+    const screen = Screen.open(simulator, client, devtools, {
+      player,
+      app: settings.app,
+      browser: settings.browser,
+      profile: join(settings.work, `browser-${player}`),
+      map: { url: `http://${settings.daemon}`, token: settings.token },
+      onLost: () => {
+        simulator.notes.push({ channel: 'screen', text: `the screen of player ${player} closed, so the player left` })
+        leave(player)
+      },
     })
+    // Pode falhar antes de o player terminar de entrar: sem quem a ouça, a falha derrubaria o simulador.
+    screen.then((opened) => {
+      // Já no palco, com a loading screen, enquanto o player entra.
+      screens.set(player, opened)
+      if (performance.now() - (asked.get(player) ?? -Infinity) < UNWATCHED) opened.look()
+    }, () => {})
+    opening.push(screen)
+  }
+  try {
+    await simulator.connect(player, open, async () => (await opening[0])!.load())
   } catch (error) {
     // Quem não entrou não fica com o navegador aberto.
     await opening[0]?.then((screen) => screen.close(), () => {})
+    screens.delete(player)
     throw error
   }
   const screen = await opening[0]!.catch((error: unknown) => {
@@ -84,7 +92,6 @@ async function enter(player: number): Promise<unknown> {
     simulator.disconnect(player)
     throw error
   })
-  screens.set(player, screen)
   await screen.ready()
   return { ok: true, ms: Math.round(performance.now() - started) }
 }
@@ -129,6 +136,10 @@ const wire = new Wire(
     },
     disconnect: leave,
     screen: (player) => screens.get(player),
+    look: (player) => {
+      asked.set(player, performance.now())
+      return screens.get(player)?.look()
+    },
     shutdown,
   },
   settings.token,

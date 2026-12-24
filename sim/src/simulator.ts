@@ -21,6 +21,7 @@ import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap } from './geometry/map.ts'
 import { carryColors, type Entry, Log } from './log.ts'
 import { Tables } from './tables.ts'
+import { Loading } from './game/loading.ts'
 import { ServerNatives } from './game/server.ts'
 import { learnWeapons } from './game/weapons.ts'
 import { learnVehicles, ModelNames } from './models.ts'
@@ -38,6 +39,8 @@ const STARTUP = 1000
 
 /** Quanto tempo do servidor um player espera na fila antes de a conexão ser dada como presa. */
 const MAX_JOIN = 180_000
+/** Quanto as resources de um player esperam, no máximo, a loading screen aparecer, em ms. */
+const COVER = 8000
 
 export interface Assets {
   readonly cfxlua: WebAssembly.Module
@@ -77,6 +80,13 @@ export interface Client {
   readonly player: Player
   readonly log: Log
   readonly body: Body
+  readonly loading: Loading
+}
+
+/** O que build.mjs acrescenta ao motor. */
+interface Starting {
+  /** Recebe a partida das resources de um client, no lugar do próximo tick dele. */
+  beforeStart: ((run: () => void) => void) | undefined
 }
 
 type Pace = keyof typeof QUIET
@@ -297,8 +307,11 @@ export class Simulator {
       .map(({ name, path }) => ({ name, path: join(this.#options.dir, normalizePath(path)) }))
   }
 
-  /** Conecta o player `number` e espera ele entrar. */
-  async connect(number: number, ready: (client: Client) => void): Promise<Client> {
+  /**
+   * Conecta o player `number` e espera ele entrar. As resources dele só começam a subir quando `cover` termina: o
+   * tempo de a loading screen aparecer.
+   */
+  async connect(number: number, ready: (client: Client) => void, cover: () => Promise<void>): Promise<Client> {
     const existing = this.#clients.get(number)
     if (existing !== undefined && existing.player.state === 'joined') return existing
     const name = number === 1 ? 'Agente' : `Agente ${number}`
@@ -307,18 +320,32 @@ export class Simulator {
       { watchdog: { timeoutMs: 15_000 } },
     )
     const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
-    const client: Client = { number, manager, player, log, body: new Body(manager, this.map, (model) => this.#names.of(model)) }
+    const client: Client = { number, manager, player, log, body: new Body(manager, this.map, (model) => this.#names.of(model)), loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
-    ready(client)
+    // Esperando a entrada, o relógio pode correr; esperando a tela, não: quem já está no jogo o veria acelerar.
     const done = this.expect('wait')
+    let started = false
+    const starting = manager as unknown as Starting
+    starting.beforeStart = (run) => {
+      starting.beforeStart = undefined
+      done()
+      void Promise.race([cover().catch(() => {}), sleep(COVER)]).then(() =>
+        manager.enqueue(() => {
+          run()
+          started = true
+        }),
+      )
+    }
+    ready(client)
     try {
       // O prazo fica abaixo dos 90 s do fxpilot: quem espera recebe o motivo, não um timeout. Um servidor de
       // 150 resources leva uns 15 s para carregar no client.
       const deadline = performance.now() + 60_000
       const patience = this.engine.clock.now + MAX_JOIN
       while (player.state === 'connecting' && performance.now() < deadline && this.engine.clock.now < patience && this.crash === undefined) await sleep(5)
-      // Mais uns frames: as resources do client sobem no tick seguinte ao da entrada.
+      while (!started && player.state === 'joined' && performance.now() < deadline && this.crash === undefined) await sleep(5)
+      // Mais uns frames para o que os scripts fazem ao subir.
       const until = this.engine.clock.now + 250
       while (this.engine.clock.now < until && this.crash === undefined) await sleep(2)
     } finally {
@@ -331,6 +358,7 @@ export class Simulator {
       const database = this.#options.seedProblem === undefined ? '' : `. O banco emulado está vazio: ${this.#options.seedProblem}`
       throw new Error(`o player ${number} não entrou no servidor emulado: ${reason}${database}`)
     }
+    client.loading.loaded(this.notes)
     return client
   }
 
@@ -358,6 +386,23 @@ export class Simulator {
     if (reloads) this.#survey(true)
     this.serverLog.flush()
     return this.serverLog.since(from).lines.join('\n')
+  }
+
+  /** Um comando do F8 de um client; devolve o que o console dele imprimiu logo depois. */
+  async typed({ manager, log }: Client, line: string): Promise<string[]> {
+    log.push({ channel: 'console', text: `> ${line}` })
+    log.flush()
+    const from = log.cursor
+    try {
+      this.#survive(() => manager.console.commands.invoke(line.replace(/^\//, ''), ''))
+    } catch (error) {
+      return [error instanceof Error ? error.message : String(error)]
+    }
+    this.#touch()
+    // O tempo de um comando ir ao servidor e voltar.
+    await sleep(300)
+    log.flush()
+    return log.since(from).lines.map((text) => text.replace(/\^\d/g, ''))
   }
 
   /** Relê do disco o que mudou na resource (ou em todas): é o que o restart de verdade faz. */

@@ -58,6 +58,15 @@ const FIXES = {
     const entries`,
     ],
   ],
+  // As resources do player só começam com a loading screen já à vista: elas ocupam o emulador inteiro por segundos.
+  'core/engine/session.ts': [
+    [
+      `      client.enqueue(() => {
+        for (const resource of added) {`,
+      `      (client.beforeStart ?? ((run) => client.enqueue(run)))(() => {
+        for (const resource of added) {`,
+    ],
+  ],
   'core/engine/resource.ts': [
     [
       `    for (const [path, data] of Object.entries(files)) {

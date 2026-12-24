@@ -12,6 +12,7 @@ import scene from './page/scene.js?raw'
 import tiles from './page/tiles.js?raw'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { SCREEN as SIZE } from './drawn.ts'
+import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
 import { findBrowser, openHeadless, openWindow, type Shell } from './window.ts'
@@ -21,7 +22,7 @@ export const ROOT = 'https://cfx-nui-game/ui/root.html'
 /** Metros à volta do player cujas paredes a página desenha. */
 const RADIUS = 200
 /** Sem a janela do fxpilot perguntando pela tela por este tempo, a página para de desenhar o mundo. */
-const UNWATCHED = 3000
+export const UNWATCHED = 3000
 
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
@@ -37,6 +38,7 @@ const FRAME_SCRIPT = `(() => {
   define('invokeNative', () => {})
   window.registerEpoxyHandler = () => {}
   define('sendEpoxyMessage', () => {})
+  if (window.name === '${LOADING}') define('nuiHandoverData', window.top.__handover)
   // Um monitor de 200 Hz pede 200 quadros por segundo, e cem NUIs abertas gastariam nisso um quarto de um núcleo. A
   // página raiz abre a vez de todas juntas, a cada __pace ms (root.js); o quadro em si continua sendo o do navegador.
   const native = window.requestAnimationFrame.bind(window)
@@ -93,7 +95,13 @@ const FRAME_SCRIPT = `(() => {
   const tell = (message) => report?.(JSON.stringify(message))
   for (const type of ['keydown', 'keyup']) {
     window.addEventListener(type, (event) => {
-      if (event.isTrusted && !event.repeat) tell({ type, code: event.code })
+      if (!event.isTrusted || event.repeat) return
+      // O F8 é do console do jogo: nem as interfaces nem os scripts o veem.
+      if (event.code === 'F8') {
+        event.stopImmediatePropagation()
+        event.preventDefault()
+        if (type === 'keydown') window.top.__console()
+      } else if (type === 'keyup' || !window.top.__typing?.()) tell({ type, code: event.code })
     }, true)
   }
   // Atalhos do navegador (F5 recarrega, Ctrl+P imprime) não existem na NUI do jogo; os de edição ficam.
@@ -121,6 +129,10 @@ type Told =
   | { readonly type: 'view'; readonly view: View }
   /** Um clique no mapa: põe ali o destino do jogo, ou o tira se já estava a menos de `near` metros. */
   | { readonly type: 'waypoint'; readonly x: number; readonly y: number; readonly near: number }
+  /** Um comando do console do F8. */
+  | { readonly type: 'command'; readonly line: string }
+  /** A loading screen do servidor já carregou e está à vista. */
+  | { readonly type: 'covered' }
   | { readonly type: 'look'; readonly right: number; readonly down: number; readonly zoom: number }
 
 /** O que a janela do fxpilot escolheu ver (sim/src/page/root.js). */
@@ -204,9 +216,12 @@ export class Screen {
   /** O que a página raiz ainda não recebeu: vai tudo num envio só. */
   #queue: unknown[] = []
   #flushing = false
+  /** Quantas resources o servidor tinha quando os endereços delas foram pedidos ao navegador. */
+  #served = 0
   /** A página da bridge carregou: é por ela que o fxpilot fala com o client. */
   readonly #bridge: Promise<void>
   #bridgeLoaded = () => {}
+  #covered = () => {}
   /** Uma captura por vez: durante ela a página não obedece à janela. */
   #shot: Promise<unknown> = Promise.resolve()
   #view: View = { interfaces: true, follow: true }
@@ -229,6 +244,17 @@ export class Screen {
       // Sem o teclado ninguém solta as teclas: o player não fica andando sozinho.
       if (!focused) this.#release()
     }
+  }
+
+  /** Mostra a loading screen do servidor. Com alguém olhando, só volta com ela já à vista. */
+  async load(): Promise<void> {
+    const { loading, player } = this.#client
+    if (loading.url === undefined || !loading.open) return
+    const handover = Object.fromEntries([...player.handover].map(([key, json]) => [key, JSON.parse(json) as unknown]))
+    loading.onMessage = (json) => this.#tell({ type: 'message', name: LOADING, json })
+    loading.onClose = () => this.#tell({ type: 'loaded' })
+    this.#tell({ type: 'loading', name: LOADING, url: hosted(loading.url), cursor: loading.cursor, handover })
+    if (this.#watched !== undefined) await new Promise<void>((resolve) => (this.#covered = resolve))
   }
 
   /** Espera a página da bridge, por até 10 s. */
@@ -286,7 +312,7 @@ export class Screen {
     // Para as páginas a tela está sempre em uso, como a do jogo: o foco nos campos não depende de a janela ter o teclado.
     await this.#call('Emulation.setFocusEmulationEnabled', { enabled: true })
     if (this.#shell.window === undefined) await this.#call('Emulation.setDeviceMetricsOverride', { ...SIZE, deviceScaleFactor: 1, mobile: false })
-    await this.#call('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
+    await this.#intercept()
     await this.#call('Page.navigate', { url: ROOT })
     for (let i = 0; i < 200; i++) {
       const { result } = (await this.#call('Runtime.evaluate', { expression: 'typeof __sim' })) as { result: { value: string } }
@@ -312,6 +338,18 @@ export class Screen {
     })
   }
 
+  /**
+   * Pega os pedidos que são do servidor emulado. Os da internet seguem direto: presos aqui, o vídeo e a música da
+   * loading screen parariam enquanto as resources sobem.
+   */
+  async #intercept(): Promise<void> {
+    const names = [...this.#simulator.engine.server.resources].map(({ name }) => name.toLowerCase())
+    if (names.length === this.#served) return
+    this.#served = names.length
+    const hosts = ['https://cfx-nui-*', ...names.flatMap((name) => [`http://${name}/*`, `https://${name}/*`])]
+    await this.#call('Fetch.enable', { patterns: hosts.map((urlPattern) => ({ urlPattern })) })
+  }
+
   /** Uma coisa para a página raiz fazer (`__sim`, em sim/src/page/root.js). */
   #tell(event: unknown): void {
     if (this.#closing) return
@@ -320,14 +358,14 @@ export class Screen {
   }
 
   /** O que a janela do fxpilot mostra desta tela. Enquanto ela pergunta, a página desenha o mundo ao vivo. */
-  look(): { window: number | null; playing: boolean; view: View } {
+  look(): { window: number | null; playing: boolean; loading: boolean; view: View } {
     if (this.#watched === undefined) this.#tell({ type: 'watch', on: true })
     clearTimeout(this.#watched)
     this.#watched = setTimeout(() => {
       this.#watched = undefined
       this.#tell({ type: 'watch', on: false })
     }, UNWATCHED)
-    return { window: this.#shell.window ?? null, playing: this.#playing, view: { ...this.#view, follow: this.#view.follow && !this.#client.body.pause.open } }
+    return { window: this.#shell.window ?? null, playing: this.#playing, loading: this.#client.loading.open, view: { ...this.#view, follow: this.#view.follow && !this.#client.body.pause.open } }
   }
 
   /** Uma escolha dos botões da janela do fxpilot. */
@@ -364,6 +402,8 @@ export class Screen {
   #heard(told: Told): void {
     const nui = this.#client.manager.nui!
     if (told.type === 'view') this.#view = told.view
+    else if (told.type === 'covered') this.#covered()
+    else if (told.type === 'command') void this.#simulator.typed(this.#client, told.line).then((lines) => this.#tell({ type: 'said', lines }))
     else if (told.type === 'look') this.#client.body.scene.look(told.right, told.down, told.zoom)
     else if (told.type === 'waypoint') {
       const { blips } = this.#client.manager.world!
@@ -375,7 +415,7 @@ export class Screen {
       const key = gameKey(told.code)
       const down = told.type === 'keydown'
       // Com uma NUI em foco a tecla é só dela; já a solta sempre chega ao jogo, que pode ter visto quando apertou.
-      if (key === undefined || (down && nui.focused && !nui.keepingInput)) return
+      if (key === undefined || (down && (this.#client.loading.open || (nui.focused && !nui.keepingInput)))) return
       // O mapa aberto pelos botões da janela não é o menu de pausa, mas a tecla também volta dele para o player.
       if (down && (key === 'ESCAPE' || key === 'P') && !this.#view.follow && !this.#client.body.pause.open) return this.choose({ follow: true })
       if (down) this.#held.add(key)
@@ -444,6 +484,7 @@ export class Screen {
       while (this.#queue.length > 0) {
         const events = this.#queue
         this.#queue = []
+        await this.#intercept()
         await this.#call('Runtime.evaluate', { expression: `__sim(${JSON.stringify(events)})` })
         this.#simulator.touch()
       }
@@ -481,6 +522,7 @@ export class Screen {
         responseHeaders: headers,
         body: Buffer.from(body).toString('base64'),
       })
+    const answer = ({ status, headers, body }: NuiResponse) => fulfill(status, headers.map(([name, value]) => ({ name, value })), body)
     if (url.host === 'cfx-nui-game') {
       const file = url.pathname.replace('/ui/', '')
       if (file === 'root.html') return void (await fulfill(200, HTML, page))
@@ -497,6 +539,8 @@ export class Screen {
     }
     const scheme = url.protocol.slice(0, -1)
     const nui = this.#client.manager.nui!
+    const early = this.#client.loading.open && !nui.takes('https', url.host) && url.host.startsWith('cfx-nui-') ? this.#client.loading.file(url.host, decodeURIComponent(url.pathname.slice(1))) : undefined
+    if (early !== undefined) return void (await answer(withoutScheme(early)))
     if ((scheme !== 'http' && scheme !== 'https') || !nui.takes(scheme, url.host)) {
       return void (await this.#call('Fetch.continueRequest', { requestId }))
     }
@@ -523,7 +567,7 @@ export class Screen {
         body: new Uint8Array(body),
       })
     }
-    await fulfill(response.status, response.headers.map(([name, value]) => ({ name, value })), response.body)
+    await answer(response)
   }
 }
 

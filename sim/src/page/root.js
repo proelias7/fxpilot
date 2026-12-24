@@ -26,6 +26,13 @@ const [SEEN, UNSEEN] = [12.5, 29]
 /** Quantos quadros o mundo fica parado até sair com o chão nítido, que custa quatro vezes mais, e até ser lido menos vezes. */
 const [SHARP, STILL] = [8, 60]
 
+/** O nome da página da loading screen (sim/src/game/loading.ts). */
+const LOADING = 'loadingScreen'
+/** Para quem olha, ela dura ao menos o primeiro, em ms, e fechada espera até o segundo pelas interfaces que ainda carregam. */
+const [SHORTEST, LINGER] = [5000, 4000]
+/** Depois de carregar, ela ainda busca o próprio vídeo, a música e as imagens: o emulador só as serve antes de as resources subirem. */
+const SETTLE = 1200
+
 const canvas = document.querySelector('canvas')
 const g = canvas.getContext('2d')
 const frames = new Map()
@@ -68,6 +75,9 @@ window.__sim = (events) => {
   for (const event of events) {
     const frame = frames.get(event.name)
     if (event.type === 'create') create(event)
+    else if (event.type === 'loading') cover(event)
+    else if (event.type === 'loaded') void uncover()
+    else if (event.type === 'said') said(event.lines)
     else if (event.type === 'watch') watch(event.on)
     else if (event.type === 'view') change(event)
     else if (event.type === 'player') document.body.dataset.player = event.number
@@ -83,7 +93,7 @@ window.__sim = (events) => {
       if (event.focused) {
         // Por z-index: mover o iframe no documento o recarregaria.
         for (const other of frames.values()) other.element.style.zIndex = other === frame ? '1' : ''
-        frame.element.focus()
+        if (!typing()) frame.element.focus()
       } else if (document.activeElement === frame.element) {
         // O teclado volta a ser do jogo.
         frame.element.blur()
@@ -107,6 +117,54 @@ function create({ name, url }) {
   })
   element.src = url
   document.body.append(element)
+  return created
+}
+
+/** Cobre a entrada do player com a loading screen, contando a ela o progresso como o jogo conta. */
+function cover({ url, cursor, handover }) {
+  window.__handover = handover
+  const frame = create({ name: LOADING, url })
+  const { element } = frame
+  frame.since = performance.now()
+  element.classList.toggle('focused', cursor)
+  element.addEventListener('load', () => setTimeout(() => tell({ type: 'covered' }), SETTLE), { once: true })
+  const say = (message) => frame.waiting ?? element.contentWindow?.postMessage(message, '*')
+  frame.progress = (part) => {
+    say({ eventName: 'loadProgress', loadFraction: part })
+    say({ eventName: 'initFunctionInvoking', type: 'INIT_SESSION', name: 'resources', idx: Math.round(part * 100) })
+  }
+  element.addEventListener('load', () => {
+    say({ eventName: 'startInitFunction', type: 'INIT_SESSION' })
+    say({ eventName: 'startInitFunctionOrder', type: 'INIT_SESSION', order: 1, count: 100 })
+    // As resources sobem todas de uma vez, sem dizer quanto falta: anda cada vez mais devagar até o fim de verdade.
+    frame.timer = setInterval(() => frame.progress(0.97 * (1 - Math.exp((frame.since - performance.now()) / 5000))), 100)
+  }, { once: true })
+}
+
+/** Atrás da loading screen não há o que desenhar. */
+function covered() {
+  const frame = frames.get(LOADING)
+  return frame !== undefined && !frame.closing
+}
+
+/** Os scripts fecharam a loading screen. */
+async function uncover() {
+  const frame = frames.get(LOADING)
+  if (!frame || frame.closing) return
+  frame.closing = true
+  // Fora das capturas, e sem tomar os cliques das interfaces que já estão embaixo.
+  frame.element.classList.add('closing')
+  const shortest = frame.since + SHORTEST
+  const longest = performance.now() + LINGER
+  const early = () => performance.now() < shortest || (performance.now() < longest && [...frames.values()].some(({ waiting }) => waiting !== undefined))
+  while (watched && early()) await wait(50)
+  clearInterval(frame.timer)
+  if (watched) {
+    frame.progress(1)
+    await wait(300)
+  }
+  frame.element.remove()
+  frames.delete(LOADING)
 }
 
 const tile = (x, y, z) => cityTile(x, y, z, () => version++)
@@ -150,7 +208,8 @@ async function watch(on) {
   watched = on
   window.__pace = on ? SEEN : UNSEEN
   while (watched) {
-    if (!shooting) {
+    if (covered()) await wait(100)
+    else if (!shooting) {
       try {
         await read(!onMap())
         if (!shooting) paint(false)
@@ -166,7 +225,8 @@ async function watch(on) {
 }
 
 /** Uma escolha dos botões da janela. */
-function change({ interfaces, follow, city, ratio: scale }) {
+function change({ interfaces, follow, city, ratio: scale, console: opened }) {
+  if (opened) __console(true)
   if (scale > 0) document.body.style.setProperty('--ratio', String((ratio = scale)))
   if (interfaces !== undefined) view.interfaces = interfaces
   if (follow !== undefined) {
@@ -214,10 +274,61 @@ canvas.addEventListener('wheel', (event) => {
   zoom = clamp(zoom * Math.exp(-event.deltaY / 500), wholeCity(WIDTH, HEIGHT).scale, CLOSEST)
 }, { passive: false })
 // Aqui a tecla é do jogo: a barra não rola, e o Tab não passa para a NUI de ninguém. O Alt+F4 é do Windows.
-addEventListener('keydown', (event) => event.altKey || event.preventDefault())
+addEventListener('keydown', (event) => event.altKey || typing() || event.preventDefault())
 addEventListener('contextmenu', (event) => event.preventDefault())
 addEventListener('resize', resize)
 resize()
+
+// O console do F8: um comando do client deste player. Aberto, o teclado é só dele (FRAME_SCRIPT em sim/src/browser.ts).
+const prompt = document.querySelector('#console')
+const input = prompt.querySelector('input')
+const output = prompt.querySelector('output')
+const typing = () => !prompt.hidden
+const history = []
+/** O comando do histórico que está no campo; o tamanho dele é o que ainda está sendo escrito. */
+let recalled = 0
+
+window.__typing = typing
+window.__console = (on = !typing()) => {
+  if (on === typing()) return
+  prompt.hidden = !on
+  if (on) return input.focus()
+  input.value = output.textContent = ''
+  recalled = history.length
+  // O teclado volta para a interface que um script pôs em foco, talvez a que o comando abriu; sem uma, para o jogo.
+  const focused = [...frames.values()].find(({ element }) => element.style.zIndex === '1' && element.classList.contains('focused'))
+  if (focused) focused.element.focus()
+  else input.blur()
+}
+
+function said(lines) {
+  output.textContent = [...output.textContent.split('\n'), ...lines].filter((line) => line !== '').slice(-200).join('\n')
+  output.scrollTop = output.scrollHeight
+}
+
+prompt.addEventListener('submit', (event) => {
+  event.preventDefault()
+  const line = input.value.trim()
+  input.value = ''
+  if (line === '') return
+  if (history.at(-1) !== line) history.push(line)
+  recalled = history.length
+  said([`> ${line}`])
+  tell({ type: 'command', line })
+})
+prompt.addEventListener('keydown', ({ key }) => {
+  if (key === 'Escape') __console(false)
+  else if (key === 'ArrowUp' || key === 'ArrowDown') {
+    recalled = clamp(recalled + (key === 'ArrowUp' ? -1 : 1), 0, history.length)
+    input.value = history[recalled] ?? ''
+    // Depois de o navegador mover o cursor pela tecla.
+    setTimeout(() => input.setSelectionRange(input.value.length, input.value.length))
+  }
+})
+// Um clique no jogo ou numa interface tira o teclado daqui. Trocar de janela no Windows, não.
+input.addEventListener('blur', () => setTimeout(() => {
+  if (typing() && document.hasFocus() && document.activeElement !== input) __console(false)
+}))
 
 /** Prepara a tela para uma captura, e depois a devolve a quem está olhando. */
 window.__shoot = async (on) => {

@@ -59,7 +59,7 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
       if (!live) return;
       if (next !== undefined) setScreen(next);
       placeRef.current();
-      timer = window.setTimeout(tick, next ? 150 : 1000);
+      timer = window.setTimeout(tick, next ? 150 : 300);
     };
     void tick();
     return () => {
@@ -92,6 +92,20 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
     };
   }, [hosted, player, onNotice]);
 
+  // F8 fora da tela (na lateral, nos logs) abre o console do primeiro jogador do palco e leva o teclado para ele.
+  const first = picker !== undefined;
+  useEffect(() => {
+    if (!inTauri || !first || hosted === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "F8" || e.repeat) return;
+      e.preventDefault();
+      void setSimView(player, { console: true }).catch(() => {});
+      void dockScreen(player, hosted, rectOf(areaRef.current!), true).catch(() => {});
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [hosted, player, first]);
+
   const choose = (view: Partial<SimView> & { city?: true }) => void setSimView(player, view).catch((e) => onNotice(String(e.message ?? e), true));
   const place = screen && `${[screen.x, screen.y, screen.z].map((n) => n.toFixed(2)).join(", ")}, ${screen.heading.toFixed(0)}°`;
   const { interfaces = true, follow = true } = screen?.view ?? {};
@@ -100,7 +114,8 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
     <section className="slot sim-slot" aria-label={`Player ${player}`} data-player={player} data-docked={screen ? "" : undefined} data-playing={screen?.playing || undefined}>
       <header className="slot-bar sim-bar">
         <span className="slot-name">Player {player}</span>
-        {screen && (
+        {screen?.loading && <span className="sim-coords">Loading the server…</span>}
+        {screen && !screen.loading && (
           <span className="sim-place">
             <span className="sim-coords" title={`Player position (x, y, z, heading): ${place}`}>
               {place}
@@ -115,9 +130,9 @@ export default function SimSlot({ player, up, picker, onNotice }: Props) {
             )}
           </span>
         )}
-        {screen && hosted !== null && (
+        {screen && !screen.loading && hosted !== null && (
           <span className="sim-keys" data-on={screen.playing || undefined}>
-            {screen.playing ? "Keyboard on" : "Click the view to play"}
+            {screen.playing ? "Keyboard on, F8 opens the console" : "Click the view to play"}
           </span>
         )}
         <span className="sim-tools">
