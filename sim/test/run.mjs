@@ -1541,7 +1541,8 @@ await test('o handling.meta de uma resource vale para o veículo dela, só com e
   await lua('Wait(500)')
   const [mass, weak, gears, inertia, model, top] = await read()
   await call('server_command', { command: 'stop pacote' })
-  equal([mass, weak, gears, inertia, model, top > 25 && top < 33.4], [700, true, 3, true, true, true])
+  // 90 na última marcha, com o motor 2% além do limite dele: é o que o carro alcança andando.
+  equal([mass, weak, gears, inertia, model, Math.abs(top - 34) < 0.1], [700, true, 3, true, true, true])
 })
 await test('o multiplicador de corrida e o ritmo forçado mudam a velocidade, sem uma corrida virar disparo', async () => {
   equal(
