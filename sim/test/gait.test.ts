@@ -39,7 +39,7 @@ const source = (names = Object.keys(files)) => ({
 })
 const clip = (dict: string, name: string) => source().of(dict, name)!
 
-const standing: Doing = { at: [0, 0], heading: 0, speed: 0, sway: 0, air: 0, crouched: false, female: false, clipset: undefined }
+const standing: Doing = { at: [0, 0], heading: 0, speed: 0, air: 0, crouched: false, female: false, clipset: undefined }
 const gait = new Gait(source())
 const near = (a: number, b: number, by = 1e-3) => assert.ok(Math.abs(a - b) < by, `${a} não é ${b}`)
 
@@ -51,18 +51,18 @@ test('com ela, quem está parado toca o de parado, e quem anda, o passo da veloc
   const [idle] = gait.of({}, 4000, standing)
   assert.equal(idle!.clip, clip('move_m@generic', 'idle'))
   near(idle!.seconds, 1)
-  const walking = gait.of({}, 0, { ...standing, sway: 1, speed: 1.5 })
+  const walking = gait.of({}, 0, { ...standing, speed: 1.5 })
   assert.equal(walking[1]!.clip, clip('move_m@generic', 'walk'))
   near(walking[1]!.clip.travel, 3)
   // A 5,5 m/s, no meio do caminho entre correr (4) e disparar (7), os dois tocam no mesmo ponto do ciclo.
-  const between = gait.of({}, 0, { ...standing, sway: 1, speed: 5.5 })
+  const between = gait.of({}, 0, { ...standing, speed: 5.5 })
   near(between[2]!.weight, 0.5, 0.01)
   near(between[1]!.seconds / 0.75, between[2]!.seconds / 0.5)
 })
 
 test('o ciclo do passo segue o chão percorrido, e os pés não escorregam', () => {
   const ped = {}
-  const at = (now: number, y: number) => gait.of(ped, now, { ...standing, sway: 1, speed: 1.5, at: [0, y] }).at(-1)!.seconds
+  const at = (now: number, y: number) => gait.of(ped, now, { ...standing, speed: 1.5, at: [0, y] }).at(-1)!.seconds
   const first = at(1000, 10)
   // O clipe de andar tem dois passos completos em 3 m: a metade dele são 1,5 m.
   near(at(1500, 10.75) - first, 0.5, 0.01)
@@ -83,7 +83,7 @@ test('a arma vai por cima do corpo, e quem mira anda de lado com o tronco no alv
   assert.deepEqual(carrying.map(({ clip: { seconds }, upper }) => [Math.round(seconds * 10) / 10, upper]), [[3, false], [1.1, true]])
 
   const ped = {}
-  const aiming = (now: number, x: number) => gait.of(ped, now, { ...standing, at: [x, 0], weapon, aim: 32.5, sway: 1, speed: 1.5 })
+  const aiming = (now: number, x: number) => gait.of(ped, now, { ...standing, at: [x, 0], weapon, aim: 32.5, speed: 1.5 })
   for (let i = 0; i < 20; i++) aiming(i * 50, i * 0.075)
   const playing = aiming(1000, 1.5)
   assert.ok(playing.some((one) => one.clip === clip('move_strafe@generic', 'walk_fwd_90_loop') && one.weight > 0.95))
@@ -103,7 +103,8 @@ test('quem pula toca o salto, depois a queda, e dobra os joelhos quando pousa', 
   assert.ok(at(150, 0.4).includes(launch))
   assert.ok(!at(200, 0.6).includes(fall))
   assert.ok(at(900, 0.9).includes(fall))
-  assert.ok(at(1000, 0).includes(land))
+  at(1000, 0)
+  assert.ok(at(1050, 0).includes(land))
   assert.deepEqual(at(3000, 0), [clip('move_m@generic', 'idle')])
 })
 

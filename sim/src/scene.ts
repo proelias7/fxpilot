@@ -496,7 +496,6 @@ export class Scene {
       at: [x, y],
       heading: headingOf(entity.rotation),
       speed: Math.abs(entity.speed),
-      sway: this.#motion.step(entity).sway,
       air: this.#motion.air(entity),
       crouched: crouched(entity),
       female: entity.model === FEMALE,

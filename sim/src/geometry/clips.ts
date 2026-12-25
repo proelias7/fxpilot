@@ -9,6 +9,8 @@ export const [PLACE, TURN] = [0, 1]
 const MOVER = 5
 /** Um .ycd com mais quadros que isto está corrompido. */
 const ENDLESS = 60_000
+/** Um palmo, em metros. */
+const SPAN = 0.2
 
 /** Os valores de um osso, quadro a quadro: 4 por quadro num giro (x, y, z, w), 3 numa posição. Um só quadro vale para todos. */
 export interface Track {
@@ -35,6 +37,8 @@ export interface Clip {
   readonly seconds: number
   /** Quantos metros o ped anda enquanto o clipe toca uma vez, nos de andar e de correr. */
   readonly travel: number
+  /** Em que segundo falta menos de um palmo do caminho dele: daí em diante quem para só se ajeita. */
+  readonly rest: number
   readonly layers: readonly Layer[]
 }
 
@@ -95,18 +99,24 @@ export function clipOf(rsc: Rsc, name: string, bones: ReadonlySet<number>): Clip
   for (const [key, at] of entriesOf(rsc, rsc.pointer(0x28), rsc.u16(0x30))) {
     if (key !== hash) continue
     const parts = partsOf(rsc, at)
-    let travel = 0
+    let [travel, rest] = [0, 0]
     const layers = parts.map(({ animation, ...times }) => {
       const [frames, seconds] = [rsc.u16(animation + 0x14), rsc.f32(animation + 0x18)]
       // Muitos clipes são pedaços de uma mesma animação comprida.
       const frame = (time: number) => (seconds > 0 ? Math.max(0, Math.min(1, time / seconds)) * (frames - 1) : 0)
       const [first, last] = [Math.floor(frame(times.start) + 1e-3), Math.ceil(frame(times.end) - 1e-3)]
       const path = tracksOf(rsc, animation, new Set([0]), first, last, [MOVER])[0]?.values
-      if (path !== undefined) travel = Math.max(travel, Math.hypot(...[0, 1].map((axis) => path.at(axis - 3)! - path[axis]!)))
+      if (path !== undefined) {
+        const left = (at: number) => Math.hypot(...[0, 1].map((axis) => path.at(axis - 3)! - path[at * 3 + axis]!))
+        travel = Math.max(travel, left(0))
+        let at = path.length / 3 - 1
+        while (at > 0 && left(at - 1) < SPAN) at--
+        rest = Math.max(rest, (at / Math.max(1, frames - 1)) * (seconds / Math.abs(times.rate)))
+      }
       return { ...times, frames, seconds, first, tracks: tracksOf(rsc, animation, bones, first, last) }
     })
     // A lista de um clipe pode ter só o rosto numa das partes.
-    return { seconds: Math.max(0, ...parts.map(lasting)), travel, layers: layers.filter(({ tracks }) => tracks.length > 0) }
+    return { seconds: Math.max(0, ...parts.map(lasting)), travel, rest, layers: layers.filter(({ tracks }) => tracks.length > 0) }
   }
   return undefined
 }

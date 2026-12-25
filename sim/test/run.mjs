@@ -718,11 +718,14 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
   }
   /** Quanto o player andou para a frente e para a direita da câmera. */
   const walk = async (key, code, keyCode) => {
+    // Sem ninguém olhando, a página não diz de onde se vê o mundo.
+    await api('/sim/screen?player=1')
     const start = await place()
     await page.press(key, code, keyCode, ['keyDown'])
     await pause(500)
     await page.press(key, code, keyCode, ['keyUp'])
-    await pause(100)
+    // Quem solta a tecla ainda desliza um instante.
+    await pause(400)
     const stop = await place()
     await pause(200)
     equal((await place()).y, stop.y)

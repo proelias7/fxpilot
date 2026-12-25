@@ -55,13 +55,44 @@ function towards(pitch, yaw = 0) {
   return { ahead, right, up: [right[1] * ahead[2] - right[2] * ahead[1], right[2] * ahead[0] - right[0] * ahead[2], right[0] * ahead[1] - right[1] * ahead[0]] }
 }
 
+/** A palma da mão direita, com o braço caído. */
+export const PALM = [0.27, 0.06, -0.14]
+/** Onde o cano se apoia na esquerda: na frente da palma, e não dentro dela. */
+export const CRADLE = [-0.27, 0.1, -0.15]
+/** Os números das mãos na pose (`BONE`, em figure.js). */
+const [LEFT, RIGHT] = [16, 20]
+const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]]
+const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
+const spun = ([x, y, z, w], p) => {
+  const t = cross([x, y, z], p).map((n) => n * 2)
+  return add(add(p, t, w), cross([x, y, z], t))
+}
+
+/**
+ * Num clipe, a arma de duas mãos passa pela esquerda também; as outras saem reto da direita. `palms` são esses dois pontos (CRADLE e
+ * PALM) no corpo de verdade, que tem ombros mais largos que o boneco; sem elas, as do boneco.
+ */
+function along({ parts }, weapon, palms) {
+  const usual = towards(-74)
+  if (SMALL.has(weapon.group) || weapon.group === 'GROUP_MELEE' || weapon.group === 'GROUP_PETROLCAN' || weapon.group === 'GROUP_FIREEXTINGUISHER') return usual
+  const moved = (bone, p) => add(spun(parts.slice(bone * 7, bone * 7 + 4), p), parts.slice(bone * 7 + 4, bone * 7 + 7))
+  const [x, y, z, w] = parts.slice(RIGHT * 7, RIGHT * 7 + 4)
+  const way = spun([-x, -y, -z, w], add(...(palms ?? [moved(LEFT, CRADLE), moved(RIGHT, PALM)]), -1))
+  const long = Math.hypot(...way)
+  const ahead = unit(way)
+  // A mão que recarrega ou solta a arma não a leva junto.
+  if (long < 0.15 || long > 0.55 || dot(ahead, usual.ahead) < 0.8) return usual
+  const up = unit(add(usual.up, ahead, -dot(usual.up, ahead)))
+  return { ahead, up, right: cross(ahead, up) }
+}
+
 /**
  * Como um ped segura o que tem na mão: onde fica a mão direita, para onde a arma aponta e onde fica a outra mão, se ela
  * também a segura. Sem valor, os braços são os de quem não tem nada.
  */
-function gripOf({ weapon, aim, reloading, shot, struck, riding, pose }) {
+function gripOf({ weapon, aim, reloading, shot, struck, riding, pose }, palms) {
   // Num clipe quem leva a mão é ele (figure.js): a arma segue os dedos, medida aqui com o braço caído.
-  if (pose !== undefined) return weapon === undefined || boxesOf(weapon) === undefined ? undefined : { hand: [0.27, 0.06, -0.14], ...towards(-74) }
+  if (pose !== undefined) return weapon === undefined || boxesOf(weapon) === undefined ? undefined : { hand: PALM, ...along(pose, weapon, palms) }
   const thrown = weapon?.group === 'GROUP_THROWN'
   const swing = struck ?? (thrown ? shot : undefined)
   if (swing !== undefined) {
@@ -111,9 +142,9 @@ function armTo(side, hand) {
  * O que um ped tem na mão, ou undefined. `shift` é quanto o tronco dele foi para a frente e para cima, porque agachou ou sentou.
  * `arm` dá onde fica um ponto do braço, se ele é de um que a arma ocupa.
  */
-export function heldBy(actor, [forth, raise]) {
+export function heldBy(actor, [forth, raise], palms) {
   if (actor.dead) return undefined
-  const grip = gripOf(actor)
+  const grip = gripOf(actor, palms)
   if (grip === undefined) return undefined
   const [right, left] = [armTo(1, grip.hand), grip.other && armTo(-1, grip.other)]
   const moved = ([a, b, h]) => [a, b + forth, h + raise]
