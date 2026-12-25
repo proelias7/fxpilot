@@ -47,7 +47,7 @@ struct Listener {
     heard: Instant,
     /// Entende mensagens de log: o plugin 0.1.1 perderia em silêncio uma mensagem sem imagem.
     logs: bool,
-    /// Continua aberta entre um pedido e outro: um `/ai` espera por ela.
+    /// Continua aberta entre um pedido e outro: um pedido de ajuda espera por ela.
     hold: bool,
 }
 
@@ -135,7 +135,7 @@ impl Agents {
         found.into_iter().map(|(session, l)| Conversation { session: session.clone(), title: l.title.clone() }).collect()
     }
 
-    /// Conversas abertas que não recebem um log nem um `/ai`: as do plugin de antes do 0.1.2.
+    /// Conversas abertas que não recebem um log nem um pedido de ajuda: as do plugin de antes do 0.1.2.
     pub fn outdated(&self) -> Vec<String> {
         self.lock().listeners.iter().filter(|(_, l)| !l.logs).map(|(session, _)| session.clone()).collect()
     }

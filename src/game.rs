@@ -373,15 +373,6 @@ impl Game {
             .map_err(|_| anyhow!("a ação '{action}' não respondeu em 120 s"))?
     }
 
-    /// O id deste player no servidor; None se ele não está nele. Não instala nada nem espera um client fechado.
-    pub async fn server_id(&self) -> Result<Option<i64>> {
-        if !self.cdp.has_context("agent_bridge").await? {
-            return Ok(None);
-        }
-        let answer = self.peek("eval", json!({ "code": "GetPlayerServerId(PlayerId())" })).await?;
-        Ok(answer["result"].as_i64())
-    }
-
     /// Comando no console do servidor (RCON local), com a saída sem códigos de cor.
     pub async fn server_command(&self, command: &str) -> Result<Value> {
         // O FXServer responde quando o comando termina; comandos sem saída não respondem e custam só esta espera.
