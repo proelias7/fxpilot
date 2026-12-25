@@ -304,11 +304,11 @@ input {
   transition: background-color 150ms;
 }
 
-.play:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) {
+.play:hover:not(:disabled, [aria-busy="true"]) {
   background: var(--accent-hi);
 }
 
-.play:is([aria-disabled="true"], [aria-busy="true"]) {
+.play[aria-busy="true"] {
   cursor: default;
 }
 
