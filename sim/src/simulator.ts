@@ -669,6 +669,16 @@ export class Simulator {
     return report
   }
 
+  /** Confere os arquivos de uma resource, iniciada ou não, noutra thread (sim/src/assets.ts). */
+  checkAssets(name: string, file: string | undefined, all: boolean) {
+    const found = this.engine.server.getResource(name, false)
+    if (found === undefined) throw new Error(`não há a resource ${name} no emulador (nova na pasta? rode server_command "refresh")`)
+    const started = found.state === 'started'
+    const folders = [...this.#started(), ...(started ? [] : this.#placed([found]))]
+    const build = parseGameBuild(this.engine.server.console.variables.find('sv_enforceGameBuild')?.value ?? '') ?? 0
+    return aside('assets', { resource: found.name, started, folders, metadata: found.metadata, build, file, all })
+  }
+
   /** Um arquivo `resource/caminho`, como os scripts o chamam, no disco. */
   #source(file: string): ReturnType<Source> {
     const known = this.#sources.get(file)

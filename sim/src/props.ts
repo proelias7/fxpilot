@@ -161,6 +161,11 @@ export class Props {
     return this.#vehicles.of.get(name) ?? this.#index.archetypes.get(name)?.textures ?? (this.#isVehicle(name) ? name : 0)
   }
 
+  /** Os .ytd em que o jogo procura as texturas de um modelo (sim/src/assets.ts). */
+  dictsFor(model: number): string[] {
+    return this.#dictsOf(this.#dictOf(model >>> 0))
+  }
+
   /** Os arquivos em que procurar as texturas de um .ytd: ele e aqueles de que ele herda. */
   #dictsOf(dict: number): string[] {
     const found: string[] = []

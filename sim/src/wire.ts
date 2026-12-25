@@ -144,6 +144,8 @@ export class Wire {
         const report = this.#simulator.performance(only, args.reset === true)
         return args.full === true ? report : forAgent(report, only, { all: args.all === true, side: typeof args.side === 'string' ? args.side : undefined })
       }
+      case 'assets':
+        return this.#simulator.checkAssets(String(args.resource), typeof args.file === 'string' ? args.file : undefined, args.all === true)
       case 'db_query': {
         const answer = database.query(String(args.sql))
         // O que o agente dá a um player de teste também volta depois.

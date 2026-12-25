@@ -150,6 +150,7 @@ export function ycd(clips: readonly ClipOf[], limit = 128): Uint8Array {
     animation.writeUInt16LE(tracks.length, 0x58)
     const clip = Buffer.alloc(0x70)
     clip.writeUInt32LE(1, 0x10)
+    clip.writeUInt32LE(place(Buffer.from(`pack:/${name}.clip\0`)), 0x18)
     clip.writeUInt32LE(place(animation), 0x50)
     ;[start, stop, rate].forEach((value, i) => clip.writeFloatLE(value, 0x58 + i * 4))
     next = place(words(joaat(name), 0, place(clip), 0, next, 0))
