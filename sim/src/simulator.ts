@@ -48,6 +48,9 @@ import { Body, describeWorld } from './world.ts'
 const FRAME = 1000 / 60
 /** O quadro dos clients enquanto o relógio é adiantado. */
 const SKIP_FRAME = 100
+/** O quadro mais longo de um pulo que não cabe no prazo, em ms, e quanto tempo real ele tenta levar. */
+const SKIP_SLOWEST = 1000
+const SKIP_TARGET = 40_000
 /**
  * Limpeza completa da memória do Node. A de um client está quase toda fora do que ele conta, e sem pedir ela ficaria
  * muito tempo ocupada; subir as resources também deixa a dele com o dobro do tamanho. Leva uns 100 ms.
@@ -648,11 +651,29 @@ export class Simulator {
     const before = this.engine.clock.now
     // Num pulo longo os clients rodam a 10 quadros: uma hora a 60 são 216 mil, e os Wait vencem do mesmo jeito.
     const clients = seconds > 60 && !this.#skip.active ? [...this.#clients.values()] : []
-    for (const { manager } of clients) (manager as unknown as Added).pace(SKIP_FRAME)
+    let frame = SKIP_FRAME
+    const pace = () => {
+      for (const { manager } of clients) (manager as unknown as Added).pace(frame)
+    }
+    pace()
+    // Num servidor pesado nem assim cabe no prazo: os quadros ficam mais raros, até 1 por segundo de jogo.
+    const [start, end] = [performance.now(), before + seconds * 1000]
+    let [last, at] = [start, before]
+    const hurry = setInterval(() => {
+      const [real, now] = [performance.now(), this.engine.clock.now]
+      const needed = ((end - now) * (real - last)) / Math.max(1, now - at)
+      const left = Math.max(1000, SKIP_TARGET - (real - start))
+      if (clients.length > 0 && needed > left && frame < SKIP_SLOWEST) {
+        frame = Math.min(SKIP_SLOWEST, Math.ceil((frame * needed) / left))
+        pace()
+      }
+      ;[last, at] = [real, now]
+    }, 1000)
     let result
     try {
       result = await this.#skip.run(seconds, () => this.#schedule())
     } finally {
+      clearInterval(hurry)
       for (const client of clients) if (this.#clients.get(client.number) === client) (client.manager as unknown as Added).pace(client.profile.frame)
     }
     this.skipped += this.engine.clock.now - before

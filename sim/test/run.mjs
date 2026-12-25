@@ -2537,6 +2537,7 @@ await test('olhar: world_look diz o que há em volta, com quem criou, e cabe no 
   }
   await lua('ExecuteCommand("olhar_solta") Wait(100)')
   equal((await call('world_look', { types: [] })).me.nui_focus, undefined)
+  equal((await call('world_look', { types: ['vehicle'], radius: 1 })).entities, [])
 })
 await test('olhar: resource_info resume o servidor e detalha uma resource', async () => {
   const all = await call('resource_info')

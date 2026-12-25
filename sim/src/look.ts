@@ -210,8 +210,10 @@ export function look(simulator: Simulator, client: Client, args: LookArgs) {
   }
   const texts = nearest([...written.values()]).map(({ item }) => item)
 
-  const lists = Object.entries({ entities, markers, blips, texts }).filter(([, list]) => list.length > 0)
-  return { me, ...Object.fromEntries(lists), ...(Object.keys(omitted).length > 0 ? { omitted } : {}) }
+  const lists = Object.entries({ markers, blips, texts }).filter(([, list]) => list.length > 0)
+  // Nada em volta também é resposta: a lista vazia aparece quando se pediu alguma entidade.
+  const listed = entities.length > 0 || ['player', 'ped', 'vehicle', 'object'].some((kind) => asked.includes(kind))
+  return { me, ...(listed ? { entities } : {}), ...Object.fromEntries(lists), ...(Object.keys(omitted).length > 0 ? { omitted } : {}) }
 }
 
 /** Uma foto a tirar: a câmera, o nome dela para o agente, o meio do que se fotografa e a altura do chão dali. */

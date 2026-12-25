@@ -616,10 +616,21 @@ export function checkAssets(order: AssetOrder) {
     unnumbered ? `sem drawable: não se sabe quantas peças o jogo base tem no build ${order.build} (sv_enforceGameBuild no server.cfg: 2944, 3095, 3258, 3407 ou 3570)` : '',
   ].filter(Boolean).join('. ')
   const head = { resource: order.resource, state: order.started ? 'started' : 'stopped', ...(note === '' ? {} : { note }) }
-  const report = (list: readonly (Problem & { rank: number })[]) => ({
-    problems: list.slice(0, limit).map(({ rank, ...rest }) => rest),
-    ...(list.length > limit ? { omitted_problems: list.length - limit } : {}),
-  })
+  /** O mesmo problema em vários arquivos é um item só, com quantos são e alguns nomes: senão ele esconde os outros. */
+  const report = (list: readonly (Problem & { rank: number })[]) => {
+    const groups = new Map<string, (Problem & { rank: number })[]>()
+    list.forEach((each, i) => {
+      const key = order.all ? String(i) : `${each.severity}|${each.why}|${each.fix}`
+      const group = groups.get(key)
+      if (group === undefined) groups.set(key, [each])
+      else group.push(each)
+    })
+    const items = [...groups.values()].map((group) => {
+      const { rank, ...first } = group[0]!
+      return group.length === 1 ? first : { ...first, times: group.length, also: group.slice(1, 4).map(({ file }) => file) }
+    })
+    return { problems: items.slice(0, limit), ...(items.length > limit ? { omitted_problems: items.length - limit } : {}) }
+  }
 
   if (order.file !== undefined) {
     const wanted = order.file.replaceAll('\\', '/').toLowerCase()

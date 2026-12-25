@@ -158,3 +158,11 @@ test('um pacote grande cabe nos limites e não demora', () => {
   assert.deepEqual(big.summary.omitted, { props: 70, clothes: 70 })
   assert.ok(ms < 5000)
 })
+
+test('o mesmo problema em vários arquivos é um item só, e com all volta um por um', () => {
+  put('lfs/fxmanifest.lua', "fx_version 'cerulean'\ngame 'gta5'\n")
+  for (let i = 0; i < 50; i++) put(`lfs/stream/peca_${i}.ydr`, 'version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n')
+  const pointers = (all: boolean) => checkAssets(order({ resource: 'lfs', folders: [{ name: 'lfs', path: join(root, 'lfs') }], metadata: [], all })).problems.filter(({ why }) => why.includes('LFS')) as { times?: number; also?: string[] }[]
+  assert.deepEqual(pointers(false).map(({ times, also }) => [times, also?.length]), [[50, 3]])
+  assert.equal(pointers(true).length, 50)
+})
