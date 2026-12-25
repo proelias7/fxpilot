@@ -321,8 +321,29 @@ export function embeddedIn(rsc: Rsc, at: number): number | undefined {
   return group === undefined ? undefined : rsc.pointer(group + 8)
 }
 
-const FORMATS: Record<number, readonly [Texture['format'], bytesPerBlock: number]> = {
-  0x31545844: ['dxt1', 8], 0x33545844: ['dxt3', 16], 0x35545844: ['dxt5', 16], 0x20374342: ['bc7', 16], 21: ['bgra', 4],
+const FORMATS: Record<number, readonly [Texture['format'] | 'ati1', bytesPerBlock: number]> = {
+  0x31545844: ['dxt1', 8], 0x33545844: ['dxt3', 16], 0x35545844: ['dxt5', 16], 0x20374342: ['bc7', 16], 0x31495441: ['ati1', 8], 21: ['bgra', 4],
+}
+
+/** Uma versão de uma textura ATI1, que só tem claro e escuro, em BGRA: a placa não a lê comprimida. */
+function gray(blocks: Uint8Array, width: number, height: number): Uint8Array {
+  const out = new Uint8Array(width * height * 4)
+  const across = Math.max(1, Math.ceil(width / 4))
+  for (let at = 0; at + 8 <= blocks.length; at += 8) {
+    const [first, last] = [blocks[at]!, blocks[at + 1]!]
+    const steps = first > last ? 7 : 5
+    const tones = Array.from({ length: 8 }, (_, i) => (i === 0 ? first : i === 1 ? last : i > steps ? (i === 6 ? 0 : 255) : ((steps + 1 - i) * first + (i - 1) * last) / steps))
+    const [left, top] = [((at / 8) % across) * 4, Math.floor(at / 8 / across) * 4]
+    for (let i = 0; i < 16; i++) {
+      const [x, y] = [left + (i % 4), top + (i >> 2)]
+      if (x >= width || y >= height) continue
+      const bit = 16 + i * 3
+      const pair = blocks[at + (bit >> 3)]! | ((at + (bit >> 3) + 1 < at + 8 ? blocks[at + (bit >> 3) + 1]! : 0) << 8)
+      out.fill(Math.round(tones[(pair >> (bit & 7)) & 7]!), (y * width + x) * 4, (y * width + x) * 4 + 3)
+      out[(y * width + x) * 4 + 3] = 255
+    }
+  }
+  return out
 }
 
 /** Os nomes das texturas de um .ytd. */
@@ -368,7 +389,13 @@ export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>, la
         bytes = longer
       }
     }
-    found.push({ name, format: format[0], width, height, levels, data: bytes })
+    if (format[0] !== 'ati1') {
+      found.push({ name, format: format[0], width, height, levels, data: bytes })
+      continue
+    }
+    const shades: Uint8Array[] = []
+    for (let [level, from, w, h] = [0, 0, width, height]; level < levels; level++, from += size(w, h), [w, h] = [Math.max(1, w >> 1), Math.max(1, h >> 1)]) shades.push(gray(bytes.subarray(from, from + size(w, h)), w, h))
+    found.push({ name, format: 'bgra', width, height, levels, data: Buffer.concat(shades) })
   }
   return found
 }
