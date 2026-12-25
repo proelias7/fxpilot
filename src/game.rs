@@ -131,9 +131,8 @@ const LOCATE: &str = r#"
   const r = el.getBoundingClientRect();
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), tag: el.tagName.toLowerCase(), text: (el.innerText || el.placeholder || '').trim().slice(0, 80) };"#;
 
-/// Quanto a página raiz encolhe as NUIs.
-const FIT: &str =
-    "(() => { const f = document.querySelector('iframe'); return f?.offsetWidth ? f.getBoundingClientRect().width / f.offsetWidth : 1 })()";
+/// Quanto a página raiz encolhe a NUI da resource. Outros iframes não servem: as telas no mundo (CreateDui) não encolhem.
+const FIT: &str = "const f = [...document.querySelectorAll('iframe')].find((f) => f.name === args.resource); return f?.offsetWidth ? f.getBoundingClientRect().width / f.offsetWidth : 1;";
 
 const SNAPSHOT: &str = r#"
   const elements = [];
@@ -455,7 +454,10 @@ impl Game {
         let el = self.nui_locate(resource, text, selector, timeout_ms).await?;
         let before = if settle_ms > 0 { self.watch(resource).await.ok().map(|(n, _)| n) } else { None };
         // O clique é na página raiz. A tela do simulador encaixada na janela do fxpilot mostra as NUIs menores.
-        let fit = self.cdp.call("Runtime.evaluate", json!({ "expression": FIT, "returnByValue": true })).await?;
+        let fit = self
+            .cdp
+            .call("Runtime.evaluate", json!({ "expression": js(FIT, &json!({ "resource": resource })), "returnByValue": true }))
+            .await?;
         let fit = fit["result"]["value"].as_f64().unwrap_or(1.0);
         let [x, y] = ["x", "y"].map(|side| el[side].as_f64().unwrap_or_default() * fit);
         self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
@@ -577,10 +579,10 @@ impl Game {
         Ok(())
     }
 
-    /// Leva o client para dentro do servidor configurado e espera a bridge responder.
-    pub async fn connect(&self) -> Result<Value> {
+    /// Leva o client para dentro do servidor configurado e espera a bridge responder. `new_account`: só no simulador.
+    pub async fn connect(&self, new_account: bool) -> Result<Value> {
         if self.cfg.simulated {
-            let joined = self.bridge.sim("connect", &json!({ "player": self.player.number() })).await?;
+            let joined = self.bridge.sim("connect", &json!({ "player": self.player.number(), "new_account": new_account })).await?;
             let state = self.client("state", Value::Null).await?;
             let how = if joined["already"] == true { "já estava no servidor emulado" } else { "entrou no servidor emulado" };
             return Ok(json!({ "ok": true, "how": how, "state": state }));

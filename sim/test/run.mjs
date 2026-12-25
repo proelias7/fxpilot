@@ -1,5 +1,6 @@
 // Teste de ponta a ponta do simulador pelo MCP do fxpilot. Não precisa de FiveM, FXServer nem MariaDB:
 //   node sim/build.mjs && cargo build && node sim/test/run.mjs [caminho do fxpilot]
+// SIM_ONLY=<regex> roda só os testes com esse nome.
 // SIM_BROWSER aponta o navegador, se não for o Chromium instalado ou, no Windows, o Edge.
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -105,6 +106,8 @@ INSERT INTO \`itens\` VALUES (1,'água\\nSET NAMES'),(2,'pão');
 UNLOCK TABLES;
 CREATE TABLE \`contas\` (\`id\` int(11) NOT NULL AUTO_INCREMENT, \`nome\` varchar(50) NOT NULL, \`saldo\` int(11) NOT NULL DEFAULT 0, PRIMARY KEY (\`id\`)) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4;
 INSERT INTO \`contas\` VALUES (1,'Agente',500);
+CREATE TABLE \`characters\` (\`id\` int(11) NOT NULL AUTO_INCREMENT, \`license\` varchar(50) DEFAULT NULL, \`name\` varchar(50) DEFAULT NULL, \`name2\` varchar(50) DEFAULT NULL, \`bank\` int(11) DEFAULT 0, PRIMARY KEY (\`id\`), KEY \`license\` (\`license\`)) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4;
+INSERT INTO \`characters\` VALUES (1,'110000100000001','Ana','Lima',50);
 commit;
 /*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS */;
 /*M!100616 SET NOTE_VERBOSITY=@OLD_NOTE_VERBOSITY */;
@@ -505,6 +508,13 @@ await test('numa janela pequena, clique, digitação, controle, lista, rolagem e
   // O clique do agente também cai no lugar certo.
   await call('nui_click', { resource: 'controles', selector: '#nome' })
   equal(await ask('document.activeElement.id'), 'nome')
+  // Também com uma tela no mundo (CreateDui), que vem antes das interfaces na página e não encolhe com elas.
+  await ask('document.activeElement.blur()')
+  await lua("_G.Antes = CreateDui('nui://controles/web/tela.html', 256, 128) Wait(300)")
+  equal(await page.evaluate("document.querySelector('iframe').className"), 'dui')
+  await call('nui_click', { resource: 'controles', selector: '#nome' })
+  equal(await ask('document.activeElement.id'), 'nome')
+  await lua('DestroyDui(_G.Antes)')
   // Um personagem que o script escondeu continua em cena, translúcido.
   const { scene } = await page.world()
   equal([scene.game, scene.actors[0].self, scene.actors[0].hidden], [false, true, true])
@@ -2248,6 +2258,21 @@ listening = false
 second?.close()
 page?.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
+await test('o player 2 tem um personagem pronto, que volta com o que mudou nele, e some numa conta nova', async () => {
+  const people = async () => (await call('db_query', { sql: 'SELECT id, name, name2, bank FROM characters ORDER BY id' })).rows.map(({ id, name, name2, bank }) => [id, name, name2, bank])
+  const ana = [1, 'Ana', 'Lima', 50]
+  await call('env_control', { target: 'sim', action: 'start' })
+  // Ele ganhou o dele na primeira vez que entrou, no outro início; os outros players também entraram, cada um com o seu.
+  equal((await people()).slice(0, 2), [ana, [2, 'Player', '2', 50]])
+  await call('db_query', { sql: "UPDATE characters SET bank = 777, name = 'Bia' WHERE id IN (1, 2)" })
+  await call('env_control', { target: 'sim', action: 'restart' })
+  equal((await people()).slice(0, 2), [ana, [2, 'Bia', '2', 777]])
+  const refused = await call('game_connect', { player: 1, new_account: true }).then(() => '', (error) => error.message)
+  equal(refused.includes('conta nova é para os players de 2 a 4'), true)
+  equal((await call('game_connect', { player: 2, new_account: true })).ok, true)
+  equal((await people()).some(([id]) => id === 2), false)
+  await call('env_control', { target: 'sim', action: 'stop' })
+})
 await test('fechada a janela, o emulador para sozinho', async () => {
   const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
   const running = () => fetch('http://127.0.0.1:30940/').then(() => true, () => false)

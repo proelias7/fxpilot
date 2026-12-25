@@ -372,13 +372,22 @@ async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct ConnectQuery {
+    #[serde(default)]
+    player: Player,
+    /// Entra como uma conta nova, sem o personagem que tinha.
+    #[serde(default)]
+    new_account: bool,
+}
+
 /// Põe o player no simulador, subindo-o se preciso.
-async fn sim_connect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
+async fn sim_connect(State(app): State<Arc<App>>, Query(q): Query<ConnectQuery>) -> Response {
     app.set_mode(Env::Sim);
     if let Err(e) = app.sup.start_sim(Some(q.player)).await {
         return reply(Err(e));
     }
-    reply(app.sup.sim.connect(q.player).await)
+    reply(app.sup.sim.connect(q.player, q.new_account).await)
 }
 
 async fn sim_disconnect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
