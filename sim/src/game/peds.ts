@@ -5,6 +5,7 @@ import { EntityType, entityTypeOf } from '../../engine/src/core/engine/world/ent
 import { fromHeading } from '../../engine/src/core/engine/world/rotation.ts'
 import { hashString } from '../../engine/src/core/natives/index.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
+import { clothes } from '../props.ts'
 import { before, callerOf, contextSetterOf, kept, quiet, setterOf } from '../natives.ts'
 
 const hash = (name: string) => hashString(name) >>> 0
@@ -102,8 +103,14 @@ export function peds(client: ResourceManager, walking: (ped: ClientEntity) => bo
     if (ped === undefined) return 0
     return played(ped) ? 2 : !human(ped) ? 28 : ped.model >>> 0 === FEMALE ? 5 : 4
   })
-  const drawables = callerOf(client, 'GetNumberOfPedDrawableVariations')
   const withContext = contextSetterOf(client)
+  // Quantas peças há: com os pacotes das resources, as que se conhecem.
+  const [count, colours] = [callerOf(client, 'GetNumberOfPedDrawableVariations'), callerOf(client, 'GetNumberOfPedTextureVariations')]
+  withContext('GetNumberOfPedDrawableVariations', 'int', 'Ped ped, int component', (ctx, ped: number, component: number) => clothes.drawablesOf(of(ped)?.model ?? 0, component) ?? count(ctx, ped, component) ?? 0)
+  withContext('GetNumberOfPedTextureVariations', 'int', 'Ped ped, int component, int drawable', (ctx, ped: number, component: number, drawable: number) =>
+    clothes.texturesOf(of(ped)?.model ?? 0, component, drawable) ?? colours(ctx, ped, component, drawable) ?? 0,
+  )
+  const drawables = callerOf(client, 'GetNumberOfPedDrawableVariations')
   withContext('IsPedComponentVariationValid', 'BOOL', 'Ped ped, int component, int drawable, int texture', (ctx, ped, component, drawable) => drawable >= 0 && drawable < Number(drawables(ctx, ped, component)))
 
   // Cópias.

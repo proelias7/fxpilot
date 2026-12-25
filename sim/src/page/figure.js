@@ -10,7 +10,7 @@ const SHADES = { shirt: 1, trousers: 0.5, shoes: 0.3 }
 /** De onde vem a luz, na câmera: da esquerda, de cima e de trás dela. Assim todo lado do boneco tem faces claras e escuras. */
 const LIGHT = [-0.46, 0.7, -0.55]
 
-export function hsl(hue, saturation, light) {
+function hsl(hue, saturation, light) {
   const k = (n) => (n + hue / 30) % 12
   const a = saturation * Math.min(light, 1 - light)
   return [0, 8, 4].map((n) => 255 * (light - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))))
@@ -94,20 +94,24 @@ function poseOf(actor) {
 
 /**
  * O passo de quem anda: as pernas e os braços balançam conforme o chão percorrido, então quem para, para no lugar. `sway`
- * é quanto do passo aparece, para ele começar e acabar aos poucos.
+ * é quanto do passo aparece, para ele começar e acabar aos poucos, e `rush`, quanto ele corre.
  */
-function stride({ walked, sway }) {
+function stride({ walked, sway, rush = 0 }) {
   if (!sway) return (point) => point
   const phase = walked * 2.6
+  /** De quem anda a quem corre. */
+  const between = (walk, run) => (walk + (run - walk) * rush) * sway
+  const lean = (b, h) => turn(b, h, [0, -0.05], between(-0.02, -0.16))
   return ([a, b, h]) => {
     const leg = Math.abs(a) < 0.19
-    if (leg ? h > -0.05 : h > 0.41) return [a, b, h]
+    if (leg ? h > -0.05 : h > 0.41) return [a, ...lean(b, h)]
     // A perna de um lado vai com o braço do outro.
     const side = Math.sign(a) * (leg ? 1 : -1)
     // O joelho dobra enquanto a perna vem de trás, e o cotovelo fica dobrado.
-    if (leg && h < -0.48) [b, h] = turn(b, h, [0.015, -0.48], -Math.max(0, Math.cos(phase) * side) * sway)
-    if (!leg && h < 0.15) [b, h] = turn(b, h, [-0.01, 0.15], 0.75 * sway)
-    return [a, ...turn(b, h, leg ? [0, -0.05] : [0, 0.41], Math.sin(phase) * side * 0.55 * sway)]
+    if (leg && h < -0.48) [b, h] = turn(b, h, [0.015, -0.48], -Math.max(between(0.06, 0.2), Math.cos(phase) * side * between(0.85, 1.5)))
+    if (!leg && h < 0.15) [b, h] = turn(b, h, [-0.01, 0.15], between(0.22, 1.45))
+    if (leg) return [a, ...turn(b, h, [0, -0.05], Math.sin(phase) * side * between(0.38, 0.56) + between(0.04, 0.12))]
+    return [a, ...lean(...turn(b, h, [0, 0.41], Math.sin(phase) * side * between(0.28, 0.46) - between(0, 0.28)))]
   }
 }
 
@@ -116,6 +120,22 @@ const BONE = Object.fromEntries(
   ('root pelvis thighL calfL footL thighR calfR footR spineRoot spine0 spine1 spine2 spine3 ' +
     'clavicleL armL forearmL handL clavicleR armR forearmR handR neck head').split(' ').map((name, i) => [name, i]),
 )
+/** O ponto do boneco em pé em que a parte de cada osso começa, e um para onde ela vai: por eles se sabe como o passo a gira. */
+const SPANS = (() => {
+  const trunk = [[0, 0, 0.1], [0, 0, 0.4]]
+  const limbs = (side) => [
+    [[side * 0.1, 0, -0.08], [side * 0.11, 0, -0.47]], [[side * 0.11, 0, -0.485], [side * 0.11, -0.02, -0.9]], [[side * 0.11, -0.02, -0.92], [side * 0.12, 0.12, -0.96]],
+  ]
+  const arm = (side) => [trunk, [[side * 0.2, 0, 0.41], [side * 0.25, -0.01, 0.15]], [[side * 0.25, -0.01, 0.149], [side * 0.27, 0.05, -0.08]], [[side * 0.27, 0.05, -0.08], [side * 0.275, 0.07, -0.15]]]
+  return [undefined, trunk, ...limbs(-1), ...limbs(1), trunk, trunk, trunk, trunk, trunk, ...arm(-1), ...arm(1), trunk, trunk]
+})()
+/** Quanto cada osso dos braços gira em volta de si mesmo em quem está de braços caídos: um pouco mais a cada junta, até a mão. */
+const TWISTS = { [BONE.armR]: 0.35, [BONE.forearmR]: 0.85, [BONE.handR]: 1.15, [BONE.armL]: -0.35, [BONE.forearmL]: -0.85, [BONE.handL]: -1.15 }
+/** Onde cada osso fica no boneco em pé: os de BONES, em sim/src/skeleton.ts. */
+const JOINTS = [
+  [0, 0, 0], [0, 0, 0], [-0.1, 0, -0.08], [-0.11, 0, -0.48], [-0.11, -0.02, -0.9], [0.1, 0, -0.08], [0.11, 0, -0.48], [0.11, -0.02, -0.9], [0, 0, 0], [0, 0, 0.03], [0, 0, 0.1], [0, 0, 0.22], [0, 0, 0.36],
+  [-0.08, 0, 0.44], [-0.2, 0, 0.42], [-0.25, -0.01, 0.16], [-0.27, 0.05, -0.08], [0.08, 0, 0.44], [0.2, 0, 0.42], [0.25, -0.01, 0.16], [0.27, 0.05, -0.08], [0, 0, 0.52], [0, 0.02, 0.66],
+]
 /** Os que seguem o passo do ped, e não o clipe, quando este só move da cintura para cima. */
 const LEGS = new Set(['root', 'pelvis', 'thighL', 'calfL', 'footL', 'thighR', 'calfR', 'footR', 'spineRoot'].map((name) => BONE[name]))
 
@@ -125,6 +145,173 @@ function carried({ parts }, bone, [a, b, h]) {
   // Duas vezes o produto vetorial do giro com o ponto.
   const [ta, tb, th] = [2 * (y * h - z * b), 2 * (z * a - x * h), 2 * (x * b - y * a)]
   return [a + w * ta + y * th - z * tb + da, b + w * tb + z * ta - x * th + db, h + w * th + x * tb - y * ta + dh]
+}
+
+const times = ([ax, ay, az, aw], [bx, by, bz, bw]) => [
+  aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz,
+]
+const back = ([x, y, z, w]) => [-x, -y, -z, w]
+const steady = (turn) => {
+  const length = Math.hypot(...turn) || 1
+  return turn.map((n) => n / length)
+}
+/** Gira um ponto. */
+function spun([x, y, z, w], [a, b, h]) {
+  const [ta, tb, th] = [2 * (y * h - z * b), 2 * (z * a - x * h), 2 * (x * b - y * a)]
+  return [a + w * ta + y * th - z * tb, b + w * tb + z * ta - x * th, h + w * th + x * tb - y * ta]
+}
+/** O menor giro que leva uma direção à outra. */
+function toward(from, to) {
+  const [a, b] = [unit(from), unit(to)]
+  return steady([...cross(a, b), 1 + dot(a, b)])
+}
+const plus = (p, q) => p.map((n, i) => n + q[i])
+
+/**
+ * O corpo de quem veste peças de verdade, que tem as medidas dos peds do jogo: de cada osso, quanto ele girou desde o boneco em
+ * pé e onde ele está. `rest` vem com a peça (Rest, em sim/src/skeleton.ts).
+ */
+function bodyOf(actor, swing, { parents, turns, places }, held) {
+  const { pose } = actor
+  const lean = pose === undefined || pose.whole ? undefined : leaning(actor)
+  const tilt = lean && toward([0, 0, 1], minus(lean([0, 0, 1]), lean([0, 0, 0])))
+  const step = (bone) => {
+    const span = SPANS[bone]
+    if (span === undefined) return [0, 0, 0, 1]
+    const change = toward(minus(span[1], span[0]), minus(swing(span[1]), swing(span[0])))
+    // Sem nada nas mãos, as palmas ficam viradas para as coxas, e não para a frente, como no modelo.
+    const twist = held ? 0 : (TWISTS[bone] ?? 0) / 2
+    return twist === 0 ? change : times(change, [...unit(minus(span[0], span[1])).map((n) => n * Math.sin(twist)), Math.cos(twist)])
+  }
+  const changes = parents.map((_, bone) => {
+    if (pose === undefined || (!pose.whole && LEGS.has(bone))) return step(bone)
+    const own = pose.parts.slice(bone * 7, bone * 7 + 4)
+    const to = tilt === undefined ? own : times(tilt, own)
+    if (pose.weight === 1) return to
+    const from = step(bone)
+    const side = from.reduce((sum, n, i) => sum + n * to[i], 0) < 0 ? -1 : 1
+    return steady(from.map((n, i) => n * (1 - pose.weight) + to[i] * side * pose.weight))
+  })
+  const at = (bone) => places.slice(bone * 3, bone * 3 + 3)
+  // De pé e andando, a sola fica plana, como o modelo a traz: o pé do boneco é que aponta para baixo.
+  const flat = (bone) => (bone === BONE.footL || bone === BONE.footR) && (pose === undefined || !pose.whole)
+  const skins = changes.map((change, bone) => times(change, flat(bone) ? [0, 0, 1, 0] : turns.slice(bone * 4, bone * 4 + 4)))
+  // O quadril desce com quem agacha, e um clipe leva o corpo inteiro.
+  const sunk = swing([0, 0, 0])
+  const root = pose?.whole ? pose.parts.slice(4, 7).map((n, i) => sunk[i] + (n - sunk[i]) * pose.weight) : sunk
+  const spots = []
+  for (let bone = 0; bone < parents.length; bone++) {
+    const above = parents[bone]
+    spots.push(above < 0 ? plus(at(bone), root) : plus(spots[above], spun(skins[above], minus(at(bone), at(above)))))
+  }
+  // Com as pernas abertas no passo, o quadril desce até o pé mais baixo pisar no chão; quem corre sai um pouco dele.
+  if (pose === undefined && actor.sway > 0 && !actor.low && !actor.riding && !actor.dead && !actor.air) {
+    const above = Math.min(...[BONE.footL, BONE.footR].map((foot) => spots[foot][2] - at(foot)[2]))
+    for (const spot of spots) spot[2] -= Math.max(0, above) * actor.sway * (1 - 0.6 * (actor.rush ?? 0))
+  }
+  return { changes, skins, spots, at }
+}
+
+/** Junta aos ossos do corpo os dos dedos, que só um clipe move; sem ele, vão com a mão como estão no modelo. */
+function addFingers({ pose }, { fingers }, skins, spots, at) {
+  if (fingers === undefined) return
+  const [body, four] = [skins.length, (list, i) => list.slice(i * 4, i * 4 + 4)]
+  const spotOf = (bone) => (bone < body ? at(bone) : fingers.places.slice((bone - body) * 3, (bone - body) * 3 + 3))
+  fingers.parents.forEach((above, i) => {
+    const own = pose?.fingers?.[i]
+    let skin = skins[above]
+    if (own) {
+      const [bind, rest] = [four(fingers.binds, i), four(fingers.turns, i)]
+      const side = own.reduce((sum, n, k) => sum + n * rest[k], 0) < 0 ? -1 : 1
+      const turn = pose.weight === 1 ? own : steady(rest.map((n, k) => n * (1 - pose.weight) + own[k] * side * pose.weight))
+      skin = times(times(times(skin, bind), times(turn, back(rest))), back(bind))
+    }
+    spots.push(plus(spots[above], spun(skins[above], minus(spotOf(body + i), spotOf(above)))))
+    skins.push(steady(skin))
+  })
+}
+
+/** Do que é o corpo do boneco, o que as peças de verdade tomam o lugar: por componente (SLOTS, em sim/src/clothes.ts). */
+const [HEAD, ARMS, TROUSERS, SHOES, SHIRT, TOP] = [0, 3, 4, 6, 8, 11]
+
+/** Se um trecho do boneco ainda aparece. `sleeves` é até onde as peças cobrem o braço e o antebraço, e `topless`, se o script tirou a camisa do ped: aí o peito é o das outras peças. */
+function shows({ kind }, segment, slots, sleeves, topless) {
+  if (kind === 'head') return !slots.has(HEAD)
+  if (kind === 'leg') return !slots.has(TROUSERS)
+  if (kind === 'foot') return !slots.has(SHOES)
+  const chest = slots.has(TOP) || (topless && (slots.has(SHIRT) || slots.has(ARMS)))
+  if (kind === 'torso') return !chest
+  if (slots.has(ARMS)) return false
+  if (kind === 'hand') return true
+  // O primeiro trecho do braço é o ombro, dois são de cima e dois do antebraço.
+  return segment === 0 ? !chest : segment < 3 ? sleeves[0] < segment * 0.5 - 0.25 : sleeves[1] < (segment - 2) * 0.5 - 0.25
+}
+
+/** A cor, de 0 a 1, de uma peça que só empresta a forma à roupa que falta: a mesma que o boneco teria nela. */
+export function plainColor(actor, slot) {
+  const shade = slot === TROUSERS ? SHADES.trousers : slot === SHOES ? SHADES.shoes : SHADES.shirt
+  return clothColor(actor).map((n) => (n * shade) / 255)
+}
+
+/**
+ * Um ped com peças de verdade, para a placa de vídeo (props.js): `bones` leva os pontos delas, uma matriz de 3 linhas por osso, e
+ * `solids` é o que sobra do boneco e o que ele segura, em triângulos, por cor. De um ped que uma resource traz inteiro (`whole`) não sobra nada. `pieces` são as formas das peças que já chegaram.
+ */
+export function wornFigure(actor, pieces) {
+  const { swing, held } = poseOf(actor)
+  const { rest } = pieces[0]
+  const slots = new Set(pieces.map(({ slot }) => slot))
+  const sleeves = [0, 1].map((i) => Math.max(...pieces.filter(({ slot }) => slot === TOP || slot === SHIRT).map((piece) => piece.sleeves[i]), 0))
+  const { changes, skins, spots, at } = bodyOf(actor, swing, rest, held !== undefined)
+  // Um salto alto desce além do chão: o jogo ergue quem o calça.
+  const lift = actor.dead ? 0 : Math.max(0, -0.995 - (pieces.find(({ slot }) => slot === SHOES) ?? pieces.find(({ slot }) => slot === TROUSERS))?.sole || 0)
+  const joints = [...skins.keys()].map(at)
+  addFingers(actor, rest, skins, spots, at)
+  joints.push(...(rest.fingers === undefined ? [] : rest.fingers.parents.map((_, i) => rest.fingers.places.slice(i * 3, i * 3 + 3))))
+  const bones = new Float32Array(skins.length * 12)
+  skins.forEach((skin, bone) => {
+    const [x, y, z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((axis) => spun(skin, axis))
+    const from = spun(skin, joints[bone])
+    for (let row = 0; row < 3; row++) bones.set([x[row], y[row], z[row], spots[bone][row] - from[row] + (row === 2 ? lift : 0)], bone * 12 + row * 4)
+  })
+  /** Leva um ponto do boneco em pé para onde os ossos do corpo o põem. */
+  const carry = (point, over) => {
+    const places = over.map((bone) => plus(spots[bone], spun(changes[bone], minus(point, JOINTS[bone]))))
+    const to = [0, 1, 2].map((axis) => places.reduce((sum, place) => sum + place[axis], 0) / places.length)
+    return [to[0], to[1], to[2] + lift]
+  }
+
+  const solids = new Map()
+  const face = (points, color) => {
+    const key = color.join()
+    if (!solids.has(key)) solids.set(key, { color: color.map((n) => n / 255), points: [] })
+    for (let i = 1; i + 1 < points.length; i++) solids.get(key).points.push(...points[0], ...points[i], ...points[i + 1])
+  }
+  for (const part of actor.whole ? [] : bodyParts(actor)) {
+    const rings = corners(part, (point) => point).map((ring, i) => ring.map((point) => carry(point, part.bones[i])))
+    // O que aparece por baixo de uma peça de verdade é pele.
+    const bare = part.kind === 'arm' && (slots.has(TOP) || slots.has(SHIRT))
+    const shown = rings.slice(1).map((_, i) => shows(part, i, slots, sleeves, actor.topless))
+    shown.forEach((seen, i) => {
+      if (!seen) return
+      const color = bare ? SKIN : part.colors[Math.min(i, part.colors.length - 1)]
+      rings[i].forEach((corner, k) => {
+        const next = (k + 1) % rings[i].length
+        face([corner, rings[i][next], rings[i + 1][next], rings[i + 1][k]], color)
+      })
+      if (!shown[i - 1]) face(rings[i], color)
+      if (!shown[i + 1]) face(rings[i + 1], color)
+    })
+  }
+  // O rosto fica um pouco à frente da cabeça, cada tinta por cima da anterior.
+  if (!actor.whole && !slots.has(HEAD)) FACE.forEach(({ points, color }, i) => face(points.map(([a, b, h]) => carry([a, b + 0.002 + i * 0.0004, h], [BONE.head])), color))
+
+  // O que ele segura vai com a mão do corpo, e não com a do boneco.
+  const hand = BONE.handR
+  const slip = minus(spots[hand], swing([0.27, 0.05, -0.08]))
+  const grip = (point) => (actor.pose === undefined ? [point[0] + slip[0], point[1] + slip[1], point[2] + slip[2] + lift] : carry(point, [hand]))
+  for (const { corners, color } of held?.boxes ?? []) for (const side of SIDES) face(side.map((i) => grip(corners[i])), color)
+  return { bones, solids: [...solids.values()], flash: held?.flash && ((g, spot, put, nearest) => drawFlash(g, held.flash, (point) => spot(grip(point)), put, nearest)) }
 }
 
 /** O que o jeito de o ped estar faz com o tronco inteiro: quem agacha ou vai numa moto leva junto a parte de cima de um clipe. */
@@ -165,26 +352,26 @@ function bodyParts(actor) {
   const cloth = clothColor(actor)
   const [shirt, trousers, shoes] = [SHADES.shirt, SHADES.trousers, SHADES.shoes].map((shade) => cloth.map((n) => n * shade))
   const parts = []
-  const add = (sides, rings, colors, bones, over = 0) =>
-    parts.push({ sides, rings, colors: Array.isArray(colors[0]) ? colors : [colors], bones: bones.split(' ').map((ring) => ring.split('+').map((name) => BONE[name])), over })
+  const add = (kind, sides, rings, colors, bones, over = 0) =>
+    parts.push({ kind, sides, rings, colors: Array.isArray(colors[0]) ? colors : [colors], bones: bones.split(' ').map((ring) => ring.split('+').map((name) => BONE[name])), over })
 
   for (const side of [-1, 1]) {
     const of = side < 0 ? 'L' : 'R'
     const thigh = female ? 0.088 : 0.084
-    add(6, [
+    add('leg', 6, [
       [side * 0.078, 0, -0.03, thigh * 0.86, 0.09],
       [side * 0.086, 0.004, -0.17, thigh, 0.094],
       [side * 0.102, 0.015, -0.48, 0.058, 0.062],
       [side * 0.106, -0.01, -0.63, 0.057, 0.066],
       [side * 0.11, -0.02, -0.91, 0.04, 0.046],
     ], trousers, `pelvis+thigh${of} thigh${of} thigh${of}+calf${of} calf${of} calf${of}`)
-    add(6, [
+    add('foot', 6, [
       [side * 0.112, -0.085, -0.935, 0.036, 0.04],
       [side * 0.114, 0.03, -0.925, 0.046, 0.055],
       [side * 0.122, 0.15, -0.957, 0.04, 0.026],
     ], shoes, `foot${of} foot${of} foot${of}`)
     const shoulder = female ? 0.191 : 0.206
-    add(6, [
+    add('arm', 6, [
       [side * (shoulder - 0.1), 0, 0.424, 0.036, 0.062],
       [side * (shoulder - 0.012), 0, 0.392, 0.05, 0.07],
       [side * (shoulder + 0.014), -0.005, 0.28, 0.048, 0.056],
@@ -192,28 +379,28 @@ function bodyParts(actor) {
       [side * (shoulder + 0.045), 0.02, 0.03, 0.039, 0.043],
       [side * (shoulder + 0.058), 0.05, -0.09, 0.026, 0.03],
     ], [shirt, shirt, SKIN, SKIN, SKIN], `clavicle${of} clavicle${of}+arm${of} arm${of} arm${of}+forearm${of} forearm${of} forearm${of}+hand${of}`)
-    add(4, [
+    add('hand', 4, [
       [side * (shoulder + 0.058), 0.05, -0.085, 0.024, 0.036],
       [side * (shoulder + 0.062), 0.06, -0.14, 0.028, 0.048],
       [side * (shoulder + 0.058), 0.07, -0.19, 0.018, 0.034],
     ], SKIN, `hand${of} hand${of} hand${of}`)
   }
   const [waist, chest] = female ? [0.118, 0.148] : [0.142, 0.178]
-  add(8, [
+  add('leg', 8, [
     [0, 0, 0.09, waist + 0.006, 0.1],
     [0, 0, -0.03, female ? 0.178 : 0.17, 0.116],
     [0, 0, -0.11, female ? 0.13 : 0.12, 0.09],
   ], trousers, 'spine0+pelvis pelvis pelvis')
-  add(8, [
+  add('torso', 8, [
     [0, 0, 0.07, waist + 0.012, 0.106],
     [0, 0, 0.16, waist, 0.1],
     [0, female ? 0.026 : 0.008, 0.31, chest, female ? 0.132 : 0.124],
     [0, 0, 0.405, chest - 0.012, 0.1],
     [0, -0.004, 0.485, 0.076, 0.066],
   ], shirt, 'spine0+pelvis spine1 spine2 spine3 spine3')
-  add(6, [[0, -0.004, 0.45, 0.058, 0.06], [0, 0.004, 0.57, 0.053, 0.056]], SKIN, 'spine3+neck head')
+  add('head', 6, [[0, -0.004, 0.45, 0.058, 0.06], [0, 0.004, 0.57, 0.053, 0.056]], SKIN, 'spine3+neck head')
 
-  add('head', [
+  add('head', 'head', [
     [0, 0.034, 0.538, 0.036, 0.042],
     [0, 0.02, 0.575, 0.064, 0.082],
     [0, 0.01, 0.645, 0.08, 0.1],
@@ -222,7 +409,7 @@ function bodyParts(actor) {
     [0, -0.01, 0.82, 0.034, 0.046],
   ], SKIN, 'head head head head head head')
   // Dá um perfil ao rosto.
-  add(4, [[0, 0.098, 0.684, 0.005, 0.006], [0, 0.111, 0.647, 0.011, 0.013], [0, 0.1, 0.634, 0.008, 0.006]], SKIN, 'head head head', 0.06)
+  add('head', 4, [[0, 0.098, 0.684, 0.005, 0.006], [0, 0.111, 0.647, 0.011, 0.013], [0, 0.1, 0.634, 0.008, 0.006]], SKIN, 'head head head', 0.06)
   return parts
 }
 

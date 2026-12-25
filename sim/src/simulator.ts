@@ -25,7 +25,9 @@ import { GameMap, hasMaps } from './geometry/map.ts'
 import { findMask } from './geometry/textures.ts'
 import { carryColors, type Entry, Log } from './log.ts'
 import { clips } from './clips.ts'
-import { props } from './props.ts'
+import { parseGameBuild } from '../engine/src/core/engine/constraints.ts'
+import { ENFORCED, gameBuildOf } from './build.ts'
+import { clothes, props } from './props.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
 import { Field } from './game/field.ts'
@@ -92,6 +94,8 @@ export interface SimulatorOptions {
   /** Os do player de verdade, para o simulado achar os personagens dele no banco. Vazio: um player novo. */
   readonly identifiers: readonly string[]
   readonly map: boolean
+  /** A pasta com os corpos freemode que o usuário exportou do jogo dele. */
+  readonly peds: string
   /** Arquivos da resource agent_bridge, por nome. */
   readonly bridge: Readonly<Record<string, string>>
   readonly token: string
@@ -291,6 +295,7 @@ export class Simulator {
         files: disk,
         http,
         watchdog: { timeoutMs: 15_000 },
+        gameBuild: gameBuildOf(lines),
         oneSync: !lines.some((line) => /^set\s+onesync\s+"?(off|false|0)\b/i.test(line)),
         database: (connection) => {
           const ready = seeding ?? seeded()
@@ -325,7 +330,8 @@ export class Simulator {
       server.scanResources()
       server.addResource('agent_bridge', { files: options.bridge })
       const run = (line: string) => server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
-      for (const line of lines) run(line)
+      // A build já valeu ao criar o servidor: o motor não a troca mais, e avisaria que é só de leitura.
+      for (const line of lines) if (!ENFORCED.test(line)) run(line)
       // Por último: o cfg do servidor não pode trocar o modo nem o token.
       run('set server_mode development')
       run(`set agent_bridge_token ${options.token}`)
@@ -571,9 +577,11 @@ export class Simulator {
     const maps = [...changed].some(hasMaps)
     if (maps) this.#readMaps()
     this.#models = undefined
-    learnVehicles(now)
     learnWeapons(now)
-    props.learn(now)
+    props.learn(now, learnVehicles(now))
+    clothes.learnBodies(this.#options.peds)
+    clothes.learn(props.racks, (extension, name) => props.fileOf(extension, name))
+    clothes.build = parseGameBuild(this.engine.server.console.variables.find('sv_enforceGameBuild')?.value ?? '') ?? 0
     clips.forget()
     return maps
   }

@@ -34,6 +34,32 @@ void main() {
   normal = turn * facing;
   at = uv;
 }`
+/** Uma peça de roupa: cada ponto vai com até quatro ossos, uma matriz de 3 linhas por osso (figure.js). */
+const CARRIED = 53
+const WORN = `#version 300 es
+layout(location = 0) in vec3 point;
+layout(location = 1) in vec2 uv;
+layout(location = 2) in vec3 facing;
+layout(location = 3) in uvec4 carriers;
+layout(location = 4) in vec4 weights;
+uniform vec4 bones[${CARRIED * 3}];
+uniform mat3 turn;
+uniform mat3 camera;
+uniform vec3 place;
+uniform vec4 lens;
+out vec2 at;
+out vec3 normal;
+out vec3 ray;
+void main() {
+  vec4 rows[3] = vec4[3](vec4(0.0), vec4(0.0), vec4(0.0));
+  for (int i = 0; i < 4; i++) for (int row = 0; row < 3; row++) rows[row] += bones[int(carriers[i]) * 3 + row] * weights[i];
+  vec4 whole = vec4(point, 1.0);
+  ray = turn * vec3(dot(rows[0], whole), dot(rows[1], whole), dot(rows[2], whole)) + place;
+  vec3 seen = ray * camera;
+  gl_Position = vec4(seen.xy * lens.xy, seen.z * lens.z + lens.w, seen.z);
+  normal = turn * vec3(dot(rows[0].xyz, facing), dot(rows[1].xyz, facing), dot(rows[2].xyz, facing));
+  at = uv;
+}`
 const FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 at;
@@ -43,23 +69,42 @@ uniform sampler2D image;
 uniform float textured;
 uniform float cut;
 uniform float alpha;
+uniform vec4 bare;
+uniform vec3 tint;
+uniform vec3 skin;
+uniform float fair;
+uniform float gloss;
 out vec4 color;
 void main() {
-  // Sem textura, a cor de um objeto qualquer; no lugar de uma página, preto.
-  vec4 base = textured > 0.0 ? texture(image, at) : textured < 0.0 ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(0.66, 0.6, 0.52, 1.0);
+  // No lugar de uma página, preto.
+  vec4 base = textured > 0.0 ? texture(image, at) : textured < 0.0 ? vec4(0.0, 0.0, 0.0, 1.0) : bare;
   // As imagens dos scripts chegam já multiplicadas pela transparência.
   if (textured > 1.0) base.rgb /= max(base.a, 0.004);
   if (cut >= 0.0 && base.a < cut) discard;
+  // O tom da pele muda só o que tem cor de pele: numa bermuda, as pernas e não o pano.
+  float red = base.r / max(base.r + base.g + base.b, 0.004);
+  base.rgb *= mix(vec3(1.0), skin, smoothstep(fair, fair + 0.03, red) * (1.0 - smoothstep(0.54, 0.6, red)));
   // Uma grade sem a textura seria uma parede: um pixel sim, outro não, ela deixa ver atrás.
   if (textured == 0.0 && cut > 0.0 && mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) > 0.5) discard;
   // Sem normal no arquivo vale a da própria face. As duas faces de cada triângulo aparecem.
   vec3 n = dot(normal, normal) > 0.01 ? normalize(normal) : normalize(cross(dFdx(ray), dFdy(ray)));
   if (dot(n, ray) > 0.0) n = -n;
   float light = 0.62 + 0.3 * max(0.0, dot(n, normalize(vec3(0.45, -0.35, 0.8)))) + 0.12 * n.z;
-  float a = (cut >= 0.0 ? 1.0 : base.a) * alpha;
+  float a = cut >= 0.0 ? 1.0 : base.a;
+  vec3 lit = min(base.rgb * tint * light, 1.0);
+  if (gloss > 0.0) {
+    // A lataria e os vidros espelham o céu, mais ainda de lado, e o sol.
+    vec3 to = normalize(ray);
+    vec3 back = reflect(to, n);
+    float edge = (0.05 + 0.5 * pow(1.0 - abs(dot(n, to)), 4.0)) * smoothstep(-0.15, 0.5, back.z);
+    float sun = 0.5 * pow(max(0.0, dot(back, normalize(vec3(0.45, -0.35, 0.8)))), 60.0);
+    lit = min(mix(lit, vec3(0.8, 0.86, 0.9), edge) + sun, 1.0);
+    a = max(a, min(1.0, edge + sun));
+  }
+  a *= alpha;
   // A neblina do chão (hazeAt, em ground.js), que fecha onde as peças de mapa acabam.
   float haze = smoothstep(${HAZE}, length(ray));
-  color = vec4(mix(min(base.rgb * light, 1.0), vec3(200.0, 214.0, 224.0) / 255.0, haze) * a, a);
+  color = vec4(mix(lit, vec3(200.0, 214.0, 224.0) / 255.0, haze) * a, a);
 }`
 
 /** Só a profundidade: `DEEP` a passa para a tela, e com `limit` pinta o que está mais perto que ele. */
@@ -86,6 +131,11 @@ const SLICE = 3
 /** E quantos bytes, que a placa também leva tempo para receber. */
 const PORTION = 4 * 1024 * 1024
 
+/** O componente do tronco e dos braços (SLOTS, em sim/src/clothes.ts). */
+const ARMS = 3
+/** A cor de um objeto sem textura, e a de uma textura como ela é. */
+const [CLAY, WHITE] = [[0.66, 0.6, 0.52, 1], [1, 1, 1]]
+
 /** Quantas imagens dos scripts ficam na placa. */
 const KEPT = 32
 
@@ -103,6 +153,11 @@ const paints = new Map()
 let gl
 let program
 let uniforms
+/** Quem desenha as roupas, e os triângulos soltos do boneco de quem as veste, que mudam a cada quadro. */
+let dresser
+let loose
+/** O que a câmera vê, para os dois programas. */
+let view
 let formats
 let anisotropy
 /** Quem passa a profundidade das peças de mapa para a tela, e onde ela fica. */
@@ -145,13 +200,23 @@ function start() {
     return { program, uniforms: Object.fromEntries(names.map((name) => [name, context.getUniformLocation(program, name)])) }
   }
   try {
-    ;({ program, uniforms } = linked(VERTEX, FRAGMENT, ['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha']))
+    const names = ['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha', 'bare', 'tint', 'skin', 'fair', 'gloss']
+    ;({ program, uniforms } = linked(VERTEX, FRAGMENT, names))
+    dresser = linked(WORN, FRAGMENT, [...names, 'bones'])
+    loose = { array: context.createVertexArray(), buffer: context.createBuffer() }
+    context.bindVertexArray(loose.array)
+    context.bindBuffer(context.ARRAY_BUFFER, loose.buffer)
+    context.vertexAttribPointer(0, 3, context.FLOAT, false, 0, 0)
+    context.enableVertexAttribArray(0)
+    context.bindVertexArray(null)
     cover = linked(COVER, DEEP, ['limit'])
   } catch (error) {
     console.error(error)
     return null
   }
   context.useProgram(program)
+  // Só as peças de roupa trazem pele.
+  context.uniform3fv(uniforms.skin, WHITE)
   const s3tc = context.getExtension('WEBGL_compressed_texture_s3tc')
   const bptc = context.getExtension('EXT_texture_compression_bptc')
   formats = { dxt1: s3tc?.COMPRESSED_RGBA_S3TC_DXT1_EXT, dxt3: s3tc?.COMPRESSED_RGBA_S3TC_DXT3_EXT, dxt5: s3tc?.COMPRESSED_RGBA_S3TC_DXT5_EXT, bc7: bptc?.COMPRESSED_RGBA_BPTC_UNORM_EXT }
@@ -351,7 +416,7 @@ async function fetchShape(model, shape, arrived, plain) {
   // Enquanto chega, a placa pode sumir.
   const wanted = () => shapes.get(model) === shape && gl
   try {
-    const data = await load(`prop/${model}`)
+    const data = await load(model.startsWith('wear/') ? model.split('/').map(encodeURIComponent).join('/') : `prop/${model}`)
     if (data === undefined) shape.state = 'missing'
     else await pour(data.byteLength, () => wanted() && upload(shape, data))
     if (!wanted() || data === undefined) return
@@ -403,8 +468,10 @@ function painted({ format, width, height, levels }, bytes) {
 }
 
 function upload(shape, data) {
-  const { head: { dicts, parts }, piece } = opened(data)
+  const { head: { dicts, parts, ...worn }, piece } = opened(data)
   shape.dicts = dicts
+  // De uma peça de roupa: o componente, o corpo para que foi feita, as mangas e a sola.
+  Object.assign(shape, worn)
   const used = new Map()
   for (const { paint: key, weight = 0 } of parts) {
     if (key === undefined || used.has(key)) continue
@@ -414,8 +481,9 @@ function upload(shape, data) {
     used.set(key, paint)
   }
   shape.paints = [...used.values()]
-  shape.bytes = parts.reduce((sum, { points, indices }) => sum + points[1] + indices[1], 0)
-  shape.parts = parts.map(({ name, points, indices, paint, blend }) => {
+  shape.faces = parts.reduce((sum, { indices, places }) => sum + (indices[1] / 6) * (places?.length ?? 1), 0)
+  shape.bytes = parts.reduce((sum, { points, indices, bones }) => sum + points[1] + indices[1] + (bones?.[1] ?? 0), 0)
+  shape.parts = parts.map(({ name, points, indices, bones, paint, ...look }) => {
     const array = gl.createVertexArray()
     gl.bindVertexArray(array)
     const buffers = [gl.createBuffer(), gl.createBuffer()]
@@ -427,8 +495,16 @@ function upload(shape, data) {
     gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 12)
     gl.vertexAttribPointer(2, 3, gl.BYTE, true, 24, 20)
     for (const at of [0, 1, 2]) gl.enableVertexAttribArray(at)
+    if (bones !== undefined) {
+      buffers.push(gl.createBuffer())
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffers[2])
+      gl.bufferData(gl.ARRAY_BUFFER, piece(bones), gl.STATIC_DRAW)
+      gl.vertexAttribIPointer(3, 4, gl.UNSIGNED_BYTE, 8, 0)
+      gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 8, 4)
+      for (const at of [3, 4]) gl.enableVertexAttribArray(at)
+    }
     gl.bindVertexArray(null)
-    return { name, array, buffers, count: indices[1] / 2, paint: used.get(paint), blend }
+    return { name, array, buffers, count: indices[1] / 2, paint: used.get(paint), ...look }
   })
 }
 
@@ -484,9 +560,15 @@ function aim(camera, zoom, width, height) {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
   const c = camera.m
   // A placa guarda por colunas: direita, cima e frente.
-  gl.uniformMatrix3fv(uniforms.camera, false, [c[0], c[3], c[6], c[2], c[5], c[8], c[1], c[4], c[7]])
   const span = FARTHEST - NEAREST
-  gl.uniform4f(uniforms.lens, (2 * zoom) / width, (2 * zoom) / height, (FARTHEST + NEAREST) / span, (-2 * FARTHEST * NEAREST) / span)
+  view = { camera: [c[0], c[3], c[6], c[2], c[5], c[8], c[1], c[4], c[7]], lens: [(2 * zoom) / width, (2 * zoom) / height, (FARTHEST + NEAREST) / span, (-2 * FARTHEST * NEAREST) / span] }
+  look(uniforms)
+}
+
+/** Diz ao programa em uso o que a câmera vê. */
+function look({ camera, lens }) {
+  gl.uniformMatrix3fv(camera, false, view.camera)
+  gl.uniform4fv(lens, view.lens)
 }
 
 function forgetDepth() {
@@ -496,19 +578,32 @@ function forgetDepth() {
   deep = undefined
 }
 
+/** Onde fica no mundo uma peça que está em `place` (a rotação, por linhas, e o lugar) dentro de um objeto. */
+function within({ x, y, z, m }, place) {
+  const [px, py, pz] = place.slice(9)
+  const at = (row) => m[row] * px + m[row + 1] * py + m[row + 2] * pz
+  const turn = [0, 3, 6].flatMap((row) => [0, 1, 2].map((column) => m[row] * place[column] + m[row + 1] * place[column + 3] + m[row + 2] * place[column + 6]))
+  return { x: x + at(0), y: y + at(3), z: z + at(6), m: turn }
+}
+
 /** Desenha as partes sólidas ou as de vidro. Peças seguidas do mesmo modelo aproveitam o que já está na placa. */
 function drawParts(list, camera, swaps, arrived, glass) {
   let bound
   for (let i = 0; i < list.length; ) {
-    const { shape, alpha, plain } = list[i]
+    const { shape, alpha, plain, coats } = list[i]
     let end = i + 1
-    while (end < list.length && list[end].shape === shape && list[end].alpha === alpha) end++
+    while (end < list.length && list[end].shape === shape && list[end].alpha === alpha && list[end].coats === coats) end++
     for (const part of shape.parts) {
-      const { array, count, blend } = part
+      const { array, count, blend, bare = CLAY, tint = WHITE, coat, gloss = false, places } = part
       if ((blend === 'glass' || alpha < 1) !== glass) continue
       const swap = swaps.length === 0 ? undefined : swapOf(swaps, shape, part)
       const placed = swap === undefined || isDui(swap) ? undefined : uploadedOf(swap, arrived)
       const texture = isDui(swap) || plain ? undefined : (placed ?? part.paint?.texture)
+      if (texture === undefined && bare[3] === 0 && !isDui(swap)) continue
+      const color = coats?.[coat - 1]
+      gl.uniform4fv(uniforms.bare, bare)
+      gl.uniform3fv(uniforms.tint, color?.map((value) => value / 255) ?? tint)
+      gl.uniform1f(uniforms.gloss, gloss ? 1 : 0)
       gl.uniform1f(uniforms.alpha, alpha)
       gl.uniform1f(uniforms.textured, isDui(swap) ? -1 : placed ? 2 : texture ? 1 : 0)
       gl.uniform1f(uniforms.cut, blend === 'glass' ? -1 : blend === 'cutout' ? 0.5 : 0)
@@ -517,24 +612,92 @@ function drawParts(list, camera, swaps, arrived, glass) {
       bound = placed === undefined ? texture : undefined
       gl.bindVertexArray(array)
       for (let k = i; k < end; k++) {
-        const { x, y, z, m } = list[k]
-        gl.uniformMatrix3fv(uniforms.turn, true, m)
-        gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)
-        gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0)
+        for (const { x, y, z, m } of places?.map((place) => within(list[k], place)) ?? [list[k]]) {
+          gl.uniformMatrix3fv(uniforms.turn, true, m)
+          gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)
+          gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0)
+        }
       }
     }
     i = end
   }
 }
 
+/** Os peds com peças de verdade: o que sobra do boneco e o que ele segura, em triângulos soltos, e as peças, que os ossos levam. */
+function drawWorn(list, camera, glass) {
+  const plain = ({ textured, cut, tint, gloss, alpha }, opacity) => {
+    gl.uniform1f(textured, 0)
+    gl.uniform1f(cut, 0)
+    gl.uniform3fv(tint, WHITE)
+    gl.uniform1f(gloss, 0)
+    gl.uniform1f(alpha, opacity)
+  }
+  const stand = ({ turn, place }, { x, y, z, m }) => {
+    gl.uniformMatrix3fv(turn, true, m)
+    gl.uniform3f(place, x - camera.x, y - camera.y, z - camera.z)
+  }
+  for (const ped of list) {
+    if (ped.alpha < 1 !== glass) continue
+    plain(uniforms, ped.alpha)
+    stand(uniforms, ped)
+    gl.bindVertexArray(loose.array)
+    gl.bindBuffer(gl.ARRAY_BUFFER, loose.buffer)
+    // Sem a normal no arquivo, vale a da face: o boneco segue de poucas faces lisas.
+    gl.vertexAttrib3f(2, 0, 0, 0)
+    for (const { color, points } of ped.figure.solids) {
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(points), gl.STREAM_DRAW)
+      gl.uniform4f(uniforms.bare, ...color, 1)
+      gl.drawArrays(gl.TRIANGLES, 0, points.length / 3)
+    }
+  }
+  gl.useProgram(dresser.program)
+  look(dresser.uniforms)
+  const dressed = (ped) => {
+    plain(dresser.uniforms, ped.alpha)
+    stand(dresser.uniforms, ped)
+    gl.uniform4fv(dresser.uniforms.bones, ped.figure.bones)
+    for (const { array, count, blend, paint, skin, slot, color } of ped.pieces.flatMap(({ parts, skin = WHITE, slot, color }) => (color ? parts.filter(({ blend }) => blend !== 'glass').map((part) => ({ ...part, blend: 'solid' })) : parts).map((part) => ({ ...part, skin, slot, color })))) {
+      // O cabelo é de tiras com fios finos: o miolo deles vai com o que é sólido, e as beiras, com o que é de vidro.
+      const strands = blend === 'cutout' && ped.alpha === 1
+      if (!strands && (blend === 'glass' || ped.alpha < 1) !== glass) continue
+      gl.uniform4fv(dresser.uniforms.bare, color ? [...color, 1] : CLAY)
+      gl.uniform3fv(dresser.uniforms.skin, color ? WHITE : skin)
+      // O tronco e os braços são quase só pele; nas outras peças, um pano bege fica de fora.
+      gl.uniform1f(dresser.uniforms.fair, slot === ARMS ? 0.34 : 0.365)
+      gl.uniform1f(dresser.uniforms.textured, paint?.texture && !color ? 1 : 0)
+      gl.uniform1f(dresser.uniforms.cut, blend === 'glass' || (strands && glass) ? -1 : strands ? 0.75 : blend === 'cutout' ? 0.5 : 0)
+      gl.bindTexture(gl.TEXTURE_2D, paint?.texture ?? null)
+      gl.bindVertexArray(array)
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0)
+    }
+  }
+  for (const ped of list) {
+    if (glass && ped.alpha < 1) {
+      // De quem está transparente só se vê o que está na frente: sem isto, apareceria a boca por dentro da cabeça.
+      gl.colorMask(false, false, false, false)
+      gl.depthMask(true)
+      dressed(ped)
+      gl.colorMask(true, true, true, true)
+      gl.depthMask(false)
+      gl.depthFunc(gl.LEQUAL)
+    }
+    dressed(ped)
+    gl.depthFunc(gl.LESS)
+  }
+  gl.useProgram(program)
+}
+
 /** O que é sólido primeiro; o vidro por último, sem esconder o que está atrás dele. */
 function drawAll(list, camera, swaps, arrived) {
-  gl.disable(gl.BLEND)
-  gl.depthMask(true)
-  drawParts(list, camera, swaps, arrived, false)
-  gl.enable(gl.BLEND)
-  gl.depthMask(false)
-  drawParts(list, camera, swaps, arrived, true)
+  const peds = list.filter(({ figure }) => figure)
+  const props = peds.length === 0 ? list : list.filter(({ figure }) => !figure)
+  for (const glass of [false, true]) {
+    if (glass) gl.enable(gl.BLEND)
+    else gl.disable(gl.BLEND)
+    gl.depthMask(!glass)
+    drawParts(props, camera, swaps, arrived, glass)
+    if (peds.length > 0) drawWorn(peds, camera, glass)
+  }
 }
 
 /** Passa a profundidade das peças de mapa para a tela à parte; com `limit`, pinta também o que está mais perto que ele. */
@@ -555,7 +718,7 @@ function spread(limit) {
 
 /**
  * Desenha objetos que já têm forma, os mais perto por cima, e devolve a tela à parte, transparente no resto.
- * @param {{ x: number, y: number, z: number, m: readonly number[], alpha: number, shape: Shape }[]} list
+ * @param {{ x: number, y: number, z: number, m: readonly number[], alpha: number, shape: Shape, coats?: number[][] }[]} list `coats` são as cores de um veículo
  * @param {{ x: number, y: number, z: number, m: readonly number[] }} camera
  * @param {number} zoom pixels da tela por metro a um metro da câmera
  * @param {Swap[]} swaps
@@ -613,7 +776,7 @@ export function frontOf(far, [left, top, width, height]) {
  * nenhuma está coberta.
  */
 export function drawHoles(list, camera, swaps) {
-  const covered = list.flatMap((prop) => prop.shape.parts.filter((part) => isDui(swapOf(swaps, prop.shape, part))).map((part) => ({ ...prop, part })))
+  const covered = list.flatMap((prop) => prop.figure ? [] : prop.shape.parts.filter((part) => isDui(swapOf(swaps, prop.shape, part))).map((part) => ({ ...prop, part })))
   if (covered.length === 0) return undefined
   // A profundidade fica: o que está na frente delas continua na frente.
   gl.clear(gl.COLOR_BUFFER_BIT)
@@ -623,6 +786,7 @@ export function drawHoles(list, camera, swaps) {
   gl.uniform1f(uniforms.alpha, 1)
   gl.uniform1f(uniforms.textured, -1)
   gl.uniform1f(uniforms.cut, -1)
+  gl.uniform1f(uniforms.gloss, 0)
   for (const { x, y, z, m, part } of covered) {
     gl.uniformMatrix3fv(uniforms.turn, true, m)
     gl.uniform3f(uniforms.place, x - camera.x, y - camera.y, z - camera.z)

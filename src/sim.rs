@@ -172,6 +172,7 @@ impl Simulator {
             "createTables": cfg.sim.create_tables,
             "identifiers": cfg.identifiers(),
             "map": cfg.sim.map,
+            "peds": cfg.sim.peds.clone().or_else(|| Some(crate::agents::home_dir()?.join(".fxpilot").join("peds"))),
             "bridge": bridge,
             "token": cfg.token()?,
             "listen": cfg.sim.listen,

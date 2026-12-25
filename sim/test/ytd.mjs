@@ -2,7 +2,7 @@
 import { deflateRawSync } from 'node:zlib'
 
 /** `alpha(x, y)` diz a transparência, de 0 a 255, de cada bloco de 4 x 4 pontos. */
-export function ytd(name, width, height, alpha) {
+export function ytd(name, width, height, alpha, color = 0) {
   // Uma página de 8 KB para a seção virtual e as que os pontos pedirem.
   const data = Buffer.alloc(0x2000 + Math.ceil((width * height) / 0x2000) * 0x2000)
   const at = (offset) => 0x5000_0000 + offset
@@ -17,7 +17,12 @@ export function ytd(name, width, height, alpha) {
   data.write('DXT5', 0x258, 'latin1')
   data.writeUInt32LE(0x6000_0000, 0x270)
   for (let y = 0; y < height / 4; y++) {
-    for (let x = 0; x < width / 4; x++) data.fill(alpha(x, y), 0x2000 + (y * (width / 4) + x) * 16, 0x2000 + (y * (width / 4) + x) * 16 + 2)
+    for (let x = 0; x < width / 4; x++) {
+      const block = 0x2000 + (y * (width / 4) + x) * 16
+      data.fill(alpha(x, y), block, block + 2)
+      data.writeUInt16LE(color, block + 8)
+      data.writeUInt16LE(color, block + 10)
+    }
   }
   const head = Buffer.alloc(16)
   head.write('RSC7', 0, 'latin1')
