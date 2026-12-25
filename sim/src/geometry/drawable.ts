@@ -321,8 +321,8 @@ export function embeddedIn(rsc: Rsc, at: number): number | undefined {
   return group === undefined ? undefined : rsc.pointer(group + 8)
 }
 
-const FORMATS: Record<number, readonly [Texture['format'] | 'ati1', bytesPerBlock: number]> = {
-  0x31545844: ['dxt1', 8], 0x33545844: ['dxt3', 16], 0x35545844: ['dxt5', 16], 0x20374342: ['bc7', 16], 0x31495441: ['ati1', 8], 21: ['bgra', 4],
+const FORMATS: Record<number, readonly [Texture['format'] | 'ati1' | 'a8', bytesPerBlock: number]> = {
+  0x31545844: ['dxt1', 8], 0x33545844: ['dxt3', 16], 0x35545844: ['dxt5', 16], 0x20374342: ['bc7', 16], 0x31495441: ['ati1', 8], 21: ['bgra', 4], 28: ['a8', 1],
 }
 
 /** Uma versão de uma textura ATI1, que só tem claro e escuro, em BGRA: a placa não a lê comprimida. */
@@ -343,6 +343,13 @@ function gray(blocks: Uint8Array, width: number, height: number): Uint8Array {
       out[(y * width + x) * 4 + 3] = 255
     }
   }
+  return out
+}
+
+/** Uma versão de uma textura A8, que só diz quanto cada ponto cobre, em BGRA: a cor é preta, como a placa a lê no jogo. */
+function cover(alphas: Uint8Array): Uint8Array {
+  const out = new Uint8Array(alphas.length * 4)
+  for (let i = 0; i < alphas.length; i++) out[i * 4 + 3] = alphas[i]!
   return out
 }
 
@@ -370,7 +377,7 @@ export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>, la
     let data = rsc.pointer(texture! + 0x70)
     if (format === undefined || data === undefined) continue
     let [width, height] = [rsc.u16(texture! + 0x50), rsc.u16(texture! + 0x52)]
-    const size = (width: number, height: number) => (format[0] === 'bgra' ? width * height * 4 : Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * format[1])
+    const size = (width: number, height: number) => (format[0] === 'bgra' || format[0] === 'a8' ? width * height * format[1] : Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * format[1])
     // Cada versão tem metade do lado da anterior e vem logo depois dela.
     let left = rsc.u8(texture! + 0x5d)
     for (; left > 1 && Math.max(width, height) > largest; left--) {
@@ -389,12 +396,15 @@ export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>, la
         bytes = longer
       }
     }
-    if (format[0] !== 'ati1') {
+    if (format[0] !== 'ati1' && format[0] !== 'a8') {
       found.push({ name, format: format[0], width, height, levels, data: bytes })
       continue
     }
     const shades: Uint8Array[] = []
-    for (let [level, from, w, h] = [0, 0, width, height]; level < levels; level++, from += size(w, h), [w, h] = [Math.max(1, w >> 1), Math.max(1, h >> 1)]) shades.push(gray(bytes.subarray(from, from + size(w, h)), w, h))
+    for (let [level, from, w, h] = [0, 0, width, height]; level < levels; level++, from += size(w, h), [w, h] = [Math.max(1, w >> 1), Math.max(1, h >> 1)]) {
+      const one = bytes.subarray(from, from + size(w, h))
+      shades.push(format[0] === 'a8' ? cover(one) : gray(one, w, h))
+    }
     found.push({ name, format: 'bgra', width, height, levels, data: Buffer.concat(shades) })
   }
   return found

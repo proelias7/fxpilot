@@ -192,6 +192,21 @@ test('as peças dos pacotes do jogo, exportadas cada um numa pasta, vêm depois 
   assert.equal(where(SHIRT, 6), 'mp_m_freemode_01_mp_m_luxe/jbib_000_u.ydd')
 })
 
+test('os pacotes do jogo são numerados na ordem do setup2.xml deles, e não na de lançamento', () => {
+  const folder = join(root, 'peds-ordem')
+  const put = (path: string) => {
+    mkdirSync(join(folder, path, '..'), { recursive: true })
+    writeFileSync(join(folder, path), cloth(1))
+  }
+  put('mp_m_freemode_01/jbib_000_u.ydd')
+  const packs = ['mpbeach', 'mpchristmas', 'mpbusiness', 'mpchristmas2', 'mpheist', 'mpreplay', 'mpvalentines2', 'mplowrider2', 'mpbiker', 'mpimportexport', 'mpsum2_g9ec', 'mpchristmas3']
+  for (const pack of packs) put(`dlc/${pack}/mp_m_freemode_01_${pack}/jbib_000_u.ydd`)
+  const clothes = wardrobe([loja])
+  clothes.learnBodies(folder)
+  const packOf = (drawable: number) => clothes.order(clothes.wornBy(MALE, wearing(SHIRT, drawable)).worn.find(({ slot }) => slot === SHIRT)!.shape)!.file.split(/[\\/]/).at(-3)
+  assert.deepEqual(packs.map((_, i) => packOf(i + 1)), packs)
+})
+
 test('a peça chega à tela com os ossos que levam cada ponto e a textura que o ped escolheu', () => {
   const clothes = wardrobe([loja])
   const [{ shape }] = clothes.wornBy(MALE, wearing(SHIRT, 534, 1)).worn as [{ shape: string }]

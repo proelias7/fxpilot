@@ -62,14 +62,14 @@ const BASE: Readonly<Record<number, Readonly<Record<string, Readonly<Record<numb
 }
 
 /**
- * Os pacotes do jogo na ordem em que saíram, que é a dos números das peças deles. O usuário exporta cada um para uma pasta com o nome dele,
- * porque os arquivos se chamam igual em todos.
+ * Os pacotes do jogo na ordem dos números das peças deles: a do `order` do setup2.xml de cada um, que não é a do dlclist.xml. O usuário
+ * exporta cada um para uma pasta com o nome dele, porque os arquivos se chamam igual em todos.
  */
 const RELEASED = [
-  'mpbeach', 'mpbusiness', 'mpchristmas', 'mpvalentines', 'mpbusiness2', 'mphipster', 'mpindependence', 'mppilot', 'mplts', 'mpchristmas2', 'mpheist', 'mpluxe', 'mpluxe2', 'mplowrider',
-  'mphalloween', 'mpapartment', 'mpxmas_604490', 'mplowrider2', 'mpjanuary2016', 'mpvalentines2', 'mpexecutive', 'mpstunt', 'mpbiker', 'mpimportexport', 'mpspecialraces', 'mpgunrunning',
-  'mpairraces', 'mpsmuggler', 'mpchristmas2017', 'mpassault', 'mpbattle', 'mpchristmas2018', 'mpvinewood', 'mpheist3', 'mpsum', 'mpheist4', 'mptuner', 'mpsecurity', 'mpg9ec', 'mpsum2',
-  'mpchristmas3', 'mp2023_01', 'mp2023_02',
+  'mpbeach', 'mpchristmas', 'mpvalentines', 'mpbusiness', 'mpbusiness2', 'mphipster', 'mpindependence', 'mppilot', 'mplts', 'mpchristmas2', 'mpheist', 'mpluxe', 'mpluxe2', 'mpreplay',
+  'mplowrider', 'mphalloween', 'mpapartment', 'mpxmas_604490', 'mpjanuary2016', 'mpvalentines2', 'mplowrider2', 'mpexecutive', 'mpstunt', 'mpbiker', 'mpimportexport', 'mpspecialraces',
+  'mpgunrunning', 'mpairraces', 'mpsmuggler', 'mpchristmas2017', 'mpassault', 'mpbattle', 'mpchristmas2018', 'mpvinewood', 'mpheist3', 'mpsum', 'mpheist4', 'mptuner', 'mpsecurity',
+  'mpg9ec', 'mpsum2', 'mpsum2_g9ec', 'mpchristmas3', 'mp2023_01', 'mp2023_02', 'mp2024_01', 'mp2024_02', 'mp2025_01', 'mp2025_02', 'mp2026_01',
 ]
 
 /** As peças de um pacote do jogo para um dos dois corpos: uma pasta só delas. São dezenas de milhares de arquivos: guarda-se só quantas há, e os nomes, quando alguém veste uma. */
