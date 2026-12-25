@@ -5,6 +5,7 @@ import GameSlot from "./GameSlot";
 import { Icon, IconName, Tool } from "./Icon";
 import LogPane from "./LogPane";
 import PerfPane, { usePerf } from "./PerfPane";
+import Settings from "./Settings";
 import SimSlot from "./SimSlot";
 import Stage, { Divider } from "./Stage";
 import UpdateBar from "./Update";
@@ -90,15 +91,24 @@ type RowProps = {
   onRun: (action: Action) => void;
   /** Jogador criado no emulador: ao sair, sai também da lista. */
   removable?: boolean;
-  /** Clicar no nome mostra só ele no preview, ou volta a mostrar todos. */
+  /** Os botões da linha estão à vista, embaixo do ícone. */
+  open: boolean;
+  onToggle: () => void;
+  /** Mostra só ele no preview, ou volta a mostrar todos. */
   onExpand?: () => void;
   expanded?: boolean;
   /** Botões a mais, antes dos de iniciar e parar. */
   children?: ReactNode;
 };
 
-/** Uma linha da lateral: o estado está no ícone, e por extenso na dica. */
-function ProcRow({ label, icon, player, state = "unknown", up, external, busy, startDisabled, removable, onExpand, expanded, onRun, children }: RowProps) {
+/** Um ícone da lateral: o estado está nele, e por extenso na dica. Os botões abrem embaixo, na própria coluna: por cima
+    do preview, a janela encaixada nele os cobriria. */
+function ProcRow({ label, icon, player, state = "unknown", up, external, busy, startDisabled, removable, open, onToggle, onExpand, expanded, onRun, children }: RowProps) {
+  const rowRef = useRef<HTMLLIElement>(null);
+  // Numa lateral baixa, os botões podem abrir fora da vista.
+  useEffect(() => {
+    if (open) rowRef.current!.scrollIntoView({ block: "nearest" });
+  }, [open]);
   const action = (a: Action, disabled = busy) => {
     const removes = a === "stop" && removable;
     return (
@@ -107,29 +117,37 @@ function ProcRow({ label, icon, player, state = "unknown", up, external, busy, s
       </Tool>
     );
   };
-  const id = (
-    <>
-      <span className="proc-icon">
-        <Icon name={icon} />
-      </span>
-      <span className="proc-name">{label}</span>
-      <span className="sr-only">{state}</span>
-    </>
-  );
   return (
-    <li className="proc" data-up={up || undefined} data-external={external || undefined} data-player={player}>
-      {onExpand ? (
-        <button className="proc-id" aria-pressed={expanded} onClick={onExpand} title={`${label}: ${state}. ${expanded ? "Show all players" : "Click to expand it"}`}>
-          {id}
-        </button>
-      ) : (
-        <span className="proc-id" title={`${label}: ${state}`}>
-          {id}
+    <li
+      ref={rowRef}
+      className="proc"
+      data-up={up || undefined}
+      data-external={external || undefined}
+      data-player={player}
+      data-full={expanded || undefined}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !open) return;
+        rowRef.current!.querySelector("button")!.focus();
+        onToggle();
+      }}
+    >
+      <button className="proc-id" aria-expanded={open} aria-label={`${label}: ${state}`} title={`${label}: ${state}. Click to ${open ? "hide" : "show"} its buttons`} onClick={onToggle}>
+        <span className="proc-icon">
+          <Icon name={icon} />
         </span>
+      </button>
+      {open && (
+        <div className="proc-tools" role="group" aria-label={label}>
+          {children}
+          {onExpand && (
+            <Tool label={expanded ? "Show all players" : `Expand ${label}`} onClick={onExpand}>
+              <Icon name={expanded ? "shrink" : "expand"} />
+            </Tool>
+          )}
+          {up && action("restart")}
+          {up ? action("stop") : action("start", busy || state === "unknown" || !!startDisabled)}
+        </div>
       )}
-      {children}
-      {up && action("restart")}
-      {up ? action("stop") : action("start", busy || state === "unknown" || !!startDisabled)}
     </li>
   );
 }
@@ -155,6 +173,7 @@ export default function App() {
   const [textures, setTextures] = useState(() => localStorage.getItem("simTextures") !== "off");
   useEffect(() => localStorage.setItem("simTextures", textures ? "on" : "off"), [textures]);
   // Os jogadores do emulador com o som desligado. Fica lembrado, mesmo de quem sai e volta.
+  const [settings, setSettings] = useState(false);
   const [muted, setMuted] = useState(() => ([1, 2, 3, 4] as Player[]).filter((n) => (localStorage.getItem("mutedPlayers") ?? "").includes(String(n))));
   useEffect(() => localStorage.setItem("mutedPlayers", muted.join()), [muted]);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
@@ -181,12 +200,9 @@ export default function App() {
   const [share, setShare] = useState(() => Number(localStorage.getItem("logsShare")) || 0.5);
   useEffect(() => localStorage.setItem("logsShare", String(share)), [share]);
 
-  // Lateral recolhida: só os ícones, e o preview fica com o resto da largura.
-  const [sideOpen, setSideOpen] = useState(() => localStorage.getItem("sideOpen") !== "0");
-  const toggleSide = () => {
-    localStorage.setItem("sideOpen", sideOpen ? "0" : "1");
-    setSideOpen(!sideOpen);
-  };
+  // O ícone da lateral com os botões à vista: um por vez.
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const row = (id: string) => ({ open: openRow === id, onToggle: () => setOpenRow((now) => (now === id ? null : id)) });
 
   const [dock, setDock] = useState<Dock>(() => DOCKS.find((d) => d.id === localStorage.getItem("logsDock"))?.id ?? "bottom");
   const edge: Edge = dock === "bottom" ? "bottom" : "side";
@@ -542,9 +558,6 @@ export default function App() {
     >
       {/* De quem é a janela toda: o modo à esquerda e, longe dele, o que age em tudo de uma vez. */}
       <header className="topbar">
-        <Tool label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} expanded={sideOpen} onClick={toggleSide}>
-          <Icon name="sidebar" />
-        </Tool>
         <div className="modes" role="group" aria-label="Mode">
           {MODES.map((m) => {
             // O que ficou rodando no outro modo não pode sumir de vista.
@@ -568,6 +581,9 @@ export default function App() {
           <Icon name="draw" />
           Draw
         </button>
+        <Tool label="Settings" hint="what applies to every player, like the FPS limit" pressed={settings} onClick={() => setSettings(!settings)}>
+          <Icon name="settings" />
+        </Tool>
         <div className="tools" role="group" aria-label="Everything">
           {/* Um botão só: parado, inicia; rodando, para. O segundo clique de um clique duplo não desfaz o primeiro. */}
           <button
@@ -586,6 +602,7 @@ export default function App() {
         </div>
       </header>
 
+      {settings && <Settings fps={fps} onFps={setFps} textures={textures} onTextures={setTextures} onClose={() => setSettings(false)} />}
       <UpdateBar status={status} />
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
@@ -604,14 +621,15 @@ export default function App() {
 
       {/* Estados e preview do game de um lado da divisória; os logs do outro, embaixo ou numa das laterais. */}
       <div className="workspace" ref={workspaceRef}>
-        <aside className="side" aria-label="Processes" data-collapsed={sideOpen ? undefined : ""}>
+        <aside className="side" aria-label="Processes">
           <ul className="procs">
             {emulated ? (
               <>
-                <ProcRow label="Server" icon="server" state={!known ? undefined : simUp ? "emulated" : "stopped"} up={simUp} busy={busy !== null} onRun={(a) => runSim("server", a)} />
+                <ProcRow {...row("sim")} label="Server" icon="server" state={!known ? undefined : simUp ? "emulated" : "stopped"} up={simUp} busy={busy !== null} onRun={(a) => runSim("server", a)} />
                 {roster.map((n) => (
                   <ProcRow
                     key={n}
+                    {...row(`player${n}`)}
                     label={`Player ${n}`}
                     icon="player"
                     player={n}
@@ -628,7 +646,6 @@ export default function App() {
                   <li>
                     <button className="side-row" disabled={busy !== null || !known} onClick={() => runSim(free, "start")} title="Add player: a new account joins the emulator" aria-label="Add player">
                       <Icon name="add" />
-                      {sideOpen && "Add player"}
                     </button>
                   </li>
                 )}
@@ -642,7 +659,7 @@ export default function App() {
                 // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
                 const waitsPlayer1 = id === "client2" && !player1Up;
                 return (
-                  <ProcRow key={id} label={label} icon={icon} player={player} state={state} up={p?.running ?? false} external={external} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)}>
+                  <ProcRow key={id} {...row(id)} label={label} icon={icon} player={player} state={state} up={p?.running ?? false} external={external} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)}>
                     {id === "db" && p?.running && (
                       <Tool label="Open database" hint="HeidiSQL, already connected to the server database" onClick={openEditor}>
                         <Icon name="table" />
@@ -670,9 +687,7 @@ export default function App() {
                       expanded={full === n}
                       onExpand={expand}
                       fps={fps}
-                      onFps={setFps}
                       textures={textures}
-                      onTextures={setTextures}
                       muted={muted.includes(n)}
                       onMute={(on) => setMuted((all) => (on ? [...all, n] : all.filter((m) => m !== n)))}
                       onSelect={onSelect}
