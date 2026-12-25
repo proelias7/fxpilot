@@ -12,7 +12,7 @@ const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /**
  * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean, inside?: boolean }} Place
- * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number, worn?: { slot: number, shape: string }[], whole?: boolean,
+ * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number, worn?: { slot: number, shape: string }[], whole?: boolean, topless?: boolean,
  *   weapon?: { group: string, model: string }, aim?: number, reloading?: boolean, shot?: number, struck?: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], base: number, shape: string, bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, coats: number[][], doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene

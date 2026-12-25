@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 
 import type { PedAppearance } from '../engine/src/core/engine/world/appearance.ts'
-import { Clothes } from '../src/clothes.ts'
+import { bodiesIn, Clothes } from '../src/clothes.ts'
 import { joaat } from '../src/geometry/meta.ts'
 import { Props } from '../src/props.ts'
 import { readPaint, readWorn } from '../src/shapes.ts'
@@ -48,6 +48,21 @@ const wardrobe = (folders: string[], build = 3095) => {
   clothes.build = build
   return clothes
 }
+/** Os corpos exportados do jogo, como o OpenIV os extrai. */
+const peds = join(root, 'peds')
+mkdirSync(join(peds, 'mp_m_freemode_01'), { recursive: true })
+mkdirSync(join(peds, 'mp_m_freemode_01_mp_m_outra_dlc'))
+for (const [file, bytes] of Object.entries({
+  'mp_m_freemode_01/head_000_r.ydd': cloth(7),
+  'mp_m_freemode_01/head_002_r.ydd': cloth(8),
+  'mp_m_freemode_01/head_diff_000_a_whi.ytd': ytd('clara', 8, 8, () => 255),
+  'mp_m_freemode_01/head_diff_002_a_bla.ytd': ytd('escura', 8, 8, () => 255),
+  'mp_m_freemode_01/uppr_000_r.ydd': cloth(9),
+  'mp_m_freemode_01/uppr_diff_000_a_bla.ytd': ytd('braco_escuro', 8, 8, () => 255),
+  'mp_m_freemode_01/uppr_diff_000_a_whi.ytd': ytd('braco_claro', 8, 8, () => 255),
+  'mp_m_freemode_01/jbib_015_u.ydd': cloth(10),
+  'mp_m_freemode_01_mp_m_outra_dlc/jbib_000_u.ydd': cloth(11),
+})) writeFileSync(join(peds, file), bytes)
 const wearing = (slot: number, drawable: number, texture = 0) => ({ components: new Map([[slot, [drawable, texture, 0]]]) }) as unknown as PedAppearance
 const fileOf = (clothes: Clothes, model: number, slot: number, drawable: number) => {
   const worn = clothes.wornBy(model, wearing(slot, drawable)).find((piece) => piece.slot === slot)
@@ -83,6 +98,27 @@ test('um ped de uma resource só tem as peças dela, e sem a resource iniciada n
   const clothes = wardrobe([mel])
   assert.deepEqual([fileOf(clothes, joaat('mel'), SHIRT, 2), clothes.drawablesOf(joaat('mel'), SHIRT), clothes.isFreemode(joaat('mel')), clothes.isFreemode(MALE)], ['mel^jbib_002_u.ydd', 3, false, true])
   for (const model of [joaat('mel'), MALE]) assert.deepEqual(wardrobe([]).wornBy(model, wearing(SHIRT, 2)), [])
+})
+
+test('com o corpo exportado do jogo, o player tem a cabeça e a pele que o script escolheu', () => {
+  const clothes = wardrobe([loja])
+  clothes.learnBodies(peds)
+  const painted = (headBlend: number[]) => clothes.wornBy(MALE, { components: new Map(), headBlend } as unknown as PedAppearance).map(({ slot, shape }) => {
+    const { file, ytd: texture } = clothes.order(shape)!
+    return [slot, ...[file, texture!].map((path) => path.split(/[\\/]/).at(-1))]
+  })
+  assert.deepEqual(painted([0, 0, 0, 0, 0, 0, 0, 0, 0]), [[0, 'head_000_r.ydd', 'head_diff_000_a_whi.ytd'], [3, 'uppr_000_r.ydd', 'uppr_diff_000_a_whi.ytd']])
+  // A forma de um dos pais e a pele do outro.
+  assert.deepEqual(painted([0, 2, 0, 0, 2, 0, 0.2, 0.9, 0]), [[0, 'head_000_r.ydd', 'head_diff_002_a_bla.ytd'], [3, 'uppr_000_r.ydd', 'uppr_diff_000_a_bla.ytd']])
+  // As dos pacotes seguem depois das do jogo, e uma resource iniciada troca a do corpo.
+  assert.deepEqual([15, 16, 533].map((drawable) => fileOf(clothes, MALE, SHIRT, drawable)), ['jbib_015_u.ydd', undefined, `${pack}^jbib_000_u.ydd`])
+  const swapped = wardrobe([troca])
+  swapped.learnBodies(peds)
+  assert.equal(fileOf(swapped, MALE, SHIRT, 15), 'mp_m_freemode_01^jbib_015_u.ydd')
+  assert.deepEqual([...bodiesIn(peds).rack.packs.keys()], ['mp_m_freemode_01'])
+  // Sem a pasta, fica o boneco.
+  clothes.learnBodies(join(root, 'nada'))
+  assert.deepEqual(painted([0, 0, 0, 0, 0, 0, 0, 0, 0]), [])
 })
 
 test('a peça chega à tela com os ossos que levam cada ponto e a textura que o ped escolheu', () => {

@@ -140,6 +140,8 @@ pub struct Sim {
     pub identifiers: Vec<String>,
     /// Lê a colisão dos mapas das resources.
     pub map: bool,
+    /// Pasta com os corpos freemode exportados do GTA V do usuário. Sem ela, `~/.fxpilot/peds`.
+    pub peds: Option<PathBuf>,
     /// node (22 ou mais novo) que roda o simulador.
     pub node: PathBuf,
     /// Edge ou Chrome que abre as NUIs, sem janela, quando o fxpilot-ui.exe não abre. No Windows, sem ele, dá erro.
@@ -157,6 +159,7 @@ impl Default for Sim {
             create_tables: true,
             identifiers: Vec::new(),
             map: true,
+            peds: None,
             node: "node".into(),
             browser: None,
         }

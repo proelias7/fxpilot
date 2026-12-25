@@ -471,6 +471,8 @@ export class Scene {
       /** As peças que as resources trazem: no lugar das outras fica o boneco. */
       worn: clothes.wornBy(entity.model, entity.appearance),
       whole: !clothes.isFreemode(entity.model),
+      /** A peça 15 é a de quem está sem camisa, nos dois corpos do jogo. */
+      topless: entity.appearance.components.get(11)?.[0] === 15,
       player: owner?.number,
       /** Qual roupa ele veste, para a cor dela: a de um player conta as que ele já trocou. */
       outfit: owner === undefined ? hashString(`${entity.model} ${outfitOf(entity.appearance)}`) >>> 0 : this.#outfits.of(owner.number),
