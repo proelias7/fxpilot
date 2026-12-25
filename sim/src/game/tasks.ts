@@ -47,6 +47,12 @@ export class Tasks {
     return this.#errands.get(ped)?.task
   }
 
+  /** Se um NPC está levando o veículo a algum lugar. */
+  leads(vehicle: ClientEntity): boolean {
+    const driver = vehicle.occupants.get(-1)
+    return driver !== undefined && driver !== this.#client.world!.playerPed && this.task(driver) !== undefined
+  }
+
   /** Sem mapa, um veículo que veio dirigindo fica na altura em que parou: assentá-lo no chão de alguém o tiraria do alvo do script. */
   holds(vehicle: ClientEntity): boolean {
     const at = kept.get<Vec3 | undefined>(vehicle, 'parked', undefined)

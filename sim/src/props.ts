@@ -3,7 +3,7 @@ import { basename, join } from 'node:path'
 
 import { Clothes, emptyRack, hang, type Rack } from './clothes.ts'
 import { merged, PerFolder } from './folders.ts'
-import { bottomOf, cornersOf, type Texture, texturesOf, wheelsOf } from './geometry/drawable.ts'
+import { type Axles, axlesOf, bottomOf, cornersOf, type Texture, texturesOf, wheelsOf } from './geometry/drawable.ts'
 import { type Archetype, joaat, readYtyp } from './geometry/meta.ts'
 import { Rsc } from './geometry/rsc.ts'
 import type { Box } from './models.ts'
@@ -48,7 +48,7 @@ export class Props {
   racks: readonly Rack[] = []
   #vehicles = NONE
   /** De cada modelo, a caixa e, num veículo, a altura em que as rodas tocam o chão. */
-  readonly #measures = new Map<number, { readonly box: Box; readonly bottom: number | undefined } | undefined>()
+  readonly #measures = new Map<number, { readonly box: Box; readonly bottom: number | undefined; readonly axles: Axles | undefined } | undefined>()
   readonly #stamps = new Map<number, string>()
   readonly #sizes = new Map<string, readonly [width: number, height: number] | undefined>()
 
@@ -77,6 +77,11 @@ export class Props {
   /** A altura em que as rodas do modelo tocam o chão, a partir da origem dele; undefined se ele não as tem. */
   bottomOf(model: number): number | undefined {
     return this.#measureOf(model)?.bottom
+  }
+
+  /** Onde as rodas do modelo ficam, a partir da origem dele: as dos eixos da ponta e a distância até o meio. */
+  axlesOf(model: number): Axles | undefined {
+    return this.#measureOf(model)?.axles
   }
 
   #measureOf(model: number) {
@@ -182,12 +187,13 @@ export class Props {
     return found
   }
 
-  #measure(name: number): { box: Box; bottom: number | undefined } | undefined {
+  #measure(name: number): { box: Box; bottom: number | undefined; axles: Axles | undefined } | undefined {
     const found = attempt(() => modelIn(this.#modelled(name), (file) => new Rsc(readFileSync(file))))
     const archetype = this.#index.archetypes.get(name)
     const [min, max] = found !== undefined ? cornersOf(found.rsc, found.at) : archetype !== undefined ? [archetype.min, archetype.max] : []
     if (min === undefined || max === undefined || ![...min, ...max].every(Number.isFinite) || min.some((value, axis) => value > max[axis]!)) return undefined
-    return { box: [...min, ...max], bottom: found?.extension === 'yft' ? attempt(() => bottomOf(wheelsOf(found.rsc))) : undefined }
+    const wheels = found?.extension === 'yft' ? (attempt(() => wheelsOf(found.rsc)) ?? []) : []
+    return { box: [...min, ...max], bottom: attempt(() => bottomOf(wheels)), axles: axlesOf(wheels) }
   }
 
   /** Onde o modelo pode estar; com `close`, na versão mais detalhada de um .yft, se ela existe. */
