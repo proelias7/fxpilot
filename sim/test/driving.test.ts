@@ -169,6 +169,30 @@ test('encostado numa parede ou mureta, acelerando, ele escorrega nela: não trem
   }
 })
 
+test('uma escada baixa e inclinada é rampa, não parede', () => {
+  const stairs = new GameMap()
+  const faces = [...quad([-10, -30, 0], [10, -30, 0], [10, 0, 0], [-10, 0, 0])]
+  for (let i = 0; i < 40; i++) {
+    const [y, z] = [i * 0.4, i * 0.15]
+    faces.push(...quad([-10, y, z], [10, y, z], [10, y, z + 0.15], [-10, y, z + 0.15]), ...quad([-10, y, z + 0.15], [10, y, z + 0.15], [10, y + 0.4, z + 0.15], [-10, y + 0.4, z + 0.15]))
+  }
+  faces.push(...quad([-10, 16, 6], [10, 16, 6], [10, 60, 6], [-10, 60, 6]))
+  stairs.add(Float32Array.from(faces))
+  const car = place(stock, [0, -8, 0.6])
+  run(car, 12, { gas: 0.6 }, { terrain: stairs, until: () => car.at[1] > 30 })
+  assert.ok(car.at[1] > 30 && Math.abs(car.at[2] - 6.6) < 0.3 && car.rotation[8]! > 0.95, `parou em ${car.at}`)
+})
+
+test('de uma queda alta ele para em cima do chão, não no que há embaixo dele', () => {
+  const yard = new GameMap()
+  yard.add(Float32Array.from([...quad([-20, -20, 5], [20, -20, 5], [20, 20, 5], [-20, 20, 5]), ...quad([-20, -20, 4.35], [20, -20, 4.35], [20, 20, 4.35], [-20, 20, 4.35])]))
+  for (const high of [1, 5, 12, 13, 13.2, 13.4, 13.6, 13.8, 14, 20, 40]) {
+    const car = place(stock, [0, 0, 5.6 + high])
+    run(car, 8, {}, { terrain: yard })
+    assert.ok(Math.abs(car.at[2] - 5.6) < 0.05, `de ${high} m ficou em ${car.at[2]}`)
+  }
+})
+
 test('num barranco ele não escorrega parado', () => {
   const slope = new GameMap()
   slope.add(Float32Array.from(quad([-50, -50, -10], [50, -50, -10], [50, 50, 10], [-50, 50, 10])))

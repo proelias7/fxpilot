@@ -102,6 +102,14 @@ const unit = (v: Vec): Vec => {
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value))
 const towards = (value: number, target: number, step: number) => (value < target ? Math.min(value + step, target) : Math.max(value - step, target))
 
+/** Se o que um raio achou é só um degrau que a roda sobe: no pé de uma rampa, o bico chega a ele antes dela. */
+function stepped(terrain: Terrain, [x, y, z]: readonly [number, number, number], n: Vec): boolean {
+  const top = terrain.floor(x - n[0] * 0.08, y - n[1] * 0.08, z + CLIMB)
+  if (top === undefined || top.z < z) return false
+  const foot = terrain.floor(x + n[0] * 0.08, y + n[1] * 0.08, z)
+  return foot !== undefined && top.z - foot.z <= CLIMB
+}
+
 /**
  * A física de um veículo de rodas: um corpo rígido sobre quatro molas, com motor, marchas, freios e pneus que seguem os
  * campos do handling.meta. Só ela sabe onde ele está enquanto anda; quem a usa lê `at` e `rotation` a cada frame.
@@ -184,6 +192,8 @@ export class Driving {
   /** Alguém de fora o pôs noutro lugar: a velocidade fica. */
   place(at: Vec, rotation: Matrix): void {
     this.plane += at[2] - this.at[2]
+    // O chão de onde ele estava não diz nada do de onde está agora.
+    for (const wheel of this.wheels) wheel.ground = -Infinity
     this.at = [...at]
     this.rotation = rotation
     if (this.#bike) this.#lean = Math.atan2(rotation[6]!, rotation[8]!)
@@ -245,7 +255,7 @@ export class Driving {
     this.#look(terrain)
     const steps = Math.ceil(seconds / STEP - 1e-6)
     for (let i = 0; i < steps; i++) this.#step(seconds / steps, pedals, tune)
-    this.#walls(terrain)
+    this.#walls(terrain, seconds)
     for (const obstacle of near) this.#against(obstacle)
     const speed = Math.hypot(...this.velocity)
     const quiet = speed < 0.12 && Math.hypot(...this.spin) < 0.08 && (this.grounded === this.wheels.length || this.rotation[8]! < 0.5)
@@ -262,7 +272,10 @@ export class Driving {
     for (const wheel of this.wheels) {
       const [x, y, z] = apply(this.rotation, wheel.x, wheel.y, this.#base)
       const [px, py, foot] = [this.at[0] + x, this.at[1] + y, this.at[2] + z]
-      const found = terrain.empty ? undefined : terrain.floor(px, py, foot + CLIMB)
+      // Numa queda alta a roda entra no chão num frame só: ele vale de onde o chão dela já estava.
+      const n = wheel.normal
+      const known = wheel.ground - ((px - wheel.px) * n[0] + (py - wheel.py) * n[1]) / n[2]
+      const found = terrain.empty ? undefined : terrain.floor(px, py, Math.max(foot, known) + CLIMB)
       Object.assign(wheel, { px, py, ground: found?.z ?? this.plane, normal: found === undefined ? [0, 0, 1] : [...found.normal] })
       if (found !== undefined) lowest = Math.min(lowest ?? Infinity, found.z)
     }
@@ -562,8 +575,11 @@ export class Driving {
   }
 
   /** As paredes do mapa: raios do meio da lataria até a borda dela, em duas alturas, e do meio de cada para-choque até os cantos. */
-  #walls(terrain: Terrain): void {
-    if (terrain.empty || Math.hypot(...this.velocity) < 0.05) return
+  #walls(terrain: Terrain, seconds: number): void {
+    const speed = Math.hypot(...this.velocity)
+    if (terrain.empty || speed < 0.05) return
+    /** Neste frame ele não entrou mais do que andou: o resto, de quem nasceu dentro de uma parede, sai aos poucos. */
+    const most = speed * seconds + 0.1
     const [x0, y0, z0, x1, y1, z1] = this.#box
     const heights = [this.#base + CLIMB - 0.02, Math.max(this.#base + 0.55, (z0 + z1) / 2 + 0.1)]
     const middle = (y0 + y1) / 2
@@ -580,13 +596,14 @@ export class Driving {
         // Uma rampa é das rodas.
         if (hit === undefined || Math.abs(hit.normal[2]) > 0.6) continue
         let n = unit([hit.normal[0], hit.normal[1], 0])
+        if (stepped(terrain, hit.point, n)) continue
         let depth = -((b[0] - hit.point[0]) * n[0] + (b[1] - hit.point[1]) * n[1])
         if (bumper !== 0 && depth > POST) {
           // Um poste no meio do para-choque: sair de lado seria longe demais.
           n = unit([-this.rotation[1]! * bumper, -this.rotation[4]! * bumper, 0])
           depth = 0.05
         }
-        const left = Math.max(0, depth - dot(out, n))
+        const left = Math.max(0, Math.min(depth, most) - dot(out, n))
         for (let i = 0; i < 2; i++) out[i]! += n[i]! * left
         this.#touch([hit.point[0], hit.point[1], hit.point[2]], n, left, inertia)
       }
