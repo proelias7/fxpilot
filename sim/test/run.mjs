@@ -684,6 +684,12 @@ await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
   await api('/sim/view?player=1', { follow: true, interfaces: true })
   await pause(300)
   equal((await look()).view, { follow: true, interfaces: true })
+  // O FPS da barra do player: a página o mede quando a janela pede, e não desenha nada por cima do jogo.
+  await api('/sim/view?player=1', { meter: true })
+  for (let i = 0; i < 8; i++) await look().then(() => pause(250))
+  const { fps } = await look()
+  if (!(fps > 0 && fps <= 61)) throw new Error(`FPS: ${fps}`)
+  equal(await page.evaluate("document.querySelectorAll('#corner, #control, #meter').length"), 0)
 })
 await test('com tudo parado, a tela só recebe o mundo de novo quando ele muda', async () => {
   let live = true
