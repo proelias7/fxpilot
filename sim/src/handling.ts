@@ -57,22 +57,33 @@ export function ratioOf(gear: number, gears: number): number {
   return 1 / (1 / FIRST + (1 / LAST - 1 / FIRST) * at)
 }
 
+/** Os giros em que o câmbio sobe e desce de marcha. */
+export const [UP, DOWN] = [0.97, 0.68]
+
 /** Quanto da força do motor há num giro, de 0 a 1. */
 export const torqueAt = (rpm: number): number => (rpm <= FADES ? 1 : rpm >= 1.02 ? 0 : 1 - (rpm - FADES) * (1 / 3 / (1 - FADES)))
 
 /** A velocidade, em m/s, em que o motor chega ao limite numa marcha de relação 1. */
 export const limitOf = (flat: number): number => flat / 3.6 / FLAT
 
-/** A velocidade máxima no plano: onde o ar segura a última marcha, ou onde o motor chega ao limite. */
+/** A velocidade máxima no plano: a da primeira marcha em que o ar o segura antes de o câmbio subir, ou a da última. */
 export function topSpeedOf(handling: Handling): number {
   const get = (name: string) => handling.get(name) as number
   const limit = limitOf(get('fInitialDriveMaxFlatVel'))
-  const [force, drag] = [get('fInitialDriveForce') * LAST * G, get('fInitialDragCoeff') / 1e4]
-  let [low, high] = [0, limit / LAST]
-  for (let i = 0; i < 30; i++) {
-    const middle = (low + high) / 2
-    if (force * torqueAt((middle * LAST) / limit) > drag * middle * middle) low = middle
-    else high = middle
+  const drag = get('fInitialDragCoeff') / 1e4
+  const gears = Math.max(1, Math.min(10, Math.round(get('nInitialDriveGears'))))
+  let low = 0
+  for (let gear = 1; gear <= gears; gear++) {
+    const ratio = ratioOf(gear, gears)
+    const force = get('fInitialDriveForce') * ratio * G
+    let high = (limit * 1.02) / ratio
+    low = 0
+    for (let i = 0; i < 30; i++) {
+      const middle = (low + high) / 2
+      if (force * torqueAt((middle * ratio) / limit) > drag * middle * middle) low = middle
+      else high = middle
+    }
+    if ((low * ratio) / limit <= UP) break
   }
   return low
 }

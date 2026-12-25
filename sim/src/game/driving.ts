@@ -1,5 +1,5 @@
 import { apply, headingOf } from '../../engine/src/core/engine/world/rotation.ts'
-import { G, type Handling, HEAVY, limitOf, ratioOf, torqueAt } from '../handling.ts'
+import { DOWN, G, type Handling, HEAVY, limitOf, ratioOf, torqueAt, UP } from '../handling.ts'
 
 export type Vec = [x: number, y: number, z: number]
 type Matrix = readonly number[]
@@ -74,18 +74,18 @@ interface Wheel {
   sliding: boolean
 }
 
+/** Até onde, em metros, um canto do para-choque sai de lado de uma parede. */
+const POST = 0.45
 /** O passo da conta, em segundos: mais longo que isto, uma mola dura tremeria. */
 const STEP = 1 / 120
-/** Quanto a roda sobe num degrau, em metros. */
-const CLIMB = 0.45
+/** Quanto a roda sobe num degrau, em metros: mais alto que isto é parede, e um raio passa logo abaixo. */
+const CLIMB = 0.3
 /** Da força de fSuspension*Damp de cada roda, por kg e por m/s, e a da mola depois do fim do curso. */
 const [DAMP, BUMP] = [1.4, 160]
 /** fBrakeForce é a força de cada roda, em g do veículo inteiro: o freio todo é quatro vezes ela. */
 const BRAKES = 4
 /** Quanto dura uma troca de marcha com fClutchChangeRateScale* igual a 1, em segundos. */
 const SHIFT = 0.35
-/** Os giros em que ele sobe e desce de marcha. */
-const [UP, DOWN] = [0.97, 0.68]
 /** A inclinação máxima de uma moto, em radianos. */
 const LEAN = 0.9
 /** Parado por este tempo, em segundos, ele dorme: a conta para até alguém mexer nele. */
@@ -502,7 +502,8 @@ export class Driving {
       for (let i = 0; i < 3; i++) sum += dot(c, [m[i]!, m[i + 3]!, m[i + 6]!]) ** 2 / inertia[i]!
       return sum
     }
-    const push = ((1 + bouncy) * closing) / against(n)
+    // Devagar ele encosta e fica: quicando, tremeria.
+    const push = ((1 + (closing > 1 ? bouncy : 0)) * closing) / against(n)
     const slide: Vec = [at[0] + n[0] * closing, at[1] + n[1] * closing, at[2] + n[2] * closing]
     const slid = Math.hypot(...slide)
     const drag = slid < 1e-4 ? 0 : Math.min(rub * push, slid / against(unit(slide))) / slid
@@ -560,29 +561,35 @@ export class Driving {
     this.spin = [right[0] * pitching, right[1] * pitching, yawing * Math.max(0, 1 - 0.5 * dt)]
   }
 
-  /** As paredes do mapa: raios do meio da lataria até a borda dela, e de canto a canto dos para-choques, para os postes. */
+  /** As paredes do mapa: raios do meio da lataria até a borda dela, em duas alturas, e do meio de cada para-choque até os cantos. */
   #walls(terrain: Terrain): void {
     if (terrain.empty || Math.hypot(...this.velocity) < 0.05) return
     const [x0, y0, z0, x1, y1, z1] = this.#box
-    const z = Math.min(this.#base + 0.55, (z0 + z1) / 2 + 0.2)
+    const heights = [this.#base + CLIMB - 0.02, Math.max(this.#base + 0.55, (z0 + z1) / 2 + 0.1)]
     const middle = (y0 + y1) / 2
     const inertia = this.#inertia()
+    /** Quanto ele já saiu de dentro das paredes neste frame: dois raios na mesma parede não o tiram duas vezes. */
+    const out: Vec = [0, 0, 0]
     const see = (from: readonly [number, number], to: readonly [number, number], bumper = 0) => {
-      const [a, b] = [from, to].map(([x, y]) => {
-        const offset = apply(this.rotation, x, y, z)
-        return [this.at[0] + offset[0], this.at[1] + offset[1], this.at[2] + offset[2]] as Vec
-      }) as [Vec, Vec]
-      const hit = terrain.ray(a, b)
-      // Uma rampa é das rodas.
-      if (hit === undefined || Math.abs(hit.normal[2]) > 0.6) return
-      let n = unit([hit.normal[0], hit.normal[1], 0])
-      let depth = -((b[0] - hit.point[0]) * n[0] + (b[1] - hit.point[1]) * n[1])
-      if (bumper !== 0) {
-        // Um poste entre os cantos: empurra para trás, até o para-choque.
-        n = unit([-this.rotation[1]! * bumper, -this.rotation[4]! * bumper, 0])
-        depth = 0.05
+      for (const z of heights) {
+        const [a, b] = [from, to].map(([x, y]) => {
+          const offset = apply(this.rotation, x, y, z)
+          return [this.at[0] + offset[0], this.at[1] + offset[1], this.at[2] + offset[2]] as Vec
+        }) as [Vec, Vec]
+        const hit = terrain.ray(a, b)
+        // Uma rampa é das rodas.
+        if (hit === undefined || Math.abs(hit.normal[2]) > 0.6) continue
+        let n = unit([hit.normal[0], hit.normal[1], 0])
+        let depth = -((b[0] - hit.point[0]) * n[0] + (b[1] - hit.point[1]) * n[1])
+        if (bumper !== 0 && depth > POST) {
+          // Um poste no meio do para-choque: sair de lado seria longe demais.
+          n = unit([-this.rotation[1]! * bumper, -this.rotation[4]! * bumper, 0])
+          depth = 0.05
+        }
+        const left = Math.max(0, depth - dot(out, n))
+        for (let i = 0; i < 2; i++) out[i]! += n[i]! * left
+        this.#touch([hit.point[0], hit.point[1], hit.point[2]], n, left, inertia)
       }
-      this.#touch([hit.point[0], hit.point[1], hit.point[2]], n, Math.max(0, depth), inertia)
     }
     for (const x of [0, x0, x1]) {
       see([x, middle], [x, y1])
@@ -592,8 +599,10 @@ export class Driving {
       see([0, y], [x0, y])
       see([0, y], [x1, y])
     }
-    if (this.forward >= 0) see([x0, y1], [x1, y1], 1)
-    else see([x0, y0], [x1, y0], -1)
+    for (const x of [x0, x1]) {
+      see([0, y1], [x, y1], 1)
+      see([0, y0], [x, y0], -1)
+    }
   }
 
   /** Encostou em algo em `point`: perde a velocidade contra ele e sai de dentro. */

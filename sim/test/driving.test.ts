@@ -140,6 +140,35 @@ test('a parede para o carro, sem deixá-lo passar', () => {
   assert.ok(impact > 15 && car.at[1] < 198 && car.at[1] > 195, `bateu a ${impact} e parou em ${car.at[1]}`)
 })
 
+test('a velocidade máxima prevista é a que ele alcança, também quando o ar o segura numa marcha do meio', () => {
+  for (const changes of [{}, { fInitialDragCoeff: 14, fInitialDriveForce: 0.19, fInitialDriveMaxFlatVel: 180 }, { nInitialDriveGears: 1 }, { fInitialDragCoeff: 1 }]) {
+    const handling = withThe(changes)
+    const car = place(handling)
+    run(car, 90, { gas: 1 })
+    assert.ok(Math.abs(car.forward - topSpeedOf(handling)) < 0.02 * car.forward, `${JSON.stringify(changes)}: ${car.forward} e ${topSpeedOf(handling)}`)
+  }
+})
+
+test('encostado numa parede ou mureta, acelerando, ele escorrega nela: não treme, não sobe e não recua', () => {
+  for (const tall of [0.35, 0.5, 0.9, 3]) {
+    const street = new GameMap()
+    street.add(Float32Array.from([
+      ...quad([-60, -60, 0], [60, -60, 0], [60, 90, 0], [-60, 90, 0]),
+      ...quad([3, -60, 0], [3, 90, 0], [3, 90, tall], [3, -60, tall]),
+      ...quad([3, -60, tall], [3.4, -60, tall], [3.4, 90, tall], [3, 90, tall]),
+    ]))
+    const car = place()
+    let [high, tilt, back, far] = [0, 1, 0, -Infinity]
+    run(car, 8, { gas: 0.6, steer: 0.3 }, { terrain: street, until: () => {
+      ;[high, tilt, far] = [Math.max(high, car.at[2]), Math.min(tilt, car.rotation[8]!), Math.max(far, car.at[1])]
+      back = Math.max(back, far - car.at[1])
+      return false
+    } })
+    assert.ok(high < 0.65 && tilt > 0.998 && back < 0.1, `mureta de ${tall}: subiu a ${high}, inclinou ${tilt}, recuou ${back}`)
+    assert.ok(car.at[0] < 2.1 && car.at[1] > 30, `mureta de ${tall}: parou em ${car.at}`)
+  }
+})
+
 test('num barranco ele não escorrega parado', () => {
   const slope = new GameMap()
   slope.add(Float32Array.from(quad([-50, -50, -10], [50, -50, -10], [50, 50, 10], [-50, 50, 10])))

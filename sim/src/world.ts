@@ -60,6 +60,8 @@ const TOGETHER = 15
 const LEVELS = 1.5
 /** Até quantos metros do chão algo solto se assenta nele, e a velocidade com que cai, em m/s. */
 const [SETTLES, SINKS] = [1.2, 4]
+/** De quantos metros de altura SetVehicleOnGroundProperly ainda leva um veículo ao chão do mapa. */
+const DEEP = 10
 /** Os veículos que não ficam no chão. */
 const ALOFT = new Set(['HELI', 'PLANE', 'BLIMP', 'BOAT', 'SUBMARINE', 'SUBMARINECAR', 'AMPHIBIOUS_AUTOMOBILE', 'AMPHIBIOUS_QUADBIKE', 'TRAIN'])
 /** Metros em volta do player, ou de onde um script pediu, em que o jogo tem a colisão carregada. */
@@ -679,10 +681,10 @@ export class Body {
   }
 
   /** Leva a base de uma entidade até o chão, no máximo `most` metros de cada vez: o do mapa ou, sem ele, `floor`. */
-  #rest(entity: ClientEntity, most: number, floor: number | undefined): boolean {
+  #rest(entity: ClientEntity, most: number, floor: number | undefined, deep = SETTLES): boolean {
     const base = entity.z + baseOf(entity)
     const ground = this.#map.ground(entity.x, entity.y, base + 1) ?? floor
-    if (ground === undefined || Math.abs(ground - base) >= SETTLES) return false
+    if (ground === undefined || base - ground >= deep || ground - base >= SETTLES) return false
     const left = ground - base
     if (Math.abs(left) > 0.005) entity.moveTo(entity.x, entity.y, Math.fround(entity.z + Math.max(-most, Math.min(most, left))))
     return true
@@ -849,7 +851,7 @@ export class Body {
     for (const name of ['PlaceObjectOnGroundProperly', 'PlaceObjectOnGroundProperly_2']) set(name, 'BOOL', 'Object object', settle)
     set('SetVehicleOnGroundProperly', 'BOOL', 'Vehicle vehicle', (handle: number) => {
       const vehicle = entity(handle)
-      return vehicle !== undefined && this.#rest(vehicle, Infinity, this.#near(vehicle))
+      return vehicle !== undefined && this.#rest(vehicle, Infinity, this.#near(vehicle), DEEP)
     })
     set('GetEntityHeightAboveGround', 'float', 'Entity entity', (handle: number) => {
       const found = entity(handle)
