@@ -159,7 +159,7 @@ export default function LogNote({ excerpt, log, source, env, note, onNote, onClo
       style={{ left: spot?.left ?? 0, top: spot?.top ?? 0, ["--tip" as string]: `${spot?.tip ?? 0}px` }}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
-      onMouseDown={(e) => e.target !== field.current && !(e.target instanceof HTMLSelectElement) && e.preventDefault()}
+      onMouseDown={(e) => e.target !== field.current && e.preventDefault()}
       onCopy={(e) => {
         // Sem nada marcado no recado, Ctrl+C ainda é o do trecho do log.
         if (field.current!.selectionStart !== field.current!.selectionEnd) return;

@@ -906,7 +906,8 @@ button:disabled {
 }
 
 .ask .destination {
-  flex: 0 1 150px;
+  flex: 0 1 170px;
+  padding: 0;
 }
 
 .ask .destination > span {
@@ -1151,20 +1152,135 @@ html[data-view] #root {
   font-size: 12px;
 }
 
-.destination select {
+/* Lista de escolha do app (Select.tsx): o botão é uma pílula, e a lista, um cartão. */
+.select {
+  display: flex;
+  align-items: center;
   flex: 1;
+  gap: 4px;
   min-width: 0;
-  padding: 3px 4px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel);
-  color: inherit;
-  font: inherit;
-  text-overflow: ellipsis;
+  height: 26px;
+  padding: 0 8px 0 11px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms, background-color 150ms;
 }
 
-.destination[data-missing] select {
+.select:hover:not(:disabled) {
+  background: var(--line-2);
+}
+
+.select[aria-expanded="true"] {
   border-color: var(--accent);
+}
+
+.select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.select > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  transition: transform 150ms;
+}
+
+.select[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
+}
+
+.destination[data-missing] .select {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.select-list {
+  padding: 5px;
+  overflow-y: auto;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--raised);
+  font-size: 12.5px;
+}
+
+.select-list[data-floating] {
+  position: fixed;
+  z-index: 10;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
+
+/* Entre a barra e o game, que cede o lugar. O portal a põe no fim do lugar, e a ordem a traz para cá. */
+.slot > .bar {
+  order: -2;
+}
+
+.slot > .select-list {
+  order: -1;
+  flex: none;
+  align-self: flex-end;
+  width: min(340px, calc(100% - 12px));
+  max-height: min(260px, 60%);
+  margin: 0 6px 6px;
+}
+
+.select-group,
+.select-empty {
+  margin: 0;
+  padding: 5px 9px 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.select-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.select-option > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-option small {
+  display: block;
+  font-size: 11px;
+}
+
+.select-option[data-active] {
+  background: var(--line-2);
+}
+
+.select-option[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
+}
+
+.select-option .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
   color: var(--accent);
 }
 
