@@ -71,6 +71,20 @@ export function lengthsOf(rsc: Rsc): Map<number, number> {
   return lengths
 }
 
+/** Os clipes de um .ycd: quantos são e o nome dos que o arquivo traz escrito. */
+export function clipNamesIn(rsc: Rsc): { count: number; names: string[] } {
+  let count = 0
+  const names: string[] = []
+  for (const [key, at] of entriesOf(rsc, rsc.pointer(0x28), rsc.u16(0x30))) {
+    count++
+    const text = rsc.pointer(at + 0x18)
+    const name = text === undefined ? '' : rsc.text(text).replace(/^pack:\//i, '').replace(/\.clip$/i, '').toLowerCase()
+    // Só vale o texto que dá o hash do clipe.
+    if (name !== '' && joaat(name) === key) names.push(name)
+  }
+  return { count, names: names.sort() }
+}
+
 /** O clipe `name` de um .ycd, só com as trilhas dos ossos de `bones`; undefined se ele não existe. */
 export function clipOf(rsc: Rsc, name: string, bones: ReadonlySet<number>): Clip | undefined {
   const hash = joaat(name)

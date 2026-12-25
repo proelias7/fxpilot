@@ -5,7 +5,7 @@ import { hashString } from '../engine/src/core/natives/index.ts'
 import { merged, PerFolder } from './folders.ts'
 import { joaat } from './geometry/meta.ts'
 import { type Dictionaries, props } from './props.ts'
-import vehicles from './vehicles.json'
+import vehicles from './vehicles.json' with { type: 'json' }
 
 /** Caixa de um modelo a partir da origem dele: mínimos e máximos de x, y e z, em metros. */
 export type Box = readonly [number, number, number, number, number, number]
@@ -59,7 +59,7 @@ export const vehicleModels = (): string[] => [...VEHICLES.values(), ...added.val
 export const vehicleTitle = (label: string): string | undefined => TITLES.get(hashString(label)) || undefined
 
 /** As classes na ordem dos números que GetVehicleClass dá. */
-const CLASSES = [
+export const CLASSES = [
   'COMPACT', 'SEDAN', 'SUV', 'COUPE', 'MUSCLE', 'SPORT_CLASSIC', 'SPORT', 'SUPER', 'MOTORCYCLE', 'OFF_ROAD', 'INDUSTRIAL', 'UTILITY',
   'VAN', 'CYCLE', 'BOAT', 'HELICOPTER', 'PLANE', 'SERVICE', 'EMERGENCY', 'MILITARY', 'COMMERCIAL', 'RAIL', 'OPEN_WHEEL',
 ]

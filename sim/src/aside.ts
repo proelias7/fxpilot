@@ -7,6 +7,7 @@ import type { ViewSchema } from '../engine/src/core/db/compile.ts'
 import type { TableSchema } from '../engine/src/core/db/schema.ts'
 import { sqliteDatabase } from '../engine/src/core/engine/index.ts'
 import { localTimeZone } from '../engine/src/core/scripting/time.ts'
+import { type AssetOrder, checkAssets } from './assets.ts'
 import { readable } from './database.ts'
 import { clipOf, lengthsOf } from './geometry/clips.ts'
 import { indexMap, type PlanOrder, readCells, slice, type Source } from './geometry/map.ts'
@@ -28,6 +29,8 @@ export interface Portable {
 
 /** O que não precisa do motor: feito noutra thread, enquanto os scripts ocupam a principal. */
 const JOBS = {
+  assets: (order: AssetOrder) => checkAssets(order),
+
   map: ({ resources, root }: { resources: readonly { name: string; path: string }[]; root: string }) => indexMap(resources, root),
 
   /** O dump do banco já importado, com os comandos que não entraram. */

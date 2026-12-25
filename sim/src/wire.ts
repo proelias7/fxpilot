@@ -154,6 +154,8 @@ export class Wire {
         if (client === undefined) throw new Error(`o player ${player} não está no emulador: chame game_connect`)
         return press(this.#simulator, client, String(args.key), args.ms === undefined || args.ms === null ? 80 : Number(args.ms))
       }
+      case 'assets':
+        return this.#simulator.checkAssets(String(args.resource), typeof args.file === 'string' ? args.file : undefined, args.all === true)
       case 'db_query': {
         const answer = database.query(String(args.sql))
         // O que o agente dá a um player de teste também volta depois.

@@ -2642,6 +2642,35 @@ await test('fechada a janela, o emulador para sozinho', async () => {
   equal(await running(), false)
 })
 
+await test('asset_check: diz o que um pacote parado traz, o que há de errado e o detalhe de um arquivo', async () => {
+  await call('env_control', { target: 'sim', action: 'start' })
+  try {
+    await call('server_command', { command: 'stop pacote' })
+    const report = await call('asset_check', { resource: 'pacote' })
+    if (process.env.SIM_SHOW) console.log(JSON.stringify(report))
+    const [mapa] = report.summary.maps
+    equal([report.state, report.summary.vehicles, mapa.file, mapa.center, mapa.entities], ['stopped', [['carrinho', 'CARRINHO', 'SUPER']], 'stream/tapume.ymap', [4000, 4005, 10], 1])
+    equal([report.summary.clothes[0].drawable, report.summary.clothes[0].component, report.summary.props, report.summary.weapons], [15, 11, ['caixote', 'tapume'], ['WEAPON_PACOTE']])
+    if (!report.problems.some((p) => p.severity === 'error' && p.file === 'vehicles.meta')) throw new Error(JSON.stringify(report.problems))
+    const detail = await call('asset_check', { resource: 'pacote', file: 'carrinho.yft' })
+    if (process.env.SIM_SHOW) console.log(JSON.stringify(detail))
+    equal([detail.size_m, detail.wheels.length, detail.textures[0].from], [[2, 4, 1.5], 4, 'model'])
+    equal((await call('asset_check', { resource: 'painel' })).state, 'started')
+    // Declarado no manifest, o meta sai dos problemas depois do refresh.
+    const manifest = join(pack, 'fxmanifest.lua')
+    const before = readFileSync(manifest, 'utf8')
+    writeFileSync(manifest, `${before}files { 'vehicles.meta' }\ndata_file 'VEHICLE_METADATA_FILE' 'vehicles.meta'\n`)
+    await call('server_command', { command: 'refresh' })
+    const declared = await call('asset_check', { resource: 'pacote' })
+    writeFileSync(manifest, before)
+    equal(declared.problems.filter((p) => p.file === 'vehicles.meta' || p.file === 'fxmanifest.lua'), [])
+    const error = await call('asset_check', { resource: 'nao_existe' }).then(() => '', (error) => error.message)
+    if (!error.includes('refresh')) throw new Error(error)
+  } finally {
+    await call('env_control', { target: 'sim', action: 'stop' })
+  }
+})
+
 await test('com create_tables = false nada é criado nem listado como pendente', async () => {
   // O emulador sozinho, sem o daemon, que leu a config com a opção ligada.
   const bridge = Object.fromEntries(['fxmanifest.lua', 'shared.lua', 'server.lua', 'client.lua', 'ui.html'].map((name) => [name, readFileSync(join(here, '../../bridge/agent_bridge', name), 'utf8')]))
