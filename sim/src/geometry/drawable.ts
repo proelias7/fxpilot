@@ -222,6 +222,21 @@ export function bottomOf(wheels: readonly Part[]): number | undefined {
   return lowest
 }
 
+/** Os eixos da frente e de trás de um veículo, e a que distância do meio as rodas ficam. */
+export interface Axles {
+  readonly front: number
+  readonly rear: number
+  readonly side: number
+}
+
+/** Os eixos das rodas de `wheelsOf`; undefined se não há dois. */
+export function axlesOf(wheels: readonly Part[]): Axles | undefined {
+  const places = wheels.flatMap(({ places = [] }) => places)
+  const along = places.map((place) => place[10]!)
+  const [front, rear] = [Math.max(...along), Math.min(...along)]
+  return front - rear < 0.5 ? undefined : { front, rear, side: Math.max(...places.map((place) => Math.abs(place[9]!))) }
+}
+
 /** Onde um osso está com o modelo em repouso: as peças que não dobram são gravadas a partir do osso delas. */
 function boneOf(rsc: Rsc, skeleton: number | undefined, index: number): Transform {
   const bones = skeleton === undefined ? undefined : rsc.pointer(skeleton + 0x20)

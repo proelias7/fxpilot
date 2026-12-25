@@ -468,11 +468,17 @@ export class GameMap {
 
   /** Altura do chão mais alto em (x, y) até `z`, ou undefined se não há nada ali embaixo. */
   ground(x: number, y: number, z: number): number | undefined {
-    let best: number | undefined
+    return this.floor(x, y, z)?.z
+  }
+
+  /** O mesmo chão, e para onde ele se inclina. */
+  floor(x: number, y: number, z: number): { readonly z: number; readonly normal: Vec3 } | undefined {
+    let best: { z: number; normal: Vec3 } | undefined
     this.#near(x, y, 0, (t, i) => {
       const height = heightAt(t, i, x, y)
-      if (height === undefined || height > z || (best !== undefined && height <= best)) return
-      if (normalOf(t, i)[2] >= WALKABLE) best = height
+      if (height === undefined || height > z || (best !== undefined && height <= best.z)) return
+      const normal = normalOf(t, i)
+      if (normal[2] >= WALKABLE) best = { z: height, normal }
     })
     return best
   }

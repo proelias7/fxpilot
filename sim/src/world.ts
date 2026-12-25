@@ -23,6 +23,7 @@ import { Mirror } from './game/mirror.ts'
 import { ofMenus, Pause } from './game/pause.ts'
 import { crouched, peds, ragdolled } from './game/peds.ts'
 import { colorOf, Radar } from './game/radar.ts'
+import { Roads } from './game/roads.ts'
 import { screen } from './game/screen.ts'
 import { Tasks } from './game/tasks.ts'
 import { glassAt, vehicles } from './game/vehicles.ts'
@@ -59,6 +60,8 @@ const TOGETHER = 15
 const LEVELS = 1.5
 /** Até quantos metros do chão algo solto se assenta nele, e a velocidade com que cai, em m/s. */
 const [SETTLES, SINKS] = [1.2, 4]
+/** De quantos metros de altura SetVehicleOnGroundProperly ainda leva um veículo ao chão do mapa. */
+const DEEP = 10
 /** Os veículos que não ficam no chão. */
 const ALOFT = new Set(['HELI', 'PLANE', 'BLIMP', 'BOAT', 'SUBMARINE', 'SUBMARINECAR', 'AMPHIBIOUS_AUTOMOBILE', 'AMPHIBIOUS_QUADBIKE', 'TRAIN'])
 /** Metros em volta do player, ou de onde um script pediu, em que o jogo tem a colisão carregada. */
@@ -121,6 +124,7 @@ export class Body {
   readonly actions: Actions
   readonly combat: Combat
   readonly radar: Radar
+  readonly roads: Roads
   readonly #client: ResourceManager
   readonly #world: ClientWorld
   readonly #map: GameMap
@@ -192,6 +196,7 @@ export class Body {
     const errand = (ped: ClientEntity) => this.#errands.task(ped) ?? this.combat.task(ped)
     peds(client, (ped) => this.#tasks.has(ped) && errand(ped) === undefined, errand)
     entities(client, this.scene, { boxOf, nameOf })
+    this.roads = new Roads(client, map, (vehicle) => this.#errands.leads(vehicle), (entity) => knownBox(entity) ?? (entityTypeOf(entity.type) === EntityType.vehicle ? boxOf(entity) : undefined))
     screen(client, this.scene)
     this.combat = new Combat(client, {
       scene: this.scene,
@@ -311,6 +316,7 @@ export class Body {
     const from: Vec3 = [mover.x, mover.y, mover.z]
     const { rotation } = ped
     tick()
+    this.roads.turn(seconds)
     // Scripts deste frame leem o controle como foi pedido, não girado.
     if (steering) {
       this.#controls.set(MOVE_X, x)
@@ -327,7 +333,7 @@ export class Body {
       ped.speed = paced(ped.speed, by)
     }
     const fastest = kept.get(mover, 'fastest', 0)
-    if (fastest > 0) mover.speed = Math.max(-fastest, Math.min(fastest, mover.speed))
+    if (fastest > 0 && this.roads.of(mover) === undefined) mover.speed = Math.max(-fastest, Math.min(fastest, mover.speed))
     if (mover === ped && !ped.collision) {
       // Sem colisão não há chão onde andar: no jogo as teclas não o movem, só o script.
       if (walking) ped.moveTo(...from)
@@ -339,7 +345,7 @@ export class Body {
       this.#carry(ped, from, seconds)
     } else if (walking) {
       if (mover === ped) this.#walk(ped, from, toX, toY)
-      else this.#drive(mover, from)
+      else if (this.roads.of(mover) === undefined) this.#drive(mover, from)
     }
     this.#errands.turn(seconds)
     for (const [entity, task] of this.#tasks) this.#follow(entity, task, seconds)
@@ -364,7 +370,7 @@ export class Body {
     const ped = this.#world.playerPed
     const mover = ped.vehicle ?? ped
     const { x, y, z, attachedTo, collision } = mover
-    const feet = mover === ped ? z - PED_HEIGHT : z + baseOf(mover)
+    const feet = mover === ped ? z - PED_HEIGHT : (this.roads.of(mover)?.plane ?? z + baseOf(mover))
     // O noclip mais rápido faz 100 m num frame: mais que isto é um teleporte.
     const step = this.#at === undefined ? Infinity : Math.hypot(x - this.#at[0], y - this.#at[1], z - this.#at[2])
     const jumped = step > 120
@@ -444,7 +450,8 @@ export class Body {
     const vehicle = callerOf(this.#client, 'SetEntityVelocity')
     set('SetEntityVelocity', 'void', 'Entity entity, float x, float y, float z', (ctx, handle: number, x: number, y: number, z: number) => {
       const ped = onFoot(handle)
-      if (ped === undefined) vehicle(ctx, handle, x, y, z)
+      const found = world.byHandle(handle)
+      if (ped === undefined) return void ((found !== undefined && this.roads.fling(found, [x, y, z])) || vehicle(ctx, handle, x, y, z))
       else this.#fling(ped, x, y, z)
     })
     const read = callerOf(this.#client, 'GetEntityVelocity')
@@ -453,7 +460,7 @@ export class Body {
       return ped !== undefined && (this.#leap !== undefined || this.falling) ? vector(this.#velocity(ped)) : read(ctx, handle)
     })
     // Os tipos 1 e 3 são impulsos, em m/s; os outros são forças contínuas, que valem pelo tempo do frame.
-    const force = (ctx: Parameters<typeof read>[0], handle: number, type: number, by: Vec3, local: boolean) => {
+    const force = (ctx: Parameters<typeof read>[0], handle: number, type: number, by: Vec3, local: boolean, offset?: Vec3) => {
       const found = world.byHandle(handle)
       if (found === undefined) return
       const scale = type === 1 || type === 3 ? 1 : this.#seconds
@@ -463,12 +470,16 @@ export class Body {
         const [vx, vy, vz] = this.#leap !== undefined ? this.#velocity(ped) : [...(this.#push ?? [0, 0]), 0]
         return this.#fling(ped, vx! + x, vy! + y, vz! + z)
       }
-      // O veículo só fica com o que vai para onde ele aponta, como em SetEntityVelocity.
+      if (this.roads.shove(found, [x, y, z], offset)) return
+      // Um que não tem rodas só fica com o que vai para onde ele aponta, como em SetEntityVelocity.
       const speed = found.speed
       vehicle(ctx, handle, found.rotation[1]! * speed + x, found.rotation[4]! * speed + y, z)
     }
     set('ApplyForceToEntity', 'void', 'Entity entity, int type, float x, float y, float z, float offX, float offY, float offZ, int bone, BOOL local, BOOL localOffset, BOOL scaleByMass, BOOL audio, BOOL scaleByTimeWarp',
-      (ctx, handle: number, type: number, x: number, y: number, z: number, _ox: number, _oy: number, _oz: number, _bone: number, local: boolean) => force(ctx, handle, type, [x, y, z], local),
+      (ctx, handle: number, type: number, x: number, y: number, z: number, ox: number, oy: number, oz: number, _bone: number, local: boolean, localOffset: boolean) => {
+        const found = world.byHandle(handle)
+        force(ctx, handle, type, [x, y, z], local, localOffset && found !== undefined ? apply(found.rotation, ox, oy, oz) : [ox, oy, oz])
+      },
     )
     set('ApplyForceToEntityCenterOfMass', 'void', 'Entity entity, int type, float x, float y, float z, BOOL p5, BOOL local, BOOL scaleByMass, BOOL p8',
       (ctx, handle: number, type: number, x: number, y: number, z: number, _p5: boolean, local: boolean) => force(ctx, handle, type, [x, y, z], local),
@@ -647,7 +658,7 @@ export class Body {
   #settle(seconds: number): void {
     const { playerPed } = this.#world
     for (const entity of this.#world.entities) {
-      if (entity.owner !== undefined || entity === playerPed || entity.vehicle !== undefined || this.#errands.holds(entity)) continue
+      if (entity.owner !== undefined || entity === playerPed || entity.vehicle !== undefined || this.#errands.holds(entity) || this.roads.holds(entity)) continue
       const type = entityTypeOf(entity.type)
       if (type === EntityType.vehicle ? grounded(entity) : type === EntityType.ped && loose(entity)) this.#rest(entity, SINKS * seconds, this.#near(entity))
     }
@@ -670,10 +681,10 @@ export class Body {
   }
 
   /** Leva a base de uma entidade até o chão, no máximo `most` metros de cada vez: o do mapa ou, sem ele, `floor`. */
-  #rest(entity: ClientEntity, most: number, floor: number | undefined): boolean {
+  #rest(entity: ClientEntity, most: number, floor: number | undefined, deep = SETTLES): boolean {
     const base = entity.z + baseOf(entity)
     const ground = this.#map.ground(entity.x, entity.y, base + 1) ?? floor
-    if (ground === undefined || Math.abs(ground - base) >= SETTLES) return false
+    if (ground === undefined || base - ground >= deep || ground - base >= SETTLES) return false
     const left = ground - base
     if (Math.abs(left) > 0.005) entity.moveTo(entity.x, entity.y, Math.fround(entity.z + Math.max(-most, Math.min(most, left))))
     return true
@@ -840,7 +851,7 @@ export class Body {
     for (const name of ['PlaceObjectOnGroundProperly', 'PlaceObjectOnGroundProperly_2']) set(name, 'BOOL', 'Object object', settle)
     set('SetVehicleOnGroundProperly', 'BOOL', 'Vehicle vehicle', (handle: number) => {
       const vehicle = entity(handle)
-      return vehicle !== undefined && this.#rest(vehicle, Infinity, this.#near(vehicle))
+      return vehicle !== undefined && this.#rest(vehicle, Infinity, this.#near(vehicle), DEEP)
     })
     set('GetEntityHeightAboveGround', 'float', 'Entity entity', (handle: number) => {
       const found = entity(handle)
