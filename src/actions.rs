@@ -258,14 +258,25 @@ const OBJECT: &str = r#"
 local distance = (tonumber(a.distance) or 2) + 0.0
 local ped = PlayerPedId()
 local at = GetOffsetFromEntityInWorldCoords(ped, 0.0, distance, 0.0)
-local object = CreateObject(hash, at.x, at.y, at.z, true, true, false)
+local function create(networked)
+    local object = CreateObject(hash, at.x, at.y, at.z, networked, networked, false)
+    if not yes(object) or not yes(DoesEntityExist(object)) then return end
+    SetEntityHeading(object, GetEntityHeading(ped))
+    PlaceObjectOnGroundProperly(object)
+    if a.frozen then FreezeEntityPosition(object, true) end
+    return object
+end
+local object, note = create(true), nil
+-- Some servers delete what a client creates on the network; a local prop is out of their reach.
+if object then Wait(600) end
+if not object or not yes(DoesEntityExist(object)) then
+    object = create(false)
+    note = 'this server deletes networked props created by a client, so this one is local: only this player sees it'
+end
 SetModelAsNoLongerNeeded(hash)
-if not yes(object) or not yes(DoesEntityExist(object)) then error('the object was not created: ' .. a.model, 0) end
-SetEntityHeading(object, GetEntityHeading(ped))
-PlaceObjectOnGroundProperly(object)
-if a.frozen then FreezeEntityPosition(object, true) end
+if not object then error('the object was not created: ' .. a.model, 0) end
 local now = GetEntityCoords(object)
-return { handle = object, model = a.model, x = now.x, y = now.y, z = now.z }
+return { handle = object, model = a.model, x = now.x, y = now.y, z = now.z, note = note }
 "#;
 
 const CLEAR: &str = r#"

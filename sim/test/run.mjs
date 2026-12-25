@@ -2768,6 +2768,13 @@ await test('rastro: as ações vestem, trocam o modelo, criam um prop e limpam e
   show('object', object)
   equal(await lua(`return { DoesEntityExist(${object.handle}), IsEntityPositionFrozen(${object.handle}) }`), [1, 1])
   must((await run({ do: 'look_at', entity: object.handle })).errorDeg <= 3, object)
+  equal(object.note, undefined)
+  // Num servidor que apaga o que o client cria em rede, o prop fica só na tela do player, e o resultado diz isso.
+  await lua("Barra = true AddEventHandler('entityCreated', function(entity) if Barra and DoesEntityExist(entity) then DeleteEntity(entity) end end)", { side: 'server' })
+  const local = await act('object', { model: 'prop_bench_01a', distance: 5 })
+  await lua('Barra = false', { side: 'server' })
+  must(local.note?.includes('local') && (await lua(`Wait(500) return DoesEntityExist(${local.handle})`)) === 1, local)
+  await lua(`DeleteEntity(${local.handle})`)
   await lua("RequestModel('kuruma') while not HasModelLoaded('kuruma') do Wait(0) end local p = GetEntityCoords(PlayerPedId()) CreateVehicle('kuruma', p.x + 4.0, p.y, p.z, 0.0, true, false) RequestModel('a_m_y_business_01') while not HasModelLoaded('a_m_y_business_01') do Wait(0) end CreatePed(4, 'a_m_y_business_01', p.x - 3.0, p.y, p.z, 0.0, true, false)")
   const swept = await act('clear')
   show('clear', swept)
