@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -101,15 +101,21 @@ fn extract(home: &Path) -> Result<PathBuf> {
 pub struct Simulator {
     cfg: Arc<Config>,
     child: Mutex<Option<Child>>,
+    bridge: OnceLock<Bridge>,
 }
 
 impl Simulator {
     pub fn new(cfg: Arc<Config>) -> Self {
-        Self { cfg, child: Mutex::new(None) }
+        Self { cfg, child: Mutex::new(None), bridge: OnceLock::new() }
     }
 
-    fn bridge(&self) -> Result<Bridge> {
-        Bridge::new(Arc::new(self.cfg.simulated()))
+    /// Uma só: a janela pergunta pela tela várias vezes por segundo, e montar um cliente HTTP a cada vez lê os
+    /// certificados do Windows e abre outra conexão.
+    fn bridge(&self) -> Result<&Bridge> {
+        if self.bridge.get().is_none() {
+            let _ = self.bridge.set(Bridge::new(Arc::new(self.cfg.simulated()))?);
+        }
+        Ok(self.bridge.get().unwrap())
     }
 
     pub async fn status(&self) -> Value {

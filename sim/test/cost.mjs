@@ -123,5 +123,15 @@ try {
   }
   daemon.kill()
 }
-await sleep(1000)
-rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+// No Windows a pasta só sai depois que o último processo do navegador fecha.
+for (let i = 0; ; i++) {
+  await sleep(1000)
+  try {
+    rmSync(dir, { recursive: true, force: true })
+    break
+  } catch (error) {
+    if (i < 30) continue
+    console.log(`sobrou ${dir}: ${error.message}`)
+    break
+  }
+}
