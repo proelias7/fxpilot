@@ -552,7 +552,10 @@ await test('com tudo parado, a tela só recebe o mundo de novo quando ele muda',
     const still = await asked()
     if (still > 6) throw new Error(`${still} pedidos com tudo parado`)
     const moving = asked()
-    await lua('CreateThread(function() local p = GetEntityCoords(PlayerPedId()) for i = 1, 60 do SetEntityCoords(PlayerPedId(), p.x + (i % 2) * 0.1, p.y, p.z) Wait(16) end SetEntityCoords(PlayerPedId(), p) end)')
+    // Pela tecla, e não por um script do agente: enquanto ele espera, o emulador adianta o relógio, e a volta acabaria num instante.
+    await page.press('w', 'KeyW', 87, ['keyDown'])
+    await pause(1000)
+    await page.press('w', 'KeyW', 87, ['keyUp'])
     if ((await moving) < 15) throw new Error(`${await moving} pedidos com o player andando`)
   } finally {
     live = false
