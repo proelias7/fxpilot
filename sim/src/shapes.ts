@@ -33,6 +33,8 @@ export interface WornOrder {
   /** O .ytd da textura que o ped veste, e com o que o nome dela começa, se o arquivo tem as de outras peças. */
   readonly ytd: string | undefined
   readonly texture: string | undefined
+  /** O .ytd da cabeça que dá a cor à pele que a peça mostra, se ela só veio na clara. */
+  readonly skin: string | undefined
   /** O .yft do ped, se uma resource o traz. */
   readonly skeleton: string | undefined
 }
@@ -103,7 +105,7 @@ export function readShape(order: ShapeOrder): Uint8Array | undefined {
 }
 
 /** Uma peça de roupa para a tela: a forma, como a de um modelo, com os ossos que levam cada ponto. */
-export function readWorn({ key, file, name, slot, ytd, texture, skeleton }: WornOrder): Uint8Array | undefined {
+export function readWorn({ key, file, name, slot, ytd, texture, skin, skeleton }: WornOrder): Uint8Array | undefined {
   return attempt(() => {
     const rsc = open(file)
     const at = drawableIn(rsc, 'ydd', name)
@@ -115,13 +117,35 @@ export function readWorn({ key, file, name, slot, ytd, texture, skeleton }: Worn
     const embedded = embeddedIn(rsc, at)
     const own = named !== undefined || embedded === undefined ? [] : texturesOf(rsc, embedded, new Set(parts.flatMap(({ texture }) => texture ?? [])), undefined, true)
     return pack((put) => ({
-      dicts: [], rest, sleeves, sole, slot,
+      dicts: [], rest, sleeves, sole, slot, skin: skin && attempt(() => skinOf(skin)),
       parts: parts.map(({ points, indices, texture, bones, ...look }) => {
         const painted = named ?? own.find(({ name }) => name === texture)?.name
         return { name: painted, points: put(points), indices: put(indices), bones: put(bones!), ...look, ...(painted === undefined ? {} : { paint: `${key}/${painted}` }) }
       }),
     }))
   })
+}
+
+/** A pele clara com que o jogo guarda os corpos, em média. */
+const FAIR = [172, 133, 116]
+
+/** Por quanto multiplicar a pele clara para ela ficar como a de uma cabeça: a testa e o pescoço são o alto da textura. */
+function skinOf(file: string): number[] | undefined {
+  const rsc = open(file)
+  const [texture] = texturesOf(rsc, 0, new Set(textureNamesIn(rsc)), undefined, true)
+  if (texture === undefined || !texture.format.startsWith('dxt')) return undefined
+  const size = texture.format === 'dxt1' ? 8 : 16
+  const [wide, tall] = [Math.max(1, texture.width >> 2), Math.max(1, texture.height >> 4)]
+  const sums = [0, 0, 0]
+  for (let block = 0; block < wide * tall; block++) {
+    // As duas cores de cada bloco, sem os pontos dele, bastam para a média.
+    for (const from of [8, 6]) {
+      const at = (block + 1) * size - from
+      const color = texture.data[at]! | (texture.data[at + 1]! << 8)
+      for (const [i, part] of [(color >> 11) / 31, ((color >> 5) & 63) / 63, (color & 31) / 31].entries()) sums[i]! += part
+    }
+  }
+  return sums.map((sum, i) => (sum * 255) / (wide * tall * 2) / FAIR[i]!)
 }
 
 /** A rotação por linhas, como a das entidades, e o lugar. */

@@ -71,6 +71,7 @@ uniform float cut;
 uniform float alpha;
 uniform vec4 bare;
 uniform vec3 tint;
+uniform vec3 skin;
 uniform float gloss;
 out vec4 color;
 void main() {
@@ -79,6 +80,9 @@ void main() {
   // As imagens dos scripts chegam já multiplicadas pela transparência.
   if (textured > 1.0) base.rgb /= max(base.a, 0.004);
   if (cut >= 0.0 && base.a < cut) discard;
+  // O tom da pele muda só o que tem cor de pele: numa bermuda, as pernas e não o pano.
+  float red = base.r / max(base.r + base.g + base.b, 0.004);
+  base.rgb *= mix(vec3(1.0), skin, smoothstep(0.365, 0.395, red) * (1.0 - smoothstep(0.54, 0.6, red)));
   // Uma grade sem a textura seria uma parede: um pixel sim, outro não, ela deixa ver atrás.
   if (textured == 0.0 && cut > 0.0 && mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) > 0.5) discard;
   // Sem normal no arquivo vale a da própria face. As duas faces de cada triângulo aparecem.
@@ -193,7 +197,7 @@ function start() {
     return { program, uniforms: Object.fromEntries(names.map((name) => [name, context.getUniformLocation(program, name)])) }
   }
   try {
-    const names = ['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha', 'bare', 'tint', 'gloss']
+    const names = ['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha', 'bare', 'tint', 'skin', 'gloss']
     ;({ program, uniforms } = linked(VERTEX, FRAGMENT, names))
     dresser = linked(WORN, FRAGMENT, [...names, 'bones'])
     loose = { array: context.createVertexArray(), buffer: context.createBuffer() }
@@ -208,6 +212,8 @@ function start() {
     return null
   }
   context.useProgram(program)
+  // Só as peças de roupa trazem pele.
+  context.uniform3fv(uniforms.skin, WHITE)
   const s3tc = context.getExtension('WEBGL_compressed_texture_s3tc')
   const bptc = context.getExtension('EXT_texture_compression_bptc')
   formats = { dxt1: s3tc?.COMPRESSED_RGBA_S3TC_DXT1_EXT, dxt3: s3tc?.COMPRESSED_RGBA_S3TC_DXT3_EXT, dxt5: s3tc?.COMPRESSED_RGBA_S3TC_DXT5_EXT, bc7: bptc?.COMPRESSED_RGBA_BPTC_UNORM_EXT }
@@ -647,11 +653,14 @@ function drawWorn(list, camera, glass) {
     plain(dresser.uniforms, ped.alpha)
     stand(dresser.uniforms, ped)
     gl.uniform4fv(dresser.uniforms.bones, ped.figure.bones)
-    for (const { array, count, blend, paint } of ped.pieces.flatMap(({ parts }) => parts)) {
-      if ((blend === 'glass' || ped.alpha < 1) !== glass) continue
+    for (const { array, count, blend, paint, skin } of ped.pieces.flatMap(({ parts, skin = WHITE }) => parts.map((part) => ({ ...part, skin })))) {
+      // O cabelo é de tiras com fios finos: o miolo deles vai com o que é sólido, e as beiras, com o que é de vidro.
+      const strands = blend === 'cutout' && ped.alpha === 1
+      if (!strands && (blend === 'glass' || ped.alpha < 1) !== glass) continue
       gl.uniform4fv(dresser.uniforms.bare, CLAY)
+      gl.uniform3fv(dresser.uniforms.skin, skin)
       gl.uniform1f(dresser.uniforms.textured, paint?.texture ? 1 : 0)
-      gl.uniform1f(dresser.uniforms.cut, blend === 'glass' ? -1 : blend === 'cutout' ? 0.5 : 0)
+      gl.uniform1f(dresser.uniforms.cut, blend === 'glass' || (strands && glass) ? -1 : strands ? 0.75 : blend === 'cutout' ? 0.5 : 0)
       gl.bindTexture(gl.TEXTURE_2D, paint?.texture ?? null)
       gl.bindVertexArray(array)
       gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0)
