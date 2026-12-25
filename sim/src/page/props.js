@@ -35,7 +35,7 @@ void main() {
   at = uv;
 }`
 /** Uma peça de roupa: cada ponto vai com até quatro ossos, uma matriz de 3 linhas por osso (figure.js). */
-const CARRIED = 23
+const CARRIED = 53
 const WORN = `#version 300 es
 layout(location = 0) in vec3 point;
 layout(location = 1) in vec2 uv;
@@ -652,24 +652,37 @@ function drawWorn(list, camera, glass) {
   }
   gl.useProgram(dresser.program)
   look(dresser.uniforms)
-  for (const ped of list) {
+  const dressed = (ped) => {
     plain(dresser.uniforms, ped.alpha)
     stand(dresser.uniforms, ped)
     gl.uniform4fv(dresser.uniforms.bones, ped.figure.bones)
-    for (const { array, count, blend, paint, skin, slot } of ped.pieces.flatMap(({ parts, skin = WHITE, slot }) => parts.map((part) => ({ ...part, skin, slot })))) {
+    for (const { array, count, blend, paint, skin, slot, color } of ped.pieces.flatMap(({ parts, skin = WHITE, slot, color }) => (color ? parts.filter(({ blend }) => blend !== 'glass').map((part) => ({ ...part, blend: 'solid' })) : parts).map((part) => ({ ...part, skin, slot, color })))) {
       // O cabelo é de tiras com fios finos: o miolo deles vai com o que é sólido, e as beiras, com o que é de vidro.
       const strands = blend === 'cutout' && ped.alpha === 1
       if (!strands && (blend === 'glass' || ped.alpha < 1) !== glass) continue
-      gl.uniform4fv(dresser.uniforms.bare, CLAY)
-      gl.uniform3fv(dresser.uniforms.skin, skin)
+      gl.uniform4fv(dresser.uniforms.bare, color ? [...color, 1] : CLAY)
+      gl.uniform3fv(dresser.uniforms.skin, color ? WHITE : skin)
       // O tronco e os braços são quase só pele; nas outras peças, um pano bege fica de fora.
       gl.uniform1f(dresser.uniforms.fair, slot === ARMS ? 0.34 : 0.365)
-      gl.uniform1f(dresser.uniforms.textured, paint?.texture ? 1 : 0)
+      gl.uniform1f(dresser.uniforms.textured, paint?.texture && !color ? 1 : 0)
       gl.uniform1f(dresser.uniforms.cut, blend === 'glass' || (strands && glass) ? -1 : strands ? 0.75 : blend === 'cutout' ? 0.5 : 0)
       gl.bindTexture(gl.TEXTURE_2D, paint?.texture ?? null)
       gl.bindVertexArray(array)
       gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0)
     }
+  }
+  for (const ped of list) {
+    if (glass && ped.alpha < 1) {
+      // De quem está transparente só se vê o que está na frente: sem isto, apareceria a boca por dentro da cabeça.
+      gl.colorMask(false, false, false, false)
+      gl.depthMask(true)
+      dressed(ped)
+      gl.colorMask(true, true, true, true)
+      gl.depthMask(false)
+      gl.depthFunc(gl.LEQUAL)
+    }
+    dressed(ped)
+    gl.depthFunc(gl.LESS)
   }
   gl.useProgram(program)
 }

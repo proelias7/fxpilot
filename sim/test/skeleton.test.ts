@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { type Clip, TURN } from '../src/geometry/clips.ts'
-import { boneIn, POSED, poseOf } from '../src/skeleton.ts'
+import { boneIn, POSED, poseOf, TRACKED } from '../src/skeleton.ts'
 
 const still = (turns: Record<number, readonly number[]>): Clip => ({
   seconds: 1,
@@ -29,4 +29,11 @@ test('o osso que gira leva os que vêm depois dele, e só da cintura para cima q
   // O objeto preso à mão vai com ela.
   assert.ok(boneIn(pose, 28422).at[0] > 0.4)
   assert.equal(playing(arm).whole, true)
+})
+
+test('os dedos seguem o clipe, à parte dos ossos que o boneco tem', () => {
+  const pose = playing({ 40269: [-0.0622, 0.3612, 0.1358, 0.9205], 58867: [0, 0, 0.6, 0.8] }, true)
+  assert.equal(pose.parts.length, POSED.length * 7)
+  assert.deepEqual(pose.fingers?.flatMap((turn, i) => (turn === null ? [] : [TRACKED[POSED.length + i]])), [58867])
+  assert.equal(playing({ 40269: [0, 0, 0, 1] }).fingers, undefined)
 })

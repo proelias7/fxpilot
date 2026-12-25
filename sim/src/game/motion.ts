@@ -15,6 +15,7 @@ interface Track {
   /** O chão percorrido, em metros, e quanto do passo aparece, de 0 a 1. */
   walked: number
   sway: number
+  rush: number
   /** O chão embaixo de quem está no ar, o mais alto que ele subiu dali, e quando pousou. */
   under: number | undefined
   peak: number
@@ -46,6 +47,8 @@ const GAP = 160
 const JUMP = 12
 /** Quanto o passo leva para começar e acabar, em ms. */
 const EASE = 140
+/** De que velocidade, em m/s, até qual o andar vira corrida. */
+const [WALK, RUN] = [1.8, 4.5]
 /** Quanto os joelhos levam para se esticar depois de um pouso, em ms, e a altura do pulo que os dobra por inteiro. */
 const [ABSORB, HIGH] = [260, 0.6]
 /** Perto disto do chão, em metros, quem outro client move já pousou; e o que se espera por ele, em ms. */
@@ -84,7 +87,7 @@ export class Motion {
     const at: Vec = [entity.x, entity.y, entity.z]
     const track = this.#tracks.get(entity)
     if (track === undefined) {
-      this.#tracks.set(entity, { at, from: at, since: now, lasts: 0, walked: 0, sway: 0, under: undefined, peak: 0, landed: -Infinity })
+      this.#tracks.set(entity, { at, from: at, since: now, lasts: 0, walked: 0, sway: 0, rush: 0, under: undefined, peak: 0, landed: -Infinity })
       return
     }
     const [dx, dy, dz] = [at[0] - track.at[0], at[1] - track.at[1], at[2] - track.at[2]]
@@ -99,11 +102,14 @@ export class Motion {
         // O intervalo entre duas posições varia: a média o disfarça.
         entity.speed = entity.speed === 0 || speed === 0 ? speed : entity.speed + (speed - entity.speed) * 0.4
       }
-      if (!jumped) track.walked += flat
+      // Quem anda dá passos mais curtos que quem corre.
+      if (!jumped) track.walked += flat * (1.6 - 0.6 * track.rush)
       Object.assign(track, { at, from, since: now, lasts })
     } else if (away && now - track.since > GAP) entity.speed = 0
     const walking = Math.abs(entity.speed) > 0.2 && entity.vehicle === undefined
     track.sway = Math.max(0, Math.min(1, track.sway + (walking ? passed : -passed) / EASE))
+    const rush = Math.max(0, Math.min(1, (Math.abs(entity.speed) - WALK) / (RUN - WALK)))
+    if (walking) track.rush += Math.max(-passed / EASE, Math.min(passed / EASE, rush - track.rush))
   }
 
   /** Quem outro client move ainda aparece no ar um pouco depois de ele o dizer no chão: pousa quando chega lá. */
@@ -154,9 +160,9 @@ export class Motion {
     return this.#shown(track)
   }
 
-  /** O passo de um ped: o chão percorrido e quanto dele aparece. */
-  step(entity: ClientEntity): { walked: number; sway: number } {
-    const { walked = 0, sway = 0 } = this.#tracks.get(entity) ?? {}
-    return { walked: sway === 0 ? 0 : Math.round(walked * 1000) / 1000, sway: Math.round(sway * 100) / 100 }
+  /** O passo de um ped: o chão percorrido, em metros de quem corre, quanto dele aparece e se é de quem anda (0) ou corre (1). */
+  step(entity: ClientEntity): { walked: number; sway: number; rush: number } {
+    const { walked = 0, sway = 0, rush = 0 } = this.#tracks.get(entity) ?? {}
+    return { walked: sway === 0 ? 0 : Math.round(walked * 1000) / 1000, sway: Math.round(sway * 100) / 100, rush: sway === 0 ? 0 : Math.round(rush * 100) / 100 }
   }
 }
