@@ -9,7 +9,7 @@ import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
 import { dropUnseen, load, shapesSettled } from './props.js'
 import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
-import { plainPieces } from './built.js'
+import { builtSettled, plainPieces } from './built.js'
 import { cityTile, forgetWanted, tilesSettled } from './tiles.js'
 import { drawSights } from './weapon.js'
 
@@ -659,4 +659,47 @@ window.__shoot = async (on, interfaces = true) => {
   paint(true)
   // A janela pode estar minimizada, e o próximo quadro demorar.
   await Promise.race([nextFrame().then(nextFrame), wait(200)])
+}
+
+/** O tamanho das fotos por câmera livre: o que o agente enxerga de uma imagem, e menos para codificar. */
+const [PHOTO, TALL] = [1280, 720]
+
+/**
+ * Uma foto do mundo como outra câmera o vê (sim/src/look.ts), sem HUD nem textos, desenhada fora da tela: quem está
+ * olhando não vê nada mudar, só a imagem parada por um instante.
+ */
+window.__film = async (shot) => {
+  shooting = true
+  try {
+    const sheet = new OffscreenCanvas(PHOTO, TALL)
+    const on = sheet.getContext('2d')
+    if (shot.built > 0) {
+      const data = await load(`plan.json?x=${shot.x}&y=${shot.y}&feet=${shot.feet}`)
+      if (data !== undefined) shot.plan = { ...JSON.parse(new TextDecoder().decode(data)), built: shot.built }
+    }
+    const draw = () => {
+      forgetWanted()
+      drawScene(on, shot, paintGround(shot.scene.camera, shot.scene.floor, CITY, tile, version, PHOTO, TALL), 1, arrived)
+      settleDuis()
+    }
+    // O que um desenho pede (formas, peças do mapa, texturas) muda o seguinte: repete até não chegar mais nada.
+    const until = performance.now() + 8000
+    for (let seen = -1; seen !== version && performance.now() < until; ) {
+      seen = version
+      draw()
+      await Promise.race([
+        Promise.all([shapesSettled(), builtSettled(), tilesSettled(), picturesSettled(), duisSettled()]),
+        wait(Math.max(0, until - performance.now())),
+      ])
+    }
+    draw()
+    const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: 'image/jpeg', quality: 0.75 })).arrayBuffer())
+    let text = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    return { data: btoa(text), note: captionOf(shot.scene) }
+  } finally {
+    shooting = false
+    // A tela ao vivo volta a se desenhar, com as peças de perto dela.
+    painted = ''
+  }
 }

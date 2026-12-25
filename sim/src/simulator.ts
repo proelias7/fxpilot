@@ -38,6 +38,8 @@ import { before } from './natives.ts'
 import { Outfits } from './outfits.ts'
 import { performanceReport, type Source } from './performance.ts'
 import { Profile } from './profile.ts'
+import { watchFocus } from './look.ts'
+import type { Scene } from './scene.ts'
 import { Body, describeWorld } from './world.ts'
 
 const FRAME = 1000 / 60
@@ -118,6 +120,8 @@ export interface Client {
   readonly body: Body
   readonly loading: Loading
   readonly profile: Profile
+  /** As resources com o foco da NUI, a de cima primeiro. */
+  readonly focus: () => readonly string[]
 }
 
 /** O que build.mjs acrescenta ao motor. */
@@ -374,6 +378,19 @@ export class Simulator {
     return this.#clients
   }
 
+  /** A pasta do servidor no disco, os comandos que o cfg dele roda e o nome que os scripts dão a um modelo. */
+  get dir(): string {
+    return this.#options.dir
+  }
+
+  get commandLines(): string[] {
+    return commands(this.#options)
+  }
+
+  nameOf(model: number): string | undefined {
+    return this.#names.of(model)
+  }
+
   /** Resources no ar (e, com `starting`, as que estão subindo), com a pasta delas no disco. */
   #started(starting = false): { name: string; path: string }[] {
     return this.#placed([...this.engine.server.resources].filter(({ state }) => state === 'started' || (starting && state === 'starting')))
@@ -407,7 +424,7 @@ export class Simulator {
     const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, this.#outfits, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name), this.#field, (text) =>
       this.notes.push({ channel: `${added.process} game`, text }),
     )
-    const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server) }
+    const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server), focus: watchFocus(manager) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
     // Esperando a entrada, o relógio pode correr; esperando a tela, não: quem já está no jogo o veria acelerar.
@@ -622,12 +639,17 @@ export class Simulator {
     return this.map.around(x, y, z, margin).map(({ model, ...piece }) => ({ shape: props.nameOf(model), ...piece }))
   }
 
-  /** O mundo de um client agora, para a tela dele. */
-  world(client: Client) {
+  /** O mundo de um client agora, para a tela dele; `shot`, pela câmera de uma foto. */
+  world(client: Client, shot?: Scene['forced']) {
     // O timer do Node no Windows só acorda a cada 16 ou 31 ms: sem isto o player andaria aos trancos na tela.
     if (!this.#stopped && this.crash === undefined && performance.now() - this.#real > FRAME * 0.8) this.#turn()
     const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
-    return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names)
+    client.body.scene.forced = shot
+    try {
+      return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names)
+    } finally {
+      client.body.scene.forced = undefined
+    }
   }
 
   /** Quantos quadros por segundo o jogo de um client roda: 30 ou 60. */

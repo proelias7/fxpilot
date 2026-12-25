@@ -2,6 +2,8 @@ import { createSocket, type Socket } from 'node:dgram'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 import type { Screen } from './browser.ts'
+import { type CameraArgs, look, shots } from './look.ts'
+import { resourceInfo } from './resources.ts'
 import { forAgent } from './performance.ts'
 import type { Simulator } from './simulator.ts'
 import { placeOf } from './world.ts'
@@ -121,6 +123,17 @@ export class Wire {
         if (screen === undefined) throw new Error(`o player ${player} não está no emulador`)
         return { data: await screen.shoot() }
       }
+      case 'look':
+      case 'film': {
+        const client = clients.get(player)
+        const screen = this.#control.screen(player)
+        if (client === undefined || screen === undefined) throw new Error(`o player ${player} não está no emulador: chame game_connect`)
+        await this.#simulator.mapped
+        if (name === 'look') return look(this.#simulator, client, args)
+        return { shots: await screen.film(shots(this.#simulator, client, args.camera as CameraArgs)) }
+      }
+      case 'resource_info':
+        return resourceInfo(this.#simulator, args)
       case 'coords': {
         await this.#simulator.mapped
         const radius = Math.min(50, Number(args.radius) || 15)

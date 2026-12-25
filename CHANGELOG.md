@@ -6,6 +6,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Emulador: `world_look` diz em texto o que há em volta de um player: ele, a câmera e o foco da NUI, as entidades (com modelo, distância e a resource que as criou), markers, blips e textos na tela. `resource_info` resume o servidor (o que iniciou, o que não e por quê) ou detalha uma resource: manifest, arquivos, stream, exports, comandos, teclas, eventos, callbacks, entidades e erros dos logs.
+- Emulador: `game_screenshot` aceita `camera`, uma câmera livre só para a foto, em volta de um alvo (frente, costas, lados, cima, três quartos; várias de uma vez) ou em coordenadas. A tela do usuário, os scripts e o ped não mudam.
 - `/ai` dentro do jogo (chat ou F8), no Emulator e no servidor local de teste: o pedido chega, com o player, a posição e o veículo, à conversa que a pessoa escolheu (`asks_to` em `GET /agents`, rota `POST /asks/to`), pelo plugin ou pelo `user_drawing` de um agente à espera. Sem conversa escolhida, nada é enviado. Uma conversa com o plugin de antes do 0.1.2 não recebe o pedido: a janela a mostra desabilitada (`outdated` em `GET /agents`) e o jogo diz para atualizar o plugin.
 - `user_drawing` aceita `agent`, um nome curto: o agente que usa `fxpilot call` vira um destino estável na janela, continua listado por 5 minutos entre as chamadas e recebe o `/ai` feito enquanto estava ocupado.
 - Tools `game_action` (teleporte, cura, veículo, arma, item e dinheiro, para ox_inventory, qb/qbx, ESX e vRP), `game_action_save` (guarda em `actions.json` como o servidor faz cada uma) e `game_reply` (responde ao player no jogo).

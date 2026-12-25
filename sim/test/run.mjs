@@ -60,6 +60,63 @@ writeFileSync(join(pack, 'stream/mp_m_freemode_01^jbib_015_u.ydd'), clothYdd('jb
 writeFileSync(join(pack, 'carvariations.meta'), '<CVehicleModelInfoVariation><variationData><Item><modelName>carrinho</modelName><colors><Item><indices content="char_array">27 0 0 0 0 0</indices></Item></colors></Item></variationData></CVehicleModelInfoVariation>')
 writeFileSync(join(pack, 'stream/tapume.ymap'), ymap([{ model: 'tapume', at: [4000, 4005, 10], reach: 200 }]))
 writeFileSync(join(pack, 'stream/tapume.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
+// Para as tools de enxergar: um alvo branco, um cubo de cor em cada lado dele, e uma resource com defeitos. Fora do server.cfg.
+const olhar = join(dir, 'server/resources/[demo]/olhar')
+mkdirSync(join(olhar, 'stream'), { recursive: true })
+mkdirSync(join(olhar, 'web'))
+writeFileSync(join(olhar, 'stream/olhar_alvo.ydr'), boxYdr([-0.5, -0.8, 0], [0.5, 0.8, 1.4], 0xffff))
+for (const [name, color] of [['frente', 0xf800], ['tras', 0x07e0], ['direita', 0x001f], ['esquerda', 0xffe0]]) writeFileSync(join(olhar, `stream/olhar_${name}.ydr`), boxYdr([-0.2, -0.2, 0], [0.2, 0.2, 0.4], color))
+writeFileSync(join(olhar, 'web/index.html'), '<body></body>')
+writeFileSync(join(olhar, 'fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\nauthor 'teste'\nversion '1.2.0'\nui_page 'web/index.html'\nfiles { 'web/index.html', 'web/sumiu.js' }\nclient_script 'client.lua'\nserver_scripts { 'server.lua', 'nao_existe.lua' }\n")
+writeFileSync(join(olhar, 'server.lua'), `
+exports('dobro', function(n) return n * 2 end)
+exports('carro', function(x, y, z) return NetworkGetNetworkIdFromEntity(CreateVehicleServerSetter(GetHashKey('carrinho'), 'automobile', x, y, z, 0.0)) end)
+RegisterCommand('olhar_server', function() end)
+RegisterNetEvent('olhar:oi', function() end)
+AddEventHandler('playerDropped', function() end)
+CreateThread(function() error('falha de teste do olhar') end)
+`)
+writeFileSync(join(olhar, 'client.lua'), `
+local function obj(name, x, y, z, heading)
+  local model = GetHashKey(name)
+  RequestModel(model)
+  while not HasModelLoaded(model) do Wait(0) end
+  local made = CreateObjectNoOffset(model, x, y, z, false, false, false)
+  SetEntityHeading(made, heading)
+  FreezeEntityPosition(made, true)
+  return made
+end
+exports('montar', function(x, y, z)
+  local target = obj('olhar_alvo', x, y, z, 90.0)
+  for name, at in pairs({ olhar_frente = vector3(0.0, 2.0, 0.0), olhar_tras = vector3(0.0, -2.0, 0.0), olhar_direita = vector3(2.0, 0.0, 0.0), olhar_esquerda = vector3(-2.0, 0.0, 0.0) }) do
+    local p = GetOffsetFromEntityInWorldCoords(target, at.x, at.y, at.z)
+    obj(name, p.x, p.y, p.z, 90.0)
+  end
+  local blip = AddBlipForCoord(x, y, z)
+  BeginTextCommandSetBlipName('STRING')
+  AddTextComponentSubstringPlayerName('Ponto do olhar')
+  EndTextCommandSetBlipName(blip)
+  CreateThread(function()
+    while GetResourceState('olhar') == 'started' do
+      DrawMarker(1, x + 3.0, y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.5, 255, 0, 255, 100, false, false, 2, false, nil, nil, false)
+      SetDrawOrigin(x, y, z + 2.0, 0)
+      BeginTextCommandDisplayText('STRING')
+      AddTextComponentSubstringPlayerName('~r~Alvo do olhar')
+      EndTextCommandDisplayText(0.0, 0.0)
+      ClearDrawOrigin()
+      Wait(0)
+    end
+  end)
+  return target
+end)
+RegisterCommand('olhar_foco', function() SetNuiFocus(true, true) end)
+RegisterCommand('olhar_solta', function() SetNuiFocus(false, false) end)
+RegisterKeyMapping('olhar_foco', 'Foca o olhar', 'keyboard', 'F9')
+RegisterNUICallback('olhar_ok', function(_, cb) cb('ok') end)
+`)
+const quebrada = join(dir, 'server/resources/[demo]/olhar_quebrada')
+mkdirSync(quebrada)
+writeFileSync(join(quebrada, 'fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\ndependency 'naoexiste'\n")
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
@@ -2447,6 +2504,109 @@ await test('/ai para uma conversa com o plugin antigo diz para atualizá-lo', as
   equal(await poll(), null)
   await api('/asks/to', { session: null })
 })
+/** Todos os blocos de uma resposta, e não só o primeiro. */
+const blocks = async (name, args) => (await rpc('tools/call', { name, arguments: args })).result
+const near = [500, 500, 30]
+await test('olhar: world_look diz o que há em volta, com quem criou, e cabe no limite', async () => {
+  await call('game_connect')
+  await call('server_command', { command: 'ensure pacote' })
+  await call('server_command', { command: 'ensure olhar' })
+  await lua(`local p = PlayerPedId() SetNuiFocus(false, false) SetEntityCoordsNoOffset(p, ${near[0] - 8}.0, ${near[1]}.0, ${near[2] + 1}.0, false, false, false) SetEntityHeading(p, 270.0) Wait(500)`)
+  const target = await lua(`return exports.olhar:montar(${near.map((n) => `${n}.0`).join(', ')})`)
+  const car = await lua(`return exports.olhar:carro(${near[0]}.0, ${near[1] + 10}.0, ${near[2] + 0.5})`, { side: 'server' })
+  await lua('Wait(1500) ExecuteCommand("olhar_foco") Wait(200)')
+  const seen = await call('world_look', { radius: 40 })
+  console.log(JSON.stringify(seen))
+  equal([seen.me.nui_focus, seen.me.camera.by, Math.round(seen.me.x)], ['olhar', 'game', near[0] - 8])
+  const mine = seen.entities.find((e) => e.handle === target)
+  equal([mine.type, mine.model, mine.resource, mine.side, mine.frozen, mine.drawn, mine.heading, mine.on_screen], ['object', 'olhar_alvo', 'olhar', 'client', true, 'model', 90, true])
+  const vehicle = seen.entities.find((e) => e.net_id === car)
+  equal([vehicle.type, vehicle.model, vehicle.resource, vehicle.side, vehicle.drawn], ['vehicle', 'carrinho', 'olhar', 'server', 'model'])
+  equal(seen.entities.map((e) => e.distance), seen.entities.map((e) => e.distance).sort((a, b) => a - b))
+  equal(seen.markers[0].type, 1)
+  equal(seen.blips.some((b) => b.name === 'Ponto do olhar' && b.resource === 'olhar'), true)
+  equal(seen.texts.find((t) => t.kind === 'world').text, 'Alvo do olhar')
+  const few = await call('world_look', { types: ['object'], limit: 2, resource: 'olhar' })
+  equal([few.entities.length, few.omitted, few.markers, few.blips, few.texts], [2, { object: 3 }, undefined, undefined, undefined])
+  for (const [args, part] of [[{ types: ['carro'] }, 'types não conhece carro'], [{ resource: 'olha' }, 'olhar'], [{ radius: -1 }, 'radius']]) {
+    const error = await call('world_look', args).then(() => '', (error) => error.message)
+    if (!error.includes(part)) throw new Error(error)
+  }
+  await lua('ExecuteCommand("olhar_solta") Wait(100)')
+  equal((await call('world_look', { types: [] })).me.nui_focus, undefined)
+})
+await test('olhar: resource_info resume o servidor e detalha uma resource', async () => {
+  const all = await call('resource_info')
+  console.log(JSON.stringify(all))
+  equal([all.started.includes('olhar'), all.started.includes('agent_bridge'), all.stopped.includes('olhar_quebrada')], [true, false, true])
+  const why = Object.fromEntries(all.problems.map((p) => [p.resource, p.why]))
+  equal([why.olhar.includes('nao_existe.lua'), why.olhar.includes('falha de teste do olhar'), why.olhar_quebrada], [true, true, 'dependência naoexiste não existe'])
+  equal((await call('resource_info', { contains: 'quebr' })).stopped, ['olhar_quebrada'])
+  const one = await call('resource_info', { name: 'olhar' })
+  console.log(JSON.stringify(one))
+  equal([one.state, one.manifest.version, one.stream.files, one.ui_page], ['started', '1.2.0', { ydr: 5 }, 'web/index.html'])
+  equal([one.exports.server.sort(), one.exports.client, one.commands.server, one.commands.client.sort()], [['carro', 'dobro'], ['montar'], ['olhar_server'], ['olhar_foco', 'olhar_solta']])
+  equal([one.keys, one.events.server, one.nui_callbacks], [[{ command: 'olhar_foco', description: 'Foca o olhar', key: 'F9' }], ['olhar:oi'], ['olhar_ok']])
+  equal([one.builtin_events.includes('playerDropped'), one.entities.object, one.entities.vehicle], [true, 5, 1])
+  equal([one.missing_files.sort(), one.errors.some((line) => line.includes('falha de teste do olhar'))], [['file web/sumiu.js', 'server_script nao_existe.lua'], true])
+  const error = await call('resource_info', { name: 'olha' }).then(() => '', (error) => error.message)
+  if (!error.includes('parecidas: olhar')) throw new Error(error)
+})
+await test('olhar: fotos por câmera livre mostram o lado certo sem mexer na câmera do jogo', async () => {
+  const target = (await call('world_look', { types: ['object'], resource: 'olhar' })).entities.find((e) => e.model === 'olhar_alvo').handle
+  const view = await open()
+  /** Onde fica o meio dos pontos de cada cor, em frações da imagem, e quantos são. */
+  const spots = (data) => view.evaluate(`fetch('data:image/jpeg;base64,${data}').then(async (r) => {
+    const image = await createImageBitmap(await r.blob())
+    const g = new OffscreenCanvas(image.width, image.height).getContext('2d')
+    g.drawImage(image, 0, 0)
+    const { data } = g.getImageData(0, 0, image.width, image.height)
+    const found = {}
+    for (let i = 0; i < data.length; i += 4) {
+      const [r, green, b] = [data[i], data[i + 1], data[i + 2]]
+      const color = r > 90 && green < r * 0.4 && b < r * 0.4 ? 'red' : green > 90 && r < green * 0.4 && b < green * 0.5 ? 'green' : b > 90 && r < b * 0.4 && green < b * 0.5 ? 'blue' : r > 110 && green > r * 0.75 && b < r * 0.35 ? 'yellow' : undefined
+      if (color === undefined) continue
+      const spot = (found[color] ??= [0, 0, 0])
+      spot[0] += (i / 4) % image.width / image.width
+      spot[1] += Math.floor(i / 4 / image.width) / image.height
+      spot[2]++
+    }
+    return { size: [image.width, image.height], ...Object.fromEntries(Object.entries(found).filter(([, [, , n]]) => n > 150).map(([color, [x, y, n]]) => [color, [x / n, y / n, n]])) }
+  })`)
+  const shoot = async (name, camera) => {
+    const result = await blocks('game_screenshot', { camera })
+    if (result.isError) throw new Error(result.content[0].text)
+    const shots = []
+    for (let i = 0; i < result.content.length; i += 2) shots.push({ label: result.content[i].text, data: result.content[i + 1].data })
+    if (process.env.SIM_SHOTS) shots.forEach(({ data }, i) => writeFileSync(join(process.env.SIM_SHOTS, `${name}-${i + 1}.jpg`), Buffer.from(data, 'base64')))
+    return shots
+  }
+  const cameras = () => lua('return { GetGameplayCamCoord(), GetFinalRenderedCamCoord(), GetEntityCoords(PlayerPedId()) }')
+  const before = await cameras()
+  const shots = await shoot('alvo', { target, angle: ['front', 'back', 'right', 'top'], distance: 6 })
+  console.log(shots.map(({ label }) => label).join(' | '))
+  const [front, back, right, top] = await Promise.all(shots.map(({ data }) => spots(data)))
+  const x = (seen, color) => (seen[color] === undefined ? undefined : seen[color][0] < 0.42 ? 'left' : seen[color][0] > 0.58 ? 'right' : 'middle')
+  equal([front.size, x(front, 'red'), x(front, 'blue'), x(front, 'yellow')], [[1280, 720], 'middle', 'left', 'right'])
+  equal([x(back, 'green'), x(back, 'blue'), x(back, 'yellow')], ['middle', 'right', 'left'])
+  equal([x(right, 'blue'), x(right, 'red'), x(right, 'green')], ['middle', 'right', 'left'])
+  equal([x(top, 'blue'), x(top, 'yellow'), top.red[1] < 0.42, top.green[1] > 0.58], ['right', 'left', true, true])
+  await shoot('carro', { target: (await call('world_look', { types: ['vehicle'] })).entities[0].handle, angle: ['three_quarter', 'right'] })
+  await shoot('player', { target: 'player', angle: 'front' })
+  await shoot('exata', { at: [near[0] + 9, near[1] - 9, near[2] + 6], look: near })
+  // Um lugar longe do player: a foto é de lá.
+  await shoot('longe', { target: [3000, 3000, 12], angle: 'three_quarter', distance: 25 })
+  equal(await cameras(), before)
+  view.close()
+  for (const [args, part] of [[{ env: 'game', camera: {} }, 'só existe no Emulator'], [{ camera: { angle: 'lado' } }, 'camera.angle'], [{ camera: { target: 999999 } }, 'não há 999999'], [{ camera: { target: 'vehicle' } }, 'não está num veículo'], [{ camera: { at: [0, 0, 0] } }, 'precisa de look']]) {
+    const result = await blocks('game_screenshot', args)
+    if (!result.isError || !result.content[0].text.includes(part)) throw new Error(JSON.stringify(result).slice(0, 300))
+  }
+  equal((await call('game_screenshot')).mimeType, 'image/jpeg')
+  await call('server_command', { command: 'stop olhar' })
+  await call('server_command', { command: 'stop pacote' })
+})
+
 listening = false
 second?.close()
 page?.close()

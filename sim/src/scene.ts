@@ -83,6 +83,8 @@ interface Link {
  * jogo, que segue o player em terceira pessoa.
  */
 export class Scene {
+  /** A câmera de uma foto do agente (look.ts): vale durante uma leitura do mundo, em que nenhum script roda. */
+  forced: { readonly camera: Camera; readonly floor: number } | undefined
   /** Se quem olha trocou a câmera pelo mapa visto de cima, com o norte para cima. */
   above = false
   /** O campo de visão da arma que o player aponta, em graus; sem valor, ele não aponta nenhuma. */
@@ -139,7 +141,7 @@ export class Scene {
 
   /** A câmera por onde se vê o mundo. */
   get camera(): Camera {
-    return this.#world.cameras.rendered ?? this.#game
+    return this.forced?.camera ?? this.#world.cameras.rendered ?? this.#game
   }
 
   /** Para onde a câmera do jogo olha: "frente", para quem anda com o teclado. */
@@ -363,14 +365,14 @@ export class Scene {
   }
 
   describe() {
-    if (this.#world.cameras.rendered === undefined) this.#orbit()
+    if (this.#world.cameras.rendered === undefined && this.forced === undefined) this.#orbit()
     const { camera } = this
     const actors = this.#actors(camera)
     return {
       camera: { x: camera.x, y: camera.y, z: camera.z, m: camera.rotation, fov: camera.fov },
       /** Se é a câmera do jogo, que o mouse de quem testa gira. */
       game: camera === this.#game,
-      floor: this.#floor(camera, camera === this.#game ? undefined : actors[0]),
+      floor: this.forced?.floor ?? this.#floor(camera, camera === this.#game ? undefined : actors[0]),
       actors: actors.map((entity) => (entityTypeOf(entity.type) === EntityType.vehicle ? this.#vehicle(entity) : this.#ped(entity))),
     }
   }

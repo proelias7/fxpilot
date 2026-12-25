@@ -20,6 +20,7 @@ import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
 import { reader } from './aside.ts'
+import { type Shot, staged } from './look.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
 import { clothes, props as models } from './props.ts'
 import { turns } from './turns.ts'
@@ -446,6 +447,18 @@ export class Screen {
       } finally {
         await this.#run('__shoot(false)').catch(() => {})
       }
+    })
+  }
+
+  /** As fotos do agente por outras câmeras, desenhadas fora da tela: a de quem está olhando não muda. */
+  film(shots: readonly Shot[]): Promise<{ label: string; data: string; note: string }[]> {
+    return this.#alone(async () => {
+      const taken = []
+      for (const shot of shots) {
+        const image = (await this.#run(`__film(${JSON.stringify(staged(this.#simulator, this.#client, shot))})`)) as { data: string; note: string }
+        taken.push({ label: shot.label, ...image })
+      }
+      return taken
     })
   }
 

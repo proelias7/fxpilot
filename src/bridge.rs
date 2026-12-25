@@ -134,7 +134,8 @@ impl Bridge {
     /// Pedido ao próprio simulador (conectar player, banco, log do client), fora de qualquer resource.
     pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
         // Entrar carrega todas as resources no client: num servidor grande passa do prazo comum.
-        let timeout = if route == "connect" { Duration::from_secs(90) } else { TIMEOUT };
+        // Uma foto espera os modelos e as texturas: são até 4, de até 8 s cada.
+        let timeout = if route == "connect" || route == "film" { Duration::from_secs(90) } else { TIMEOUT };
         self.send(&format!("sim/{route}"), body, timeout).await.map_err(|e| self.refused(route, e))
     }
 
