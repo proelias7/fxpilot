@@ -6,6 +6,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Emulador: física nos veículos de rodas. Cada carro, moto e caminhão tem motor com marchas, pneus que perdem aderência, freio, freio de mão, suspensão, peso, inclinação, salto, queda, batida em parede, em objeto e em outro veículo (que é empurrado e amassa). Antes todos andavam igual, até 126 km/h. O `handling.meta` de uma resource iniciada vale para o veículo dela ou do jogo, e `SetVehicleHandlingFloat/Int/Vector/Field`, `SetVehicleEnginePowerMultiplier`, `SetVehicleEngineTorqueMultiplier`, `ModifyVehicleTopSpeed`, `SetVehicleReduceGrip` e as forças mudam o carro na hora. Sem `handling.meta`, um veículo do jogo usa a velocidade, a aceleração, o freio e a aderência dele, e o resto é o comum na classe. Só o veículo que anda gasta CPU. Barcos, aviões e helicópteros seguem com a direção simples.
 - Emulador: tool `game_trace` (e `trace: true` no `game_run`), que mostra na ordem o que passa entre os scripts: eventos com quem manda e quem trata (`handled: false` no nome errado), mensagens e callbacks de NUI com a resposta, queries com linhas e erro, comandos e state bags. Desligada, não liga hook nenhum.
 - Passos novos do `game_run`: `key` (tecla como a do jogador, dispara controles e RegisterKeyMapping) e `skip` (adianta até 2 horas o relógio do jogo e o `os.time`/`NOW()` dos scripts), só no Emulator, e `look_at`, que aponta a câmera para um ponto ou entidade, nos dois modos.
 - Ações `clothes`, `model`, `object` e `clear` no `game_action`.
