@@ -143,6 +143,9 @@ test('uma roupa que não está em arquivo toma a forma da mais simples do corpo,
   assert.deepEqual(dressed([[3, 4], [4, 90], [6, 80], [8, 2], [11, 300]]), ['head_000_r', 'uppr_000_r', 'lowr_000_r *', 'feet_001_u *', 'jbib_000_u *'])
   // Com a camisa em arquivo, os braços e o que vai por baixo são os que o script pôs.
   assert.deepEqual(dressed([[3, 4], [6, 1], [8, 2], [11, 3]]), ['head_000_r', 'uppr_004_r', 'lowr_000_r', 'feet_001_u', 'accs_002_u', 'jbib_003_u'])
+  // Quem não tem o modelo em arquivo, como o Michael, usa esse corpo.
+  assert.equal(clothes.has(joaat('player_zero')), false)
+  assert.deepEqual(clothes.lent().map(({ shape, plain }) => `${clothes.order(shape)!.file.split(/[\\/]/).at(-1)!.split('.')[0]}${plain ? ' *' : ''}`), ['head_000_r', 'uppr_000_r', 'lowr_000_r *', 'feet_001_u *', 'jbib_000_u *'])
   assert.deepEqual(dressed([[3, 90], [6, 1], [8, 2], [11, 533]]), ['head_000_r', 'uppr_000_r', 'lowr_000_r', 'feet_001_u', 'accs_002_u', `${pack}^jbib_000_u`])
 })
 

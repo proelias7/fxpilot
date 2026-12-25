@@ -12,7 +12,7 @@ const hash = (name: string) => hashString(name) >>> 0
 const FEMALE = hash('mp_f_freemode_01')
 const CROUCHED = hash('move_ped_crouched')
 /** Os modelos de ped que são bichos. */
-const ANIMALS = new Set(
+export const ANIMALS = new Set(
   ['boar', 'cat_01', 'chickenhawk', 'chimp', 'chimp_02', 'chop', 'chop_02', 'cormorant', 'cow', 'coyote', 'coyote_02', 'crow', 'deer', 'deer_02', 'dolphin', 'fish', 'hen',
     'humpback', 'husky', 'killerwhale', 'mtlion', 'mtlion_02', 'panther', 'pig', 'pigeon', 'poodle', 'pug', 'pug_02', 'rabbit_01', 'rabbit_02', 'rat', 'retriever',
     'rhesus', 'rottweiler', 'seagull', 'sharkhammer', 'sharktiger', 'shepherd', 'stingray', 'westy'].map((name) => hash(`a_c_${name}`)),

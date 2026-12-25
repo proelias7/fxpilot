@@ -7,7 +7,7 @@ import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import { clips } from './clips.ts'
 import { Attachments, type Joint } from './game/attachments.ts'
-import { clipsetOf, crouched } from './game/peds.ts'
+import { ANIMALS, clipsetOf, crouched } from './game/peds.ts'
 import { playing as playingOf } from './game/anims.ts'
 import { type Doing, Gait, styleOf } from './gait.ts'
 import type { Motion, Posture } from './game/motion.ts'
@@ -516,6 +516,8 @@ export class Scene {
   #ped(entity: ClientEntity) {
     /** De qual player emulado é o ped: a roupa dele tem a cor do player até ele a trocar. */
     const owner = entity === this.#world.playerPed || entity.type === NetObjType.player ? this.#playerOf(entity.owner) : undefined
+    /** Uma pessoa sem o modelo em arquivo aparece com o corpo do jogo que houver. */
+    const lent = !clothes.has(entity.model) && !ANIMALS.has(entity.model >>> 0)
     return {
       ...this.#place(entity),
       type: 'ped' as const,
@@ -529,8 +531,8 @@ export class Scene {
       ...this.armed(entity),
       female: entity.model === FEMALE,
       /** As peças que as resources trazem: no lugar das outras fica o boneco. */
-      worn: clothes.wornBy(entity.model, entity.appearance),
-      whole: !clothes.isFreemode(entity.model),
+      worn: lent ? clothes.lent() : clothes.wornBy(entity.model, entity.appearance),
+      whole: !lent && !clothes.isFreemode(entity.model),
       /** A peça 15 é a de quem está sem camisa, nos dois corpos do jogo. */
       topless: entity.appearance.components.get(11)?.[0] === 15,
       player: owner?.number,

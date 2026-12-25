@@ -110,6 +110,9 @@ const lastOf = (numbers: Iterable<number>) => Math.max(-1, ...numbers) + 1
 const [ARMS, SHIRT, TOP] = [3, 8, 11]
 const PLAIN: Readonly<Record<number, number>> = { [ARMS]: 0, 4: 0, 6: 1, [TOP]: 0 }
 
+/** Um número de peça que nenhum ped tem. */
+const NOWHERE = -1
+
 /** Onde está uma peça que um ped veste. */
 type Found = { readonly piece: Piece; readonly id: string; readonly name: string }
 
@@ -151,6 +154,21 @@ export class Clothes {
   /** Se é o ped que os players vestem peça por peça: os outros vêm inteiros nos arquivos deles. */
   isFreemode(model: number): boolean {
     return FREEMODE.has(model >>> 0)
+  }
+
+  /** Se há como mostrar o próprio ped: um dos dois que os players vestem ou um que uma resource traz. */
+  has(model: number): boolean {
+    return this.#pedOf(model) !== undefined
+  }
+
+  /** O corpo do jogo que a pasta trouxer, com as roupas simples: o de quem não tem o modelo em arquivo, como o Michael de antes de um script escolher o player. */
+  lent(): { slot: number; shape: string; plain?: true }[] {
+    const nobody = { components: new Map(Object.keys(PLAIN).map((slot) => [Number(slot), [NOWHERE, 0, 0]])), headBlend: undefined } as unknown as PedAppearance
+    for (const model of FREEMODE.keys()) {
+      const worn = this.wornBy(model, nobody)
+      if (worn.some(({ slot }) => slot === 0)) return worn
+    }
+    return []
   }
 
   /** O que um ped veste, por componente, para a tela pedir (`order`): o que as resources e a pasta dos corpos trazem. `plain` é a forma de outra peça (PLAIN). */
