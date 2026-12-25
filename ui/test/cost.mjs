@@ -47,7 +47,7 @@ try {
   call('game_connect'); await sleep(9000); await measure('1 player no palco')
   let main
   for (const page of await targets()) if ((await evaluate(page, "document.querySelectorAll('button').length")) > 3) main = page
-  console.log('escondida:', await evaluate(main, 'document.hidden'))
+  console.log('escondida:', await evaluate(main, 'document.hidden'), '| aviso:', await evaluate(main, "document.querySelector('.notice')?.textContent ?? ''"))
   console.log('botoes', await evaluate(main, "[...document.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')||b.title||b.textContent.trim()).join(' ; ')"))
   for (const turn of [1, 2]) {
     const t = performance.now()

@@ -437,12 +437,6 @@ mod script_tests {
         let two = kill_script("C:/FiveM", Some(Player::Two));
         assert!(two.contains(&format!("'OrdinalIgnoreCase') -and {second}")), "{two}");
     }
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-    use crate::db::Db;
 
     #[tokio::test]
     async fn base_sem_banco_tem_estado() {
@@ -459,6 +453,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((&status["db"]["running"], &status["sim"]["running"]), (&json!(false), &json!(false)), "{status}");
     }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::db::Db;
 
     /// Baixa o MariaDB de verdade (~90 MB): roda só com `cargo test -- --ignored` (CI no Windows).
     #[tokio::test]
