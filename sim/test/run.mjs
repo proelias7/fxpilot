@@ -1504,9 +1504,10 @@ await test('o multiplicador de corrida e o ritmo forçado mudam a velocidade, se
       local hurried = GetEntitySpeed(npc)
       Wait(200)
       local after = GetEntitySpeed(npc)
+      local walks = IsPedWalking(npc) and not IsPedRunning(npc) and not IsPedStill(npc)
       DeleteEntity(npc)
-      return { fast > plain * 1.3 and fast < plain * 1.7, speed > 6.9 and speed < 7.0, running, math.abs(slow - plain) < plain * 0.2, normal, half < plain * 0.7, math.abs(hurried - 2.8) < 0.01, math.abs(after - 1.4) < 0.01 }`),
-    [true, true, true, true, 5, true, true, true],
+      return { fast > plain * 1.3 and fast < plain * 1.7, speed > 6.9 and speed < 7.0, running, math.abs(slow - plain) < plain * 0.2, normal, half < plain * 0.7, math.abs(hurried - 2.8) < 0.01, math.abs(after - 1.4) < 0.01, walks }`),
+    [true, true, true, true, 5, true, true, true, true],
   )
 })
 await test('NPCs passeiam, fogem e dirigem até um lugar, e param quando a task é limpa', async () => {
