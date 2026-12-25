@@ -35,11 +35,14 @@ const SIZE: (i32, i32) = (1920, 1080);
 const AWAY: i32 = -20_000;
 
 /// Uma linha da entrada, do simulador (sim/src/window.ts).
+#[derive(Debug, PartialEq)]
 enum Order {
     /// `open <nome> <url>`: uma tela nova.
     Open(String, String),
     /// `close <nome>`
     Close(String),
+    /// `mute <nome> on|off`: cala a tela, ou a deixa soar de novo.
+    Mute(String, bool),
 }
 
 impl Order {
@@ -48,6 +51,7 @@ impl Order {
         match (words.next()?, words.next()?, words.next()) {
             ("open", name, Some(url)) => Some(Self::Open(name.into(), url.into())),
             ("close", name, None) => Some(Self::Close(name.into())),
+            ("mute", name, Some(mute @ ("on" | "off"))) => Some(Self::Mute(name.into(), mute == "on")),
             _ => None,
         }
     }
@@ -58,13 +62,15 @@ struct Screen {
     // Nesta ordem: a página fecha antes da janela dela.
     _webview: WebView,
     window: Window,
+    /// Calada a pedido.
+    muted: bool,
 }
 
 impl Screen {
-    /// Som, só para quem está vendo.
+    /// Som, só para quem está vendo e não a calou.
     fn mute(&self) {
         unsafe {
-            let _ = self.core.SetIsMuted(!is_docked(handle(&self.window)));
+            let _ = self.core.SetIsMuted(self.muted || !is_docked(handle(&self.window)));
         }
     }
 }
@@ -118,6 +124,12 @@ pub fn run(profile: PathBuf, browser_args: &str) -> Result<(), Box<dyn Error>> {
                 tell(&told);
             }
             Event::UserEvent(Order::Close(name)) => drop(screens.remove(&name)),
+            Event::UserEvent(Order::Mute(name, muted)) => {
+                if let Some(screen) = screens.get_mut(&name) {
+                    screen.muted = muted;
+                    screen.mute();
+                }
+            }
             Event::WindowEvent { window_id, event, .. } => {
                 let Some(screen) = screens.values().find(|s| s.window.id() == window_id) else { return };
                 match event {
@@ -188,7 +200,7 @@ fn open(
         }
         park(handle(&window));
     }
-    let screen = Screen { core, _webview: webview, window };
+    let screen = Screen { core, _webview: webview, window, muted: false };
     screen.mute();
     Ok(screen)
 }
@@ -251,5 +263,18 @@ unsafe fn park(screen: HWND) {
         SetWindowLongPtrW(screen, GWL_STYLE, (WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN).0 as isize);
         SetWindowLongPtrW(screen, GWL_EXSTYLE, (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 as isize);
         let _ = SetWindowPos(screen, None, AWAY, AWAY, SIZE.0, SIZE.1, flags);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Order;
+
+    #[test]
+    fn mute_so_aceita_on_ou_off() {
+        assert_eq!(Order::parse("mute 1-1 on"), Some(Order::Mute("1-1".into(), true)));
+        assert_eq!(Order::parse("mute 1-1 off"), Some(Order::Mute("1-1".into(), false)));
+        assert_eq!(Order::parse("mute 1-1 sim"), None);
+        assert_eq!(Order::parse("mute 1-1"), None);
     }
 }

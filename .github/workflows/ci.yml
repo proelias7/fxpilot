@@ -48,7 +48,7 @@ jobs:
       - run: node sim/build.mjs
       - run: sim/engine/node_modules/.bin/tsc -p sim
         if: runner.os == 'Linux'
-      - run: node --test sim/test/geometry.test.ts sim/test/textures.test.ts sim/test/sqltext.test.ts sim/test/guess.test.ts sim/test/window.test.ts sim/test/watchdog.test.ts sim/test/hits.test.ts sim/test/wording.test.ts sim/test/clips.test.ts sim/test/gait.test.ts sim/test/skeleton.test.ts sim/test/clothes.test.ts sim/test/map.test.ts sim/test/outfits.test.ts sim/test/props.test.ts
+      - run: node --test sim/test/geometry.test.ts sim/test/textures.test.ts sim/test/sqltext.test.ts sim/test/guess.test.ts sim/test/window.test.ts sim/test/watchdog.test.ts sim/test/keep.test.ts sim/test/hits.test.ts sim/test/wording.test.ts sim/test/clips.test.ts sim/test/gait.test.ts sim/test/figure.test.ts sim/test/skeleton.test.ts sim/test/clothes.test.ts sim/test/map.test.ts sim/test/outfits.test.ts sim/test/props.test.ts sim/test/turns.test.ts sim/test/trace.test.ts sim/test/assets.test.ts sim/test/camera.test.ts sim/test/resources.test.ts
       - run: cargo build --locked
       - run: node sim/test/run.mjs
 

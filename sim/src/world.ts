@@ -92,7 +92,7 @@ const knownBox = ({ type, model }: ClientEntity): Box | undefined =>
   entityTypeOf(type) === EntityType.vehicle ? vehicleBox(model) : entityTypeOf(type) === EntityType.object ? props.boxOf(model) : undefined
 
 /** A caixa de uma entidade: a do modelo ou, sem ela, a do tipo. */
-function boxOf(entity: ClientEntity): Box {
+export function boxOf(entity: ClientEntity): Box {
   const known = knownBox(entity)
   if (known !== undefined) return known
   if (carried(entity)) return CARRIED

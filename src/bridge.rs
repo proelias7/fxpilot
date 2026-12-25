@@ -120,15 +120,19 @@ impl Bridge {
         Ok(())
     }
 
-    async fn post(&self, route: &str, body: &Value) -> Result<Value> {
-        self.send(&format!("agent_bridge/{route}"), body, TIMEOUT).await
+    /// Só o pedido à resource, sem instalar nem reinstalar nada.
+    pub async fn post(&self, route: &str, body: &Value, timeout: Duration) -> Result<Value> {
+        self.send(&format!("agent_bridge/{route}"), body, timeout).await
     }
 
     /// Pedido ao próprio simulador (conectar player, banco, log do client), fora de qualquer resource.
     pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
         // Entrar carrega todas as resources no client: num servidor grande passa do prazo comum.
+        // Adiantar o relógio tem o prazo dele, de 60 s.
+        // Uma foto espera os modelos e as texturas: são até 4, de até 8 s cada.
         let timeout = match route {
-            "connect" => Duration::from_secs(90),
+            "connect" | "film" => Duration::from_secs(90),
+            "skip" => Duration::from_secs(75),
             // Uma ação pode andar até longe ou esperar uma condição.
             "act" => Duration::from_secs(120),
             _ => TIMEOUT,
@@ -164,13 +168,13 @@ impl Bridge {
     /// Chama uma rota da bridge no servidor. Se falhar (servidor reiniciou, bridge parada), reinstala e tenta de novo.
     pub async fn server(&self, route: &str, body: &Value) -> Result<Value> {
         self.ensure_current().await?;
-        match self.post(route, body).await {
+        match self.post(route, body, TIMEOUT).await {
             Ok(v) => Ok(v),
             // No emulador não há o que reinstalar.
             Err(e) if self.cfg.simulated => Err(self.refused(route, e)),
             Err(_) => {
                 self.install().await?;
-                self.post(route, body).await
+                self.post(route, body, TIMEOUT).await
             }
         }
     }

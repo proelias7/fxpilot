@@ -12,13 +12,11 @@ import { Browser, closeLeftover } from './window.ts'
 import { absent, Wire } from './wire.ts'
 
 /** O que o fxpilot manda pela entrada padrão, numa linha de JSON. */
-interface Settings extends Omit<SimulatorOptions, 'port'> {
+interface Settings extends Omit<SimulatorOptions, 'port' | 'keep'> {
   /** IP e porta do servidor simulado. */
   readonly listen: string
   /** Porta do DevTools das telas: uma página por player, no mesmo navegador. */
   readonly devtools: number
-  /** Quantos players cabem. */
-  readonly players: number
   /** O fxpilot-ui, que abre as telas em janelas; sem ele, um navegador sem janela. */
   readonly app?: string
   readonly browser?: string
@@ -75,7 +73,7 @@ const browser = new Browser({
 })
 let expected = settings.watched ? settings.joining : undefined
 if (expected !== undefined) await browser.prepare(expected)
-const simulator = await Simulator.start({ ...settings, port: Number(port) }, assets).catch(async (error: unknown) => {
+const simulator = await Simulator.start({ ...settings, port: Number(port), keep: join(settings.work, 'players.json') }, assets).catch(async (error: unknown) => {
   // Sem servidor ninguém entra: a janela que já estava abrindo não pode sobrar.
   await Promise.race([browser.close(), sleep(3000)])
   throw error
@@ -165,10 +163,16 @@ const wire = new Wire(
       map: { files: simulator.map.report.files.length, unreadable: simulator.map.unreadable, triangles: simulator.map.report.triangles, ms: simulator.map.report.ms },
       memory_mb: Math.round(process.memoryUsage().rss / 1048576),
     }),
-    connect: (player) => {
+    connect: (player, fresh) => {
       const running = joining.get(player)
       if (running !== undefined) return running
-      const joined = enter(player).finally(() => joining.delete(player))
+      const renewed = async () => {
+        if (!(player > 1 && player <= settings.players)) throw new Error(`conta nova é para os players de 2 a ${settings.players}`)
+        if (simulator.clients.has(player)) leave(player)
+        await simulator.renew(player)
+        return enter(player)
+      }
+      const joined = (fresh ? renewed() : enter(player)).finally(() => joining.delete(player))
       joining.set(player, joined)
       return joined
     },

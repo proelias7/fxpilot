@@ -9,7 +9,7 @@ import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
 import { dropUnseen, load, shapesSettled } from './props.js'
 import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
-import { plainPieces } from './built.js'
+import { builtSettled, plainPieces } from './built.js'
 import { cityTile, forgetWanted, tilesSettled } from './tiles.js'
 import { drawSights } from './weapon.js'
 
@@ -20,8 +20,8 @@ const HEIGHT = 1080
 const CLOSEST = WIDTH / 720
 /** A do mapa do menu de pausa: uns 3 km de largura. */
 const PAUSED = 0.6
-/** Graus que a câmera gira por pixel arrastado. */
-const TURN = 0.2
+/** Graus que a câmera gira por pixel arrastado e, com o mouse preso, por ponto que ele anda. */
+const [TURN, AIM] = [0.2, 0.08]
 /** Até onde o meio da vista vai ao arrastar: a ilha e Cayo Perico. */
 const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 }
 /**
@@ -105,6 +105,8 @@ window.__sim = (events) => {
     else if (event.type === 'view') change(event)
     else if (event.type === 'player') document.body.dataset.player = event.number
     else if (event.type === 'dui') duiEvent(event.event)
+    else if (event.type === 'cursor') shared(event.on)
+    else if (event.type === 'away') release()
     else if (frame === undefined) continue
     else if (event.type === 'destroy') {
       frame.element.remove()
@@ -281,7 +283,12 @@ async function read(camera, turn = '') {
   // As de um mapa que mudou não servem mais, e as da câmera não são todas; de resto, vale a última até a próxima chegar.
   world.plan = plan?.built === world.built && plan.whole === whole ? plan : undefined
   if (world.built > 0 && !planning && !(world.plan && Math.hypot(world.x - plan.at[0], world.y - plan.at[1]) < 40 && Math.abs(world.feet - plan.at[2]) < 0.4)) void ask(world, whole)
-  if (world.paused === paused) return
+  if (world.paused !== paused) turnedPage()
+  hold()
+}
+
+/** O menu de pausa abriu ou fechou. */
+function turnedPage() {
   center = undefined
   zoom = world.paused ? PAUSED : CLOSEST
   // Fechar o menu volta para o player, mesmo que antes dele se visse o mapa.
@@ -326,6 +333,7 @@ async function watch(on) {
   if (watched === on) return
   watched = on
   setPace()
+  void hold()
   const round = ++rounds
   // O que ficou desenhado pode ser de antes de alguém sair.
   repaints = 0
@@ -387,6 +395,7 @@ function change({ interfaces, follow, city, ratio: scale, console: opened, meter
   }
   document.body.classList.toggle('bare', !view.interfaces)
   stir()
+  void hold()
   tell({ type: 'view', view })
 }
 
@@ -432,19 +441,117 @@ function show(fps) {
   }))
 }
 
+// O mouse preso na tela, como no jogo: ele gira a câmera sem botão apertado, e os botões são só do jogo. Como no modo Game,
+// só o ícone Control o prende (ui/src/GameActions.tsx): um clique na tela é só um clique.
+/** Quem testa quer o mouse preso, mesmo que agora uma interface, o console ou o mapa o tenha soltado por um tempo. */
+let wanted = false
+/** Um pedido ao navegador está no ar. */
+let asking = false
+/** Antes desta hora não adianta pedir de novo: `Infinity` espera uma tecla ou um clique, sem os quais o navegador o nega. */
+let again = 0
+/** Uma interface está com o cursor (SetNuiFocus). */
+let pointing = false
+const locked = () => document.pointerLockElement === canvas
+/** Se o mouse é do jogo agora: sem ninguém olhando, no mapa, no console ou numa interface, ele fica solto. */
+const ours = () => watched && world !== undefined && !onMap() && !typing() && !pointing && !covered()
+
+/** Prende ou solta o mouse, conforme o que está na tela. */
+async function hold() {
+  control.hidden = !watched || locked() || onMap() || covered()
+  control.ariaPressed = String(wanted)
+  if (locked() && !ours()) return letGo()
+  if (!wanted || locked() || asking || performance.now() < again || !ours()) return
+  asking = true
+  try {
+    // Sem a aceleração do Windows, como nos jogos. Nem todo navegador sabe fazer isso.
+    await canvas.requestPointerLock({ unadjustedMovement: true }).catch((error) => {
+      if (error.name !== 'NotSupportedError') throw error
+      return canvas.requestPointerLock()
+    })
+  } catch (error) {
+    // Por um segundo depois de um ESC o navegador nega qualquer pedido (SecurityError); depois, só os sem tecla nem clique.
+    console.debug(error)
+    const active = navigator.userActivation.isActive
+    again = active ? performance.now() + 250 : Infinity
+    // Este navegador não prende o mouse: o ícone continua lá, solto.
+    if (active && error.name !== 'SecurityError') wanted = false
+  } finally {
+    asking = false
+  }
+}
+
+/** Solta o mouse sem o jogo achar que foi o ESC. */
+function letGo() {
+  leaving = true
+  document.exitPointerLock()
+}
+let leaving = false
+
+/** Quem testa não quer mais o mouse preso, ou foi para outra janela. */
+function release() {
+  wanted = false
+  if (locked()) letGo()
+  void hold()
+}
+
+/** Uma interface ganhou ou perdeu o cursor. */
+function shared(on) {
+  pointing = on
+  void hold()
+}
+
+const [control, hint] = ['#control', '#hint'].map((id) => document.querySelector(id))
+// O teclado fica com quem estava, o jogo ou uma interface: com ele no ícone, o espaço de pular o apertaria.
+control.addEventListener('mousedown', (event) => event.preventDefault())
+control.addEventListener('click', () => {
+  // Com uma interface aberta, ele desiste de ter o mouse de volta quando ela fechar.
+  if (wanted && !ours()) return release()
+  wanted = true
+  again = 0
+  void hold()
+})
+document.addEventListener('pointerlockchange', () => {
+  document.body.classList.toggle('locked', locked())
+  if (locked()) {
+    leaving = false
+    control.hidden = true
+    clearTimeout(hint.timer)
+    hint.hidden = false
+    hint.timer = setTimeout(() => (hint.hidden = true), 5000)
+    if (!ours()) letGo()
+    return
+  }
+  hint.hidden = true
+  dropButtons()
+  // Ninguém aqui o soltou: foi o ESC, que o navegador guarda para si, ou outra janela. O emulador sabe qual dos dois.
+  if (!leaving) tell({ type: 'escaped' })
+  leaving = false
+})
+document.addEventListener('mousemove', ({ movementX, movementY }) => {
+  if (locked() && world?.scene.game && (movementX || movementY)) tell({ type: 'look', right: movementX * AIM, down: movementY * AIM, zoom: 1 })
+})
+addEventListener('keydown', ({ code, ctrlKey, altKey }) => {
+  // Ctrl+Alt solta sem abrir o mapa, como no jogo de verdade (ui/src-tauri/src/lib.rs). O AltGr também chega com os dois, mas é o da direita.
+  if (locked() && ctrlKey && altKey && (code === 'ControlLeft' || code === 'AltLeft')) return release()
+  if (code === 'Escape') return
+  again = 0
+  void hold()
+})
+
 let pressed
 canvas.addEventListener('pointerdown', (event) => {
+  if (locked()) return
   canvas.setPointerCapture(event.pointerId)
   pressed = event
 })
 canvas.addEventListener('pointerup', ({ button, clientX, clientY }) => {
-  if (button !== 0 || !pressed || !world || !onMap() || Math.hypot(clientX - pressed.clientX, clientY - pressed.clientY) > 4) return
+  if (locked() || button !== 0 || !pressed || !world || !onMap() || Math.hypot(clientX - pressed.clientX, clientY - pressed.clientY) > 4) return
   const scale = zoom * (canvas.width / WIDTH)
   const { x, y } = center ?? world
   tell({ type: 'waypoint', x: x + (clientX - canvas.width / 2) / scale, y: y - (clientY - canvas.height / 2) / scale, near: 12 / scale })
 })
 canvas.addEventListener('pointermove', ({ buttons, movementX, movementY }) => {
-  if (!buttons || !world) return
+  if (!buttons || !world || locked()) return
   const fit = canvas.width / WIDTH
   if (!onMap()) {
     if (world.scene.game) tell({ type: 'look', right: (movementX / fit) * TURN, down: (movementY / fit) * TURN, zoom: 1 })
@@ -473,12 +580,20 @@ canvas.addEventListener('mousedown', ({ button, clientX, clientY }) => {
     held.sent = true
   }
   holding.set(button, held)
-  if (button === 2 || world?.sights) held.send()
+  if (locked() || button === 2 || world?.sights) held.send()
   else held.timer = setTimeout(held.send, STEADY)
 })
 canvas.addEventListener('mousemove', ({ clientX, clientY }) => {
   for (const held of holding.values()) if (Math.hypot(clientX - held.clientX, clientY - held.clientY) > 4) clearTimeout(held.timer)
 })
+/** O mouse saiu do jogo: nenhum botão fica apertado nele. */
+function dropButtons() {
+  for (const [button, { sent, timer }] of holding) {
+    clearTimeout(timer)
+    if (sent) tell({ type: 'keyup', code: BUTTONS[button] })
+  }
+  holding.clear()
+}
 canvas.addEventListener('mouseup', ({ button, clientX, clientY }) => {
   const held = holding.get(button)
   if (!held) return
@@ -520,6 +635,7 @@ window.__typing = typing
 window.__console = (on = !typing()) => {
   if (on === typing()) return
   prompt.hidden = !on
+  void hold()
   if (on) return input.focus()
   input.value = output.textContent = ''
   recalled = history.length
@@ -575,4 +691,47 @@ window.__shoot = async (on, interfaces = true) => {
   paint(true)
   // A janela pode estar minimizada, e o próximo quadro demorar.
   await Promise.race([nextFrame().then(nextFrame), wait(200)])
+}
+
+/** O tamanho das fotos por câmera livre: o que o agente enxerga de uma imagem, e menos para codificar. */
+const [PHOTO, TALL] = [1280, 720]
+
+/**
+ * Uma foto do mundo como outra câmera o vê (sim/src/look.ts), sem HUD nem textos, desenhada fora da tela: quem está
+ * olhando não vê nada mudar, só a imagem parada por um instante.
+ */
+window.__film = async (shot) => {
+  shooting = true
+  try {
+    const sheet = new OffscreenCanvas(PHOTO, TALL)
+    const on = sheet.getContext('2d')
+    if (shot.built > 0) {
+      const data = await load(`plan.json?x=${shot.x}&y=${shot.y}&feet=${shot.feet}`)
+      if (data !== undefined) shot.plan = { ...JSON.parse(new TextDecoder().decode(data)), built: shot.built }
+    }
+    const draw = () => {
+      forgetWanted()
+      drawScene(on, shot, paintGround(shot.scene.camera, shot.scene.floor, CITY, tile, version, PHOTO, TALL), 1, arrived)
+      settleDuis()
+    }
+    // O que um desenho pede (formas, peças do mapa, texturas) muda o seguinte: repete até não chegar mais nada.
+    const until = performance.now() + 8000
+    for (let seen = -1; seen !== version && performance.now() < until; ) {
+      seen = version
+      draw()
+      await Promise.race([
+        Promise.all([shapesSettled(), builtSettled(), tilesSettled(), picturesSettled(), duisSettled()]),
+        wait(Math.max(0, until - performance.now())),
+      ])
+    }
+    draw()
+    const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: 'image/jpeg', quality: 0.75 })).arrayBuffer())
+    let text = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    return { data: btoa(text), note: captionOf(shot.scene) }
+  } finally {
+    shooting = false
+    // A tela ao vivo volta a se desenhar, com as peças de perto dela.
+    painted = ''
+  }
 }

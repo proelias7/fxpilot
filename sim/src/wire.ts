@@ -2,6 +2,9 @@ import { createSocket, type Socket } from 'node:dgram'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 import type { Screen } from './browser.ts'
+import { press } from './press.ts'
+import { type CameraArgs, look, shots } from './look.ts'
+import { resourceInfo } from './resources.ts'
 import { forAgent } from './performance.ts'
 import type { Simulator } from './simulator.ts'
 import { placeOf } from './world.ts'
@@ -9,7 +12,8 @@ import { placeOf } from './world.ts'
 /** O que o fxpilot pede ao simulador além do que pediria a um servidor de verdade. */
 export interface Control {
   status(): unknown
-  connect(player: number): Promise<unknown>
+  /** `fresh`: como uma conta nova, sem o personagem guardado nem um pronto. */
+  connect(player: number, fresh: boolean): Promise<unknown>
   disconnect(player: number): unknown
   /** A tela de um player, aberta agora se ainda não estava. */
   screen(player: number): Promise<Screen>
@@ -100,7 +104,7 @@ export class Wire {
       case 'status':
         return this.#control.status()
       case 'connect':
-        return this.#control.connect(player)
+        return this.#control.connect(player, args.new_account === true)
       case 'disconnect':
         return this.#control.disconnect(player)
       case 'shutdown':
@@ -130,6 +134,16 @@ export class Wire {
         if (answer.status !== 200) throw new Error('a resource agent_bridge está parada no emulador: ensure agent_bridge')
         return JSON.parse(new TextDecoder().decode(answer.body))
       }
+      case 'look':
+      case 'film': {
+        const client = clients.get(player)
+        if (client === undefined) throw new Error(absent(player))
+        await this.#simulator.mapped
+        if (name === 'look') return look(this.#simulator, client, args)
+        return { shots: await (await this.#control.screen(player)).film(shots(this.#simulator, client, args.camera as CameraArgs)) }
+      }
+      case 'resource_info':
+        return resourceInfo(this.#simulator, args)
       case 'coords': {
         await this.#simulator.mapped
         const radius = Math.min(50, Number(args.radius) || 15)
@@ -153,8 +167,23 @@ export class Wire {
         const report = this.#simulator.performance(only, args.reset === true)
         return args.full === true ? report : forAgent(report, only, { all: args.all === true, side: typeof args.side === 'string' ? args.side : undefined })
       }
-      case 'db_query':
-        return database.query(String(args.sql))
+      case 'trace':
+        return this.#simulator.record(args)
+      case 'skip':
+        return this.#simulator.skip(Number(args.seconds))
+      case 'key': {
+        const client = clients.get(player)
+        if (client === undefined) throw new Error(`o player ${player} não está no emulador: chame game_connect`)
+        return press(this.#simulator, client, String(args.key), args.ms === undefined || args.ms === null ? 80 : Number(args.ms))
+      }
+      case 'assets':
+        return this.#simulator.checkAssets(String(args.resource), typeof args.file === 'string' ? args.file : undefined, args.all === true)
+      case 'db_query': {
+        const answer = database.query(String(args.sql))
+        // O que o agente dá a um player de teste também volta depois.
+        this.#simulator.keeper.wrote(String(args.sql))
+        return answer
+      }
       case 'db_snapshot':
         return database.snapshot(String(args.name))
       case 'db_restore':
@@ -173,9 +202,8 @@ export class Wire {
 
   /** Um pedido para o SetHttpHandler de uma resource. */
   #resource(request: IncomingMessage, response: ServerResponse, body: Buffer): void {
-    // A chamada espera o jogo: o relógio pode correr até a resposta.
-    const done = this.#simulator.expect('wait')
-    response.once('close', done)
+    // A chamada espera o jogo: o relógio pode correr até a resposta. Menos a `asks`, que espera a pessoa digitar, e a `say`, que só mostra um texto.
+    if (request.url !== '/agent_bridge/asks' && request.url !== '/agent_bridge/say') response.once('close', this.#simulator.expect('wait'))
     const headers = Object.entries(request.headers).flatMap(([name, value]) =>
       (Array.isArray(value) ? value : [value ?? '']).map((each) => [name, each] as const),
     )

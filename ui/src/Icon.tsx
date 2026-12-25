@@ -3,6 +3,7 @@ import { ReactNode } from "react";
 // Traço de 1.3 numa grade de 16, como os ícones por cima do game (GameActions.tsx).
 const ICONS = {
   start: <path d="M5 3.5v9l7.5-4.5z" fill="currentColor" />,
+  pause: <path d="M4.5 3.5h2.4v9H4.5zM9.1 3.5h2.4v9H9.1z" fill="currentColor" />,
   stop: <path d="M4.5 4.5h7v7h-7z" fill="currentColor" />,
   restart: <path d="M12.5 8a4.5 4.5 0 1 1-1.4-3.25M12.5 3v2.5H10" />,
   emulator: <path d="M4.5 4.5h7v7h-7zM6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14" />,
@@ -30,12 +31,15 @@ const ICONS = {
   keyboard: <path d="M2.5 4.5h11a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM4.2 7h.01M6.7 7h.01M9.3 7h.01M11.8 7h.01M5.5 9.3h5" />,
   layers: <path d="M8 2l5.8 3L8 8 2.2 5zM2.2 8L8 11l5.8-3M2.2 11L8 14l5.8-3" />,
   camera: <path d="M2.5 4.5h6a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM9.5 7.3l4.5-2.3v6L9.5 8.7" />,
+  sound: <path d="M2.5 6.2h2.3L8 3.5v9L4.8 9.8H2.5zM10.3 6a2.8 2.8 0 0 1 0 4M12.2 4.2a5.4 5.4 0 0 1 0 7.6" />,
+  muted: <path d="M2.5 6.2h2.3L8 3.5v9L4.8 9.8H2.5zM10.6 6.2l3.4 3.6M14 6.2l-3.4 3.6" />,
   map: <path d="M2 4l4-1.5L10 4l4-1.5V12l-4 1.5L6 12l-4 1.5zM6 2.5V12M10 4v9.5" />,
   image: <path d="M3.5 3h9a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM2.8 11.8l3.4-3.6 2.6 2.6 1.6-1.5 2.9 2.7M10.4 6h.01" />,
   globe: <path d="M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 1 0 8 2.2zM2.2 8h11.6M8 2.2c3.2 3.4 3.2 8.2 0 11.6M8 2.2c-3.2 3.4-3.2 8.2 0 11.6" />,
   expand: <path d="M9.5 2.5h4v4M13.5 2.5l-4.2 4.2M6.5 13.5h-4v-4M2.5 13.5l4.2-4.2" />,
   shrink: <path d="M13.3 6.7h-4v-4M9.3 6.7l4.2-4.2M2.7 9.3h4v4M6.7 9.3l-4.2 4.2" />,
   draw: <path d="M3 13l.7-3L10.8 2.9a1.4 1.4 0 0 1 2 0l.3.3a1.4 1.4 0 0 1 0 2L6 12.3zM9.6 4.1l2.3 2.3" />,
+  chat: <path d="M3.5 3h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.5L4.5 13.6V11h-1a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM5.3 6h5.4M5.3 8.2h3.4" />,
   add: <path d="M8 3.5v9M3.5 8h9" />,
   remove: <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />,
   copy: <path d="M6.5 5.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM3.5 10.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1" />,

@@ -5,7 +5,8 @@ import { Player, actionsReady, controlGame } from "./api";
 /**
  * Conteúdo das janelas "actions-1" e "actions-2", que o backend mantém no canto superior esquerdo do game
  * encaixado: Control entrega teclado e mouse ao game. Durante ele os cliques atravessam a janela, e ela só lembra
- * como sair. Na tela do emulador o clique já controla o jogador, e nada fica por cima dela.
+ * como sair. A tela do emulador desenha o
+ * ícone dela, igual a este (sim/src/page/game.html).
  */
 export default function GameActions({ player }: { player: Player }) {
   const [controlling, setControlling] = useState(false);

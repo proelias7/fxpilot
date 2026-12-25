@@ -2,7 +2,7 @@
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
 import { piecesIn } from './built.js'
 import { isDui, showDui } from './duis.js'
-import { drawFigure, plainColor, wornFigure } from './figure.js'
+import { drawFigure, drawHands, plainColor, wornFigure } from './figure.js'
 import { drawItem, layered } from './hud.js'
 import { markerLayers } from './markers.js'
 import { drawTriangle, pictureOf, tinted } from './pictures.js'
@@ -11,7 +11,7 @@ import { depthOf, drawHoles, drawPieces, drawProps, frontOf, pagesOn, shapeOf } 
 const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /**
- * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
+ * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean, inside?: boolean }} Place
  * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, rush?: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number, worn?: { slot: number, shape: string, plain?: true }[], whole?: boolean, topless?: boolean,
  *   weapon?: { group: string, model: string }, aim?: number, reloading?: boolean, shot?: number, struck?: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], base: number, shape: string, bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, coats: number[][], doors: number[] }} Car
@@ -271,6 +271,10 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
     })
   }
   const drawActor = (actor) => {
+    if (actor.inside) {
+      if (actor.type === 'ped' && !actor.hidden && !actor.dead) drawHands(g, actor, put, NEAREST)
+      return
+    }
     const at = world(actor)
     const spot = (point) => see(...at(point))
     const opacity = opacityOf(actor)
@@ -321,7 +325,6 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
       if (trace([p, q])) g.stroke()
     } }]
   }
-
   /** O objeto com forma `prop`, na ordem do que está em volta: quem está em cima ou na frente de um grande está mais perto que ele, onde quer que fique o meio dele. */
   const thingOf = (prop, box, middle, reach, far) => {
     const { x, y, z, m } = prop
@@ -379,10 +382,12 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
 
   // Do mais longe para o mais perto: paredes, objetos, carros e peds.
   const layers = actors.flatMap((actor) => {
-    const real = actor.type === 'vehicle' ? carLayers(actor) : pedLayers(actor)
+    const real = actor.type === 'vehicle' ? carLayers(actor) : actor.inside ? undefined : pedLayers(actor)
     if (real !== undefined) return real
     const far = see(actor.x, actor.y, actor.z)[2]
     const radius = actor.type === 'ped' ? 1.4 : Math.hypot(actor.box[3] - actor.box[0], actor.box[4] - actor.box[1], actor.box[5] - actor.box[2]) / 2 + 0.3
+    // O que está na mão de quem olha fica na frente de tudo.
+    if (actor.inside) return { far: 0, near: 0, draw: () => drawActor(actor) }
     return { far, near: far - (actor.type === 'ped' ? 0.35 : radius), area: areaOf(actor.x, actor.y, actor.z, radius), draw: () => drawActor(actor) }
   })
   layers.push(...markerLayers(g, markers, { camera, floor, zoom, see, put, lens, nearest: NEAREST, arrived }))

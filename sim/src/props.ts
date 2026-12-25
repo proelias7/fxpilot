@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 import { Clothes, emptyRack, hang, type Rack } from './clothes.ts'
 import { merged, PerFolder } from './folders.ts'
@@ -136,6 +136,12 @@ export class Props {
     return this.#index.files[extension].get(name >>> 0)
   }
 
+  /** O nome de um modelo que uma resource traz, pelo arquivo dele: o que nenhum script escreve por extenso. */
+  modelName(model: number): string | undefined {
+    const file = (['ydr', 'yft'] as const).map((extension) => this.fileOf(extension, model)).find((path) => path !== undefined)
+    return file === undefined ? undefined : basename(file).replace(/\.[^.]+$/, '').toLowerCase()
+  }
+
   /** Procura as animações exportadas do jogo. São milhares e não mudam: depois de achadas, a pasta não é lida de novo. */
   learnClips(folder: string | undefined): void {
     if (this.#exported.size === 0 && folder !== undefined) this.#exported = clipsIn(folder)
@@ -177,6 +183,11 @@ export class Props {
   /** O .ytd de um modelo. O de um veículo tem o nome dele, quando nada diz outro. */
   #dictOf(name: number): number {
     return this.#vehicles.of.get(name) ?? this.#index.archetypes.get(name)?.textures ?? (this.#isVehicle(name) ? name : 0)
+  }
+
+  /** Os .ytd em que o jogo procura as texturas de um modelo (sim/src/assets.ts). */
+  dictsFor(model: number): string[] {
+    return this.#dictsOf(this.#dictOf(model >>> 0))
   }
 
   /** Os arquivos em que procurar as texturas de um .ytd: ele e aqueles de que ele herda. */

@@ -194,6 +194,20 @@ export class Clothes {
     return textures === undefined ? undefined : lastOf(textures.keys())
   }
 
+  /**
+   * De uma peça de um pacote de arquivos (`pack` é o começo do nome deles, no cabide `rack`), o ped que a veste e o número que os
+   * scripts usam. Sem `drawable`, o pacote não acrescenta nada (falta o .ymt) ou não se sabe quantas o jogo base tem.
+   */
+  numberOf(rack: Rack, pack: string, slot: number, local: number): { ped: string; drawable: number | undefined; base: boolean } {
+    const ped = [...FREEMODE.values()].find((name) => pack.startsWith(`${name}_`))
+    if (ped === undefined) return { ped: pack, drawable: local, base: true }
+    const base = this.#baseOf(ped, slot)
+    const packs = this.#addedTo(ped)
+    const at = packs.indexOf(rack.packs.get(pack)!)
+    const before = () => packs.slice(0, at).reduce((sum, some) => sum + lastOf(some.get(slot)?.keys() ?? []), 0)
+    return { ped, drawable: base === undefined || at === -1 ? undefined : base + before() + local, base: base !== undefined }
+  }
+
   /** O que ler para uma peça, pelo nome que `wornBy` deu a ela. */
   order(shape: string): WornOrder | undefined {
     return this.#orders.get(shape)
