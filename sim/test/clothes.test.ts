@@ -201,6 +201,9 @@ test('os pacotes do jogo são numerados na ordem do setup2.xml deles, e não na 
   put('mp_m_freemode_01/jbib_000_u.ydd')
   const packs = ['mpbeach', 'mpchristmas', 'mpbusiness', 'mpchristmas2', 'mpheist', 'mpreplay', 'mpvalentines2', 'mplowrider2', 'mpbiker', 'mpimportexport', 'mpsum2_g9ec', 'mpchristmas3']
   for (const pack of packs) put(`dlc/${pack}/mp_m_freemode_01_${pack}/jbib_000_u.ydd`)
+  // O mpg9ec traz 3, e o jogo só conta a primeira.
+  for (const number of [0, 1, 2]) put(`dlc/mpg9ec/mp_m_freemode_01_mpg9ec/jbib_00${number}_u.ydd`)
+  packs.splice(-2, 0, 'mpg9ec')
   const clothes = wardrobe([loja])
   clothes.learnBodies(folder)
   const packOf = (drawable: number) => clothes.order(clothes.wornBy(MALE, wearing(SHIRT, drawable)).worn.find(({ slot }) => slot === SHIRT)!.shape)!.file.split(/[\\/]/).at(-3)

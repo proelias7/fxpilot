@@ -72,6 +72,9 @@ const RELEASED = [
   'mpg9ec', 'mpsum2', 'mpsum2_g9ec', 'mpchristmas3', 'mp2023_01', 'mp2023_02', 'mp2024_01', 'mp2024_02', 'mp2025_01', 'mp2025_02', 'mp2026_01',
 ]
 
+/** Quantas peças o jogo conta num pacote que traz arquivos a mais, pelo .ymt dele: de todos os pacotes até o mp2023_02, só este. */
+const COUNTED: Readonly<Record<string, Readonly<Record<number, number>>>> = { mpg9ec: { 7: 0, 10: 3, 11: 1 } }
+
 /** As peças de um pacote do jogo para um dos dois corpos: uma pasta só delas. São dezenas de milhares de arquivos: guarda-se só quantas há, e os nomes, quando alguém veste uma. */
 interface Update {
   readonly folder: string
@@ -124,7 +127,7 @@ export function bodiesIn(folder: string | undefined): Bodies {
     const pack = packed.packs.get(name)
     // Os chapéus e óculos ficam numa pasta à parte, sem nenhuma peça destas.
     if (pack === undefined) return
-    const update = { folder: from, name, sizes: SLOTS.map((_, slot) => lastOf(pack.get(slot)?.keys() ?? [])) }
+    const update = { folder: from, name, sizes: SLOTS.map((_, slot) => COUNTED[RELEASED[at] ?? '']?.[slot] ?? lastOf(pack.get(slot)?.keys() ?? [])) }
     updates.set(ped, [...(updates.get(ped) ?? []), { update, at }])
   }
   if (folder !== undefined) read(folder, RELEASED.length)
