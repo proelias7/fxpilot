@@ -165,6 +165,9 @@ type Found = { readonly piece: Piece; readonly id: string; readonly name: string
 /** O arquivo `name` de uma extensão, entre os das resources iniciadas. */
 export type FileOf = (extension: 'ydd' | 'ytd' | 'yft', name: number) => string | undefined
 
+/** Quanto tempo, em ms, uma pasta fica sem mudar antes de a data dela bastar. */
+const SETTLED = 1000
+
 /**
  * As roupas que as resources iniciadas trazem, e qual delas é cada número que um script põe num ped. Dos peds do jogo só se
  * conhecem as dos pacotes: as peças do jogo base não estão nas resources, e no lugar delas fica o boneco.
@@ -181,6 +184,8 @@ export class Clothes {
   /** O nome que cada peça, com a textura dela, tem para a tela. */
   readonly #keys = new Map<string, string>()
   #fileOf: FileOf = () => undefined
+  /** Quando a pasta dos corpos foi lida. */
+  #learnt = 0
   /** Os corpos do jogo, que valem sem nenhuma resource. */
   #bodies = bodiesIn(undefined)
   readonly #open = new Map<string, Pack>()
@@ -197,9 +202,11 @@ export class Clothes {
 
   /** Passa a valer o que há na pasta dos corpos do jogo. */
   learnBodies(folder: string | undefined): void {
-    // Uma pasta muda de data quando um arquivo entra nela ou sai.
+    // Uma pasta muda de data quando um arquivo entra nela ou sai. A que tinha acabado de mudar é lida de novo: o que entrou logo
+    // depois pode ter ficado com a mesma data.
     const { folders } = this.#bodies
-    if (folder !== undefined && folders.has(folder) && [...folders].every(([path, time]) => timeOf(path) === time)) return
+    if (folder !== undefined && folders.has(folder) && [...folders].every(([path, time]) => timeOf(path) === time && time < this.#learnt - SETTLED)) return
+    this.#learnt = Date.now()
     this.#bodies = bodiesIn(folder)
     this.#open.clear()
     for (const kept of [this.#orders, this.#keys]) kept.clear()
