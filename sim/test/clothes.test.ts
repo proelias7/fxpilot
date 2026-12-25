@@ -129,6 +129,22 @@ test('com o corpo exportado do jogo, o player tem a cabeça e a pele que o scrip
   assert.deepEqual(painted([0, 0, 0, 0, 0, 0, 0, 0, 0]), [])
 })
 
+test('uma roupa que não está em arquivo toma a forma da mais simples do corpo, com os braços dela', () => {
+  const folder = join(root, 'peds-simples')
+  mkdirSync(join(folder, 'mp_m_freemode_01'), { recursive: true })
+  for (const [i, name] of ['head_000_r', 'uppr_000_r', 'uppr_004_r', 'lowr_000_r', 'feet_001_u', 'accs_002_u', 'jbib_000_u', 'jbib_003_u'].entries()) writeFileSync(join(folder, 'mp_m_freemode_01', `${name}.ydd`), cloth(20 + i))
+  const clothes = wardrobe([loja])
+  clothes.learnBodies(folder)
+  const dressed = (pieces: [number, number][]) => {
+    const appearance = { components: new Map(pieces.map(([slot, drawable]) => [slot, [drawable, 0, 0]])) } as unknown as PedAppearance
+    return clothes.wornBy(MALE, appearance).map(({ shape, plain }) => `${clothes.order(shape)!.file.split(/[\\/]/).at(-1)!.split('.')[0]}${plain ? ' *' : ''}`)
+  }
+  assert.deepEqual(dressed([[3, 4], [4, 90], [6, 80], [8, 2], [11, 300]]), ['head_000_r', 'uppr_000_r', 'lowr_000_r *', 'feet_001_u *', 'jbib_000_u *'])
+  // Com a camisa em arquivo, os braços e o que vai por baixo são os que o script pôs.
+  assert.deepEqual(dressed([[3, 4], [6, 1], [8, 2], [11, 3]]), ['head_000_r', 'uppr_004_r', 'lowr_000_r', 'feet_001_u', 'accs_002_u', 'jbib_003_u'])
+  assert.deepEqual(dressed([[3, 90], [6, 1], [8, 2], [11, 533]]), ['head_000_r', 'uppr_000_r', 'lowr_000_r', 'feet_001_u', 'accs_002_u', `${pack}^jbib_000_u`])
+})
+
 test('a peça chega à tela com os ossos que levam cada ponto e a textura que o ped escolheu', () => {
   const clothes = wardrobe([loja])
   const [{ shape }] = clothes.wornBy(MALE, wearing(SHIRT, 534, 1)) as [{ shape: string }]

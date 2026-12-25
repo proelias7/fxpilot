@@ -103,6 +103,13 @@ function headOf({ headBlend }: PedAppearance): { shape: number; skin: number } |
 const three = (number: number) => String(number).padStart(3, '0')
 const lastOf = (numbers: Iterable<number>) => Math.max(-1, ...numbers) + 1
 
+/**
+ * As peças mais simples dos dois corpos do jogo. Tomam o lugar da roupa que está em cena e não em arquivo, como a das atualizações do
+ * jogo: a tela as pinta de uma cor só, para ninguém as tomar pela roupa. Os braços são os de quem está de camiseta.
+ */
+const [ARMS, SHIRT, TOP] = [3, 8, 11]
+const PLAIN: Readonly<Record<number, number>> = { [ARMS]: 0, 4: 0, 6: 1, [TOP]: 0 }
+
 /** Onde está uma peça que um ped veste. */
 type Found = { readonly piece: Piece; readonly id: string; readonly name: string }
 
@@ -146,21 +153,29 @@ export class Clothes {
     return FREEMODE.has(model >>> 0)
   }
 
-  /** O que um ped veste, por componente, para a tela pedir (`order`): só o que as resources trazem. */
-  wornBy(model: number, appearance: PedAppearance): { slot: number; shape: string }[] {
+  /** O que um ped veste, por componente, para a tela pedir (`order`): o que as resources e a pasta dos corpos trazem. `plain` é a forma de outra peça (PLAIN). */
+  wornBy(model: number, appearance: PedAppearance): { slot: number; shape: string; plain?: true }[] {
     const ped = this.#pedOf(model)
     if (ped === undefined) return []
-    const worn: { slot: number; shape: string }[] = []
+    const worn: { slot: number; shape: string; plain?: true }[] = []
     const head = ped.startsWith('mp_') ? headOf(appearance) : undefined
     // O tom do corpo é o da cabeça de onde vem a cor da pele.
     const skin = ped.startsWith('mp_') ? this.#find(ped, 0, head?.skin ?? appearance.components.get(0)?.[0] ?? 0)?.piece : undefined
+    const wearing = (slot: number) => appearance.components.get(slot) ?? [0, 0]
+    const plainOf = (slot: number) => (FREEMODE.has(model >>> 0) && PLAIN[slot] !== undefined ? this.#shapeOf(ped, model >>> 0, slot, PLAIN[slot], 0, skin) : undefined)
+    // A camiseta só combina com os braços dela, e tapa o que está por baixo.
+    const tee = this.#find(ped, TOP, wearing(TOP)[0]) === undefined && plainOf(TOP) !== undefined
     for (let slot = 0; slot < SLOTS.length; slot++) {
-      const [drawable, texture] = appearance.components.get(slot) ?? [0, 0]
+      if (tee && slot === SHIRT) continue
+      const [drawable, texture] = tee && slot === ARMS ? [PLAIN[ARMS]!, 0] : wearing(slot)
       const shape =
         slot === 0 && head !== undefined
           ? this.#shapeOf(ped, model >>> 0, 0, head.shape, 0, skin)
           : this.#shapeOf(ped, model >>> 0, slot, drawable, texture, skin)
+      const plain = shape === undefined ? plainOf(slot) : undefined
       if (shape !== undefined) worn.push({ slot, shape })
+      // Os braços são de pele, e não de roupa.
+      else if (plain !== undefined) worn.push(slot === ARMS ? { slot, shape: plain } : { slot, shape: plain, plain: true })
     }
     return worn
   }

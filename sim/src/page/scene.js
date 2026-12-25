@@ -2,7 +2,7 @@
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
 import { piecesIn } from './built.js'
 import { isDui, showDui } from './duis.js'
-import { drawFigure, wornFigure } from './figure.js'
+import { drawFigure, plainColor, wornFigure } from './figure.js'
 import { drawItem, layered } from './hud.js'
 import { markerLayers } from './markers.js'
 import { drawTriangle, pictureOf, tinted } from './pictures.js'
@@ -12,7 +12,7 @@ const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /**
  * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
- * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number, worn?: { slot: number, shape: string }[], whole?: boolean, topless?: boolean,
+ * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number, worn?: { slot: number, shape: string, plain?: true }[], whole?: boolean, topless?: boolean,
  *   weapon?: { group: string, model: string }, aim?: number, reloading?: boolean, shot?: number, struck?: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], base: number, shape: string, bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, coats: number[][], doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene
@@ -357,7 +357,10 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, marks, p
 
   /** Um ped com as peças que uma resource traz, a sombra dele e o clarão do tiro; undefined se vai o boneco inteiro. */
   const pedLayers = (ped) => {
-    const pieces = (ped.worn ?? []).map(({ shape }) => shapeOf(shape, arrived)).filter((shape) => shape !== undefined)
+    const pieces = (ped.worn ?? []).flatMap(({ slot, shape, plain }) => {
+      const piece = shapeOf(shape, arrived)
+      return piece === undefined ? [] : [plain ? { ...piece, color: plainColor(ped, slot) } : piece]
+    })
     if (pieces.length === 0) return undefined
     const at = world(ped)
     const far = see(ped.x, ped.y, ped.z)[2]
@@ -633,6 +636,9 @@ export function captionOf({ actors }) {
   const standIns = peds.filter(({ whole, worn = [] }) => !whole || worn.length === 0)
   if (standIns.length === 0) return ''
   // Da cabeça aos pés, com o corpo exportado do jogo: os componentes de sim/src/clothes.ts.
-  if (standIns.every(({ worn = [] }) => [0, 3, 4, 6, 11].every((slot) => worn.some((piece) => piece.slot === slot)))) return 'Real body and clothes, without hair colour, face features or tattoos'
+  if (standIns.every(({ worn = [] }) => [0, 3, 4, 6, 11].every((slot) => worn.some((piece) => piece.slot === slot)))) {
+    const plain = standIns.some(({ worn = [] }) => worn.some((piece) => piece.plain))
+    return plain ? 'Real body: clothes in one flat colour are stand-ins for ones not found' : 'Real body and clothes, without hair colour, face features or tattoos'
+  }
   return standIns.every(({ worn = [] }) => worn.length > 0) ? 'Real clothes: the rest of the figure is a stand-in' : 'Stand-in figure: not the real model or clothes'
 }
