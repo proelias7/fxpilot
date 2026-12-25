@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { parentPort, Worker, workerData } from 'node:worker_threads'
+import { deflateRawSync } from 'node:zlib'
 
 import type { SqliteClient } from '../engine/src/core/db/client.ts'
 import type { ViewSchema } from '../engine/src/core/db/compile.ts'
@@ -48,13 +49,16 @@ export function aside<K extends keyof Jobs>(job: K, input: Parameters<Jobs[K]>[0
   })
 }
 
+/** Para uma tela: comprimido aqui, passa pela thread principal e pela conexão com o navegador na metade do tempo. */
+const packed = (bytes: Uint8Array | undefined) => bytes && deflateRawSync(bytes, { level: 1 })
+
 /** O que o jogo e as telas pedem a toda hora aos arquivos dos mapas e dos objetos. */
 const READS = {
-  shape: (order: ShapeOrder) => readShape(order),
-  paint: (order: PaintOrder) => readPaint(order),
+  shape: (order: ShapeOrder) => packed(readShape(order)),
+  paint: (order: PaintOrder) => packed(readPaint(order)),
   cells: (source: Source) => readCells(source),
   /** A planta já em JSON, como vai para a tela, com o lugar dela. */
-  plan: (order: PlanOrder) => Buffer.from(JSON.stringify({ at: order.at, ...slice(order) })),
+  plan: (order: PlanOrder) => packed(Buffer.from(JSON.stringify({ at: order.at, ...slice(order) }))),
 }
 
 type Reads = typeof READS

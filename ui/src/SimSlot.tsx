@@ -215,7 +215,7 @@ export default function SimSlot({ player, up, entering, first, players, expanded
           )}
           {screen && (
             <span className="seg" role="group" aria-label="View">
-              <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer" pressed={follow} onClick={() => choose({ follow: true })}>
+              <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, or press the Control icon on the screen to give your mouse to the player, until Ctrl+Alt. Scroll to move closer, up to first person (V also changes the camera)" pressed={follow} onClick={() => choose({ follow: true })}>
                 <Icon name="camera" />
               </Tool>
               <Tool label="Map" hint="the player from above. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too" pressed={!follow} onClick={() => choose({ follow: false })}>

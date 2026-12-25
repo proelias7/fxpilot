@@ -2,7 +2,7 @@
 // (figure.js), carros e objetos desenhados aqui mesmo, no lugar da cena 3D do jogo.
 import { piecesIn } from './built.js'
 import { isDui, showDui } from './duis.js'
-import { drawFigure, hsl } from './figure.js'
+import { drawFigure, drawHands, hsl } from './figure.js'
 import { drawItem, layered } from './hud.js'
 import { markerLayers } from './markers.js'
 import { drawTriangle, pictureOf, tinted } from './pictures.js'
@@ -11,8 +11,9 @@ import { depthOf, drawHoles, drawPieces, drawProps, frontOf, pagesOn, shapeOf } 
 const FONT = 'Nunito, "Segoe UI", system-ui, sans-serif'
 
 /**
- * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean }} Place
- * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number }} Actor
+ * @typedef {{ x: number, y: number, z: number, m: readonly number[], model: number, alpha: number, hidden: boolean, self: boolean, inside?: boolean }} Place
+ * @typedef {Place & { type: 'ped', dead: boolean, walked: number, sway: number, low: boolean, air: number, landing: number, female: boolean, outfit: number, player?: number,
+ *   weapon?: { group: string, model: string }, aim?: number, reloading?: boolean, shot?: number, struck?: number }} Actor
  * @typedef {Place & { type: 'vehicle', box: readonly number[], bike: boolean, riders: Actor[], paint?: readonly number[], colour: number, doors: number[] }} Car
  * @typedef {{ camera: { x: number, y: number, z: number, m: readonly number[], fov: number }, game: boolean, floor: number, actors: (Actor | Car)[] }} Scene
  */
@@ -26,6 +27,9 @@ const [city, patch] = [new OffscreenCanvas(1, 1), new OffscreenCanvas(1, 1)]
 const [SIGHT, WALL] = [70, 2.6]
 /** Quantas paredes cabem num quadro. */
 const WALLS = 1500
+
+/** Por quanto tempo se vê um tiro, o rastro dele e uma explosão, em ms: os de SEEN em sim/src/game/field.ts. */
+const [SHOT, TRACER, BLAST] = [160, 90, 700]
 
 /** Metros do meio ao canto até onde uma caixa se junta às que encostam nela: um mapa inteiro não é peça de nada. */
 const PIECE = 4
@@ -83,7 +87,7 @@ const rgba = ([r, g, b, a], most = 1) => `rgba(${r},${g},${b},${Math.min(most, a
  * @param {number} ratio pixels do canvas por pixel da tela, para os textos
  * @param {() => void} arrived a forma de um objeto ou uma textura chegou, e há o que desenhar de novo
  */
-export function drawScene(g, { built, scene: { camera, floor, actors }, plan, entities, drawn: { markers, lines, areas, hud, replaced } }, backdrop, ratio, arrived) {
+export function drawScene(g, { built, scene: { camera, floor, actors }, marks, plan, entities, drawn: { markers, lines, areas, hud, replaced } }, backdrop, ratio, arrived) {
   const { width, height } = g.canvas
   const zoom = height / 2 / Math.tan((camera.fov * Math.PI) / 360)
   const c = camera.m
@@ -247,6 +251,10 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, plan, en
     return [x + m[0] * a + m[1] * b + m[2] * h, y + m[3] * a + m[4] * b + m[5] * h, z + m[6] * a + m[7] * b + m[8] * h]
   }
   const drawActor = (actor) => {
+    if (actor.inside) {
+      if (actor.type === 'ped' && !actor.hidden && !actor.dead) drawHands(g, actor, put, NEAREST)
+      return
+    }
     const at = world(actor)
     const spot = (point) => see(...at(point))
     const opacity = actor.hidden ? 0.45 : actor.alpha
@@ -291,13 +299,34 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, plan, en
     g.stroke()
   }
 
+  /** Um tiro, o rastro e o lugar em que ele pegou, ou uma explosão. */
+  const markLayer = ({ kind, from, to, age, hit, radius }) => {
+    const end = see(...to)
+    if (kind === 'blast') {
+      const [k, r] = [age / BLAST, radius * 0.45 * (1 - Math.exp((-age - 30) / 90))]
+      return [{ far: end[2] - r, near: end[2] - r, area: areaOf(...to, r + 0.5), draw: () => end[2] > NEAREST && drawBlast(g, put(end), (r / end[2]) * zoom, k) }]
+    }
+    const start = see(...from)
+    const layers = [{ far: end[2] - 0.05, near: end[2] - 0.05, area: areaOf(...to, 0.5), draw: () => end[2] > NEAREST && drawPuff(g, put(end), (zoom / end[2]) * 0.05, age / SHOT, hit) }]
+    if (age > TRACER) return layers
+    const [p, q] = [0.15, 1].map((k) => from.map((n, i) => n + (to[i] - n) * k))
+    return [...layers, { far: (start[2] + end[2]) / 2, near: Math.max(NEAREST, Math.min(start[2], end[2])), draw: () => {
+      g.strokeStyle = `rgba(255,226,150,${(0.75 * (1 - age / TRACER)).toFixed(2)})`
+      g.lineWidth = 1.6 * ratio
+      if (trace([p, q])) g.stroke()
+    } }]
+  }
+
   // Do mais longe para o mais perto: paredes, objetos, carros e peds.
   const layers = actors.map((actor) => {
     const far = see(actor.x, actor.y, actor.z)[2]
     const radius = actor.type === 'ped' ? 1.4 : Math.hypot(actor.box[3] - actor.box[0], actor.box[4] - actor.box[1], actor.box[5] - actor.box[2]) / 2 + 0.3
+    // O que está na mão de quem olha fica na frente de tudo.
+    if (actor.inside) return { far: 0, near: 0, draw: () => drawActor(actor) }
     return { far, near: far - (actor.type === 'ped' ? 0.35 : radius), area: areaOf(actor.x, actor.y, actor.z, radius), draw: () => drawActor(actor) }
   })
   layers.push(...markerLayers(g, markers, { camera, floor, zoom, see, put, lens, nearest: NEAREST, arrived }))
+  layers.push(...marks.flatMap((mark) => markLayer(mark)))
   const feet = (plan?.at[2] ?? floor)
   for (let i = 0; i < walls.length; i += 4) {
     const [x1, y1, x2, y2] = [walls[i], walls[i + 1], walls[i + 2], walls[i + 3]]
@@ -441,6 +470,28 @@ export function drawScene(g, { built, scene: { camera, floor, actors }, plan, en
     drawItem(g, item, { x, y, width, height }, arrived)
   }
   g.restore()
+}
+
+/** Onde uma bala pegou: poeira do que é duro, vermelho em quem foi ferido. `size` é a escala de lá, em pixels. */
+function drawPuff(g, [x, y], size, k, hit) {
+  g.beginPath()
+  g.arc(x, y, Math.max(1.5, size * (0.6 + k * 1.6)), 0, 7)
+  g.fillStyle = `rgba(${hit ? '206,40,36' : '214,206,190'},${(0.8 * (1 - k)).toFixed(2)})`
+  g.fill()
+}
+
+/** Uma explosão: a bola de fogo cresce, escurece e some em fumaça. */
+function drawBlast(g, [x, y], r, k) {
+  const fade = Math.max(0, 1 - k)
+  const fire = g.createRadialGradient(x, y, 0, x, y, Math.max(1, r))
+  fire.addColorStop(0, `rgba(255,${Math.round(246 - 120 * k)},${Math.round(200 - 170 * k)},${(0.95 * fade).toFixed(2)})`)
+  fire.addColorStop(0.45, `rgba(${Math.round(250 - 130 * k)},${Math.round(150 - 80 * k)},${Math.round(48 + 10 * k)},${(0.85 * fade).toFixed(2)})`)
+  fire.addColorStop(0.8, `rgba(70,62,58,${(0.55 * fade).toFixed(2)})`)
+  fire.addColorStop(1, 'rgba(60,56,54,0)')
+  g.beginPath()
+  g.arc(x, y, Math.max(1, r), 0, 7)
+  g.fillStyle = fire
+  g.fill()
 }
 
 /** Um carro ou uma moto de caixas, nas medidas do modelo. `eye` é a câmera vista por ele (direita, frente). */

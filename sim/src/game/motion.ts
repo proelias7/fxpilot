@@ -23,7 +23,6 @@ interface Track {
 
 /** O que só o client dono de um ped sabe do corpo dele, e o jogo conta aos outros. */
 export interface Posture {
-  readonly low: boolean
   /** Onde ele está agora: a cópia da rede chega atrasada, e quem já foi embora ainda pareceria perto. */
   readonly at: readonly [x: number, y: number]
   /** A altura do chão embaixo dele, se ele está no ar. */

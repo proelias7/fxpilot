@@ -248,7 +248,7 @@ export class ServerNatives {
     set('VerifyPasswordHash', 'BOOL', 'char* password, char* hash', (ctx: NativeContext, password: string | null, hash: string | null) => {
       const [kind, salt = '', made] = (hash ?? '').split('$')
       if (kind === 'sim') return digest(password ?? '', salt) === made
-      ctx.diagnose('VerifyPasswordHash: o emulador só confere os hashes que ele mesmo fez com GetPasswordHash; os do FXServer são bcrypt.')
+      ctx.diagnose('VerifyPasswordHash: neste modo só conferem os hashes feitos aqui com GetPasswordHash; os do FXServer são bcrypt.')
       return false
     })
 

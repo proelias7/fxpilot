@@ -1,9 +1,28 @@
 import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
 import type { ClientEntity, PedAnim } from '../../engine/src/core/engine/world/client.ts'
-import { setterOf, quiet, vector } from '../natives.ts'
+import { after, setterOf, quiet, vector } from '../natives.ts'
 
 /** Quanto dura um clipe, em ms: os .ycd não são lidos, e é o que GetAnimDuration responde. */
 const CLIP = 1000
+
+/** Um clipe tocando, com o que é preciso para o desenhar: desde quando, as flags de TaskPlayAnim e o ritmo. */
+export interface Playing extends PedAnim {
+  readonly start: number
+  readonly flags: number
+  readonly rate: number
+}
+const [LOOPING, HOLDING] = [1, 2]
+const flagsOf = (looped: boolean, held: boolean) => (looped ? LOOPING : 0) | (held ? HOLDING : 0)
+
+/** Os clipes que um ped toca agora, o do corpo todo e o que vai por cima dele, com há quantos ms cada um começou. */
+export function playing(ped: ClientEntity, now: number): object {
+  const of = (key: string, anim: PedAnim | undefined) => {
+    if (anim === undefined || anim.until <= now) return {}
+    const { dict, name, start = now, flags = 0, rate = 1 } = anim as Playing
+    return { [key]: { dict, name, at: Math.max(0, Math.round(now - start)), flags, rate } }
+  }
+  return { ...of('anim', ped.anim), ...of('overlay', ped.secondaryAnim) }
+}
 
 /** Uma cena sincronizada: vários atores que tocam, juntos, cada um o seu clipe. */
 interface Scene {
@@ -32,10 +51,21 @@ export function anims(client: ResourceManager): void {
   // Um clipe que repete volta ao começo: quem espera por um ponto dele sempre chega lá.
   const phaseOf = (until: number) => (until === Infinity ? now() % CLIP : (CLIP - ((until - now()) % CLIP)) % CLIP) / CLIP
 
+  // O motor guarda só o clipe e até quando ele toca.
+  const started = (handle: number, flags: number, rate: number) => {
+    const entity = world.byHandle(handle)
+    for (const slot of ['anim', 'secondaryAnim'] as const) {
+      const anim = entity?.[slot]
+      if (anim !== undefined && !('start' in anim)) entity![slot] = { ...anim, start: now(), flags, rate: rate || 1 } as Playing
+    }
+  }
+  after(client, 'TaskPlayAnim', (ped: number, _dict: string, _name: string, _in: number, _out: number, _duration: number, flags: number, rate: number) => started(ped, flags, rate))
+  after(client, 'TaskPlayAnimAdvanced', (ped: number, _dict: string, _name: string, _x: number, _y: number, _z: number, _rx: number, _ry: number, _rz: number, _in: number, _out: number, _duration: number, flags: number) => started(ped, flags, 1))
+
   const ANIM = 'Entity entity, char* dict, char* name'
   set('PlayEntityAnim', 'BOOL', 'Entity entity, char* name, char* dict, float blend, BOOL loop, BOOL stay, BOOL p6, float delta, int flags', (handle: number, name: string | null, dict: string | null, _blend: number, loop: boolean, stay: boolean) => {
     const entity = world.byHandle(handle)
-    if (entity !== undefined) entity.anim = { dict: lower(dict), name: lower(name), until: loop || stay ? Infinity : now() + CLIP }
+    if (entity !== undefined) entity.anim = { dict: lower(dict), name: lower(name), until: loop || stay ? Infinity : now() + CLIP, start: now(), flags: flagsOf(loop, stay), rate: 1 } as Playing
     return entity !== undefined
   })
   set('StopEntityAnim', 'BOOL', 'Entity entity, char* name, char* dict, float blend', (handle: number, name: string | null, dict: string | null) => {
@@ -50,7 +80,7 @@ export function anims(client: ResourceManager): void {
   set('SetEntityAnimCurrentTime', 'void', `${ANIM}, float time`, (handle: number, dict: string | null, name: string | null, time: number) => {
     const found = slotOf(handle, dict, name)
     if (found === undefined || found.anim.until === Infinity) return
-    found.entity[found.slot] = { ...found.anim, until: now() + (1 - time) * CLIP }
+    found.entity[found.slot] = { ...found.anim, until: now() + (1 - time) * CLIP, start: now() - time * CLIP } as PedAnim
   })
   set('GetEntityAnimTotalTime', 'float', ANIM, () => CLIP)
   set('HasAnimEventFired', 'BOOL', 'Entity entity, Hash event', () => false)
@@ -70,7 +100,7 @@ export function anims(client: ResourceManager): void {
   }
   const perform = (scene: Scene) => {
     const until = scene.looped || scene.held ? Infinity : scene.start! + CLIP / (scene.rate || 1)
-    for (const { entity, dict, name } of scene.cast) entity.anim = { dict, name, until }
+    for (const { entity, dict, name } of scene.cast) entity.anim = { dict, name, until, start: scene.start!, flags: flagsOf(scene.looped, scene.held), rate: scene.rate || 1 } as Playing
   }
   const join = (id: number, handle: number, dict: string | null, name: string | null) => {
     const [scene, entity] = [scenes.get(id), world.byHandle(handle)]

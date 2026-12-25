@@ -18,7 +18,7 @@ writeFileSync(join(folder, 'stream/comunidade.ydr'), boxYdr([-0.5, -0.25, 0], [0
 writeFileSync(join(folder, 'stream/ponteiro.ydr'), 'version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 10\n')
 writeFileSync(join(folder, 'stream/torto.ydr'), boxYdr([0, 0, 0], [1, 1, 1], 0).subarray(0, 60))
 const props = new Props()
-props.learn(() => [folder])
+props.learn([folder])
 const shapeOf = (name: string) => readShape(props.shapeOrder(joaat(name)))
 /** O cabeçalho, e os bytes de cada pedaço que ele diz. */
 const opened = (bytes: Uint8Array) => {
@@ -59,4 +59,29 @@ test('os pontos podem estar no segundo lugar, como em muitos modelos da comunida
     return shape.subarray(4 + ((shape.readUInt32LE(0) + 3) & ~3))
   })
   assert.deepEqual(two, one)
+})
+
+test('só vale o que vem das pastas dadas, e uma que continua não é lida de novo', () => {
+  const other = mkdtempSync(join(tmpdir(), 'fxpilot-props-'))
+  after(() => rmSync(other, { recursive: true, force: true }))
+  mkdirSync(join(other, 'stream'))
+  writeFileSync(join(other, 'stream/barraca.ydr'), boxYdr([-2, -2, 0], [2, 2, 1], 0xf800))
+  writeFileSync(join(other, 'stream/bancada.ydr'), boxYdr([-1, -1, 0], [1, 1, 1], 0xf800))
+  const props = new Props()
+  const boxes = () => ['barraca', 'bancada'].map((name) => props.boxOf(joaat(name))?.[3])
+  assert.deepEqual(boxes(), [undefined, undefined])
+  props.learn([folder, other])
+  assert.deepEqual(boxes(), [0.5, 1])
+  // A que sai leva o dela; o nome repetido passa a ser o da outra.
+  props.learn([other])
+  assert.deepEqual(boxes(), [2, 1])
+  // Um arquivo novo só entra quando alguém diz que a pasta mudou.
+  writeFileSync(join(other, 'stream/balcao.ydr'), boxYdr([-3, -3, 0], [3, 3, 1], 0xf800))
+  props.learn([other])
+  assert.equal(props.boxOf(joaat('balcao')), undefined)
+  props.forget(other)
+  props.learn([other])
+  assert.equal(props.boxOf(joaat('balcao'))?.[3], 3)
+  props.learn([])
+  assert.deepEqual(boxes(), [undefined, undefined])
 })

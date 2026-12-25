@@ -405,8 +405,8 @@ export class Tables {
     const from = entry.guess === undefined ? `a partir de ${source}` : 'por um palpite pelas queries: confira com db_tables'
     this.#log(
       entry.failed
-        ? `^3a tabela \`${name}\`${who} não existe no banco real, e o emulador não conseguiu criá-la: ${entry.problems[0] ?? 'sem erro'}`
-        : `^3a tabela \`${name}\`${who} não existe no banco real: criada só no emulador, ${from}.`,
+        ? `^3a tabela \`${name}\`${who} não existe no banco real, e não consegui criá-la na memória: ${entry.problems[0] ?? 'sem erro'}`
+        : `^3a tabela \`${name}\`${who} não existe no banco real: criada só na memória, ${from}. O banco real não foi alterado.`,
     )
     return !entry.failed
   }

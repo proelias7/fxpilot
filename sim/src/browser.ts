@@ -14,6 +14,7 @@ import radar from './page/radar.js?raw'
 import root from './page/root.js?raw'
 import scene from './page/scene.js?raw'
 import tiles from './page/tiles.js?raw'
+import weapon from './page/weapon.js?raw'
 import icons from '../engine/src/dev/ui/map-icons.ts?script'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { LOADING } from './game/loading.ts'
@@ -30,12 +31,19 @@ const silent = new Set<string>()
 const [WHOLE, BARE] = [200, 125]
 /** Sem a janela do fxpilot perguntando pela tela por este tempo, a página para de desenhar o mundo. */
 export const UNWATCHED = 3000
+/**
+ * Depois de uma carga grande (a entrada, um mapa), o navegador guarda para si a memória que as páginas largaram. A limpeza a
+ * devolve, mas para a tela por uns 100 ms: ela espera este tempo em ms sem ninguém usar a tela, e só se repete bem depois.
+ */
+const [QUIET, AGAIN] = [10_000, 300_000]
 
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
+/** O que a thread de leitura manda já comprimido (sim/src/aside.ts). */
+const PACKED = [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'X-Packed', value: '1' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
 const JSON_TYPE = [{ name: 'Content-Type', value: 'application/json' }]
 const SCRIPTS: Record<string, string> = {
-  'built.js': built, 'duis.js': duis, 'figure.js': figure, 'ground.js': ground, 'hud.js': hud, 'icons.js': icons, 'markers.js': markers, 'pictures.js': pictures, 'plan.js': plan, 'planes.js': planes, 'props.js': props, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles,
+  'built.js': built, 'duis.js': duis, 'figure.js': figure, 'ground.js': ground, 'hud.js': hud, 'icons.js': icons, 'markers.js': markers, 'pictures.js': pictures, 'plan.js': plan, 'planes.js': planes, 'props.js': props, 'radar.js': radar, 'root.js': root, 'scene.js': scene, 'tiles.js': tiles, 'weapon.js': weapon,
 }
 
 /** O que o CEF do FiveM dá às páginas, e o que o simulador precisa saber de cada uma: o teclado e o mouse chegam direto a elas. */
@@ -102,6 +110,27 @@ const FRAME_SCRIPT = `(() => {
   }
   const report = window.__fxpilot
   const tell = (message) => report?.(JSON.stringify(message))
+  // Com o mouse preso, o Ctrl espera um instante antes de ir para o jogo: se o Alt vier junto, é o atalho que solta o mouse (root.js), e o player não agacha.
+  let ctrl
+  const pressCtrl = () => {
+    clearTimeout(ctrl)
+    ctrl = undefined
+    tell({ type: 'keydown', code: 'ControlLeft' })
+  }
+  const chord = (type, { code, ctrlKey, altKey }) => {
+    if (code === 'ControlLeft' && type === 'keyup' && ctrl !== undefined) {
+      pressCtrl()
+      setTimeout(() => tell({ type, code }), 60)
+      return true
+    }
+    if (type === 'keyup' || !window.top.document.pointerLockElement) return false
+    if (code === 'ControlLeft' && !altKey) ctrl = setTimeout(pressCtrl, 150)
+    else if (code === 'AltLeft' && ctrlKey) {
+      clearTimeout(ctrl)
+      ctrl = undefined
+    } else return code === 'ControlLeft'
+    return true
+  }
   for (const type of ['keydown', 'keyup']) {
     window.addEventListener(type, (event) => {
       if (!event.isTrusted || event.repeat) return
@@ -110,7 +139,7 @@ const FRAME_SCRIPT = `(() => {
         event.stopImmediatePropagation()
         event.preventDefault()
         if (type === 'keydown') window.top.__console()
-      } else if (type === 'keyup' || !window.top.__typing?.()) tell({ type, code: event.code })
+      } else if (!chord(type, event) && (type === 'keyup' || !window.top.__typing?.())) tell({ type, code: event.code })
     }, true)
   }
   // Atalhos do navegador (F5 recarrega, Ctrl+P imprime) não existem na NUI do jogo; os de edição ficam.
@@ -173,6 +202,10 @@ const FRAME_SCRIPT = `(() => {
       })
       at = { x: clientX, y: clientY }
     }, true)
+    // Com SetNuiFocusKeepInput os botões também são do jogo. Quem decide é o #heard.
+    for (const [type, key] of [['mousedown', 'keydown'], ['mouseup', 'keyup']]) {
+      window.addEventListener(type, (event) => event.isTrusted && event.button < 3 && tell({ type: key, code: ['MouseLeft', 'MouseMiddle', 'MouseRight'][event.button] }), true)
+    }
   }
 })()`
 
@@ -191,6 +224,8 @@ type Told =
   | { readonly type: 'silent'; readonly name: string }
   /** A loading screen do servidor já carregou e está à vista. */
   | { readonly type: 'covered' }
+  /** O mouse, que estava preso na tela, foi solto sem ela pedir. */
+  | { readonly type: 'escaped' }
   | { readonly type: 'look'; readonly right: number; readonly down: number; readonly zoom: number }
 
 /** O que a janela do fxpilot escolheu ver (sim/src/page/root.js). */
@@ -237,7 +272,11 @@ export class Screen {
   #view: View = { interfaces: true, follow: true }
   /** A janela tem o teclado: quem testa está jogando nela. */
   #playing = false
+  /** Quando a página contou um ESC pela última vez. */
+  #escape = -Infinity
   #watched: NodeJS.Timeout | undefined
+  /** A próxima limpeza da memória das páginas. */
+  #cleaning: NodeJS.Timeout | undefined
   /** As NUIs que já chamaram os scripts. */
   readonly #heardFrom = new Set<string>()
   /** Teclas do jogo que estão seguradas. */
@@ -253,7 +292,10 @@ export class Screen {
     page.onFocus = (focused) => {
       this.#playing = focused
       // Sem o teclado ninguém solta as teclas: o player não fica andando sozinho.
-      if (!focused) this.#release()
+      if (!focused) {
+        this.#release()
+        this.#tell({ type: 'away' })
+      }
     }
   }
 
@@ -330,7 +372,8 @@ export class Screen {
     nui.onFrameFocus.connect((name, focused) => tell({ type: 'focus', name, focused }))
     nui.onZIndex.connect((name, zIndex) => tell({ type: 'zIndex', name, zIndex }))
     // Uma NUI que abre com a tecla de andar segurada não deixa o player andando.
-    nui.onFocus.connect((focus) => {
+    nui.onFocus.connect((focus, cursor) => {
+      tell({ type: 'cursor', on: focus && cursor })
       if (focus && !nui.keepingInput) this.#release()
     })
   }
@@ -345,6 +388,18 @@ export class Screen {
     this.#served = names.length
     const hosts = ['https://cfx-nui-*', ...names.flatMap((name) => [`http://${name}/*`, `https://${name}/*`])]
     await this.#call('Fetch.enable', { patterns: hosts.map((urlPattern) => ({ urlPattern })) })
+  }
+
+  /** Alguém usou a tela: a limpeza espera ela ficar quieta. */
+  #stir(after = QUIET): void {
+    clearTimeout(this.#cleaning)
+    if (this.#closing) return
+    this.#cleaning = setTimeout(() => {
+      // Andando com a tecla segurada nenhuma tecla nova chega.
+      if (this.#held.size > 0) return this.#stir()
+      void this.#call('HeapProfiler.collectGarbage').catch(() => {})
+      this.#stir(AGAIN)
+    }, after).unref()
   }
 
   /** Uma NUI que carregou calada: a dos próximos players só carrega quando for usada, até a resource reiniciar. */
@@ -411,10 +466,12 @@ export class Screen {
   /** O que uma página contou: uma tecla, onde está o mouse, para onde ele girou a câmera ou como ficou a vista. */
   #heard(told: Told): void {
     const nui = this.#client.manager.nui!
+    this.#stir()
     if (told.type === 'view') this.#view = told.view
     else if (told.type === 'silent') this.#silent(told.name)
     else if (told.type === 'pace') this.#simulator.pace(this.#client, Math.max(20, Math.min(240, told.fps)))
     else if (told.type === 'covered') this.#covered()
+    else if (told.type === 'escaped') void this.#escaped()
     else if (told.type === 'command') void this.#simulator.typed(this.#client, told.line).then((lines) => this.#tell({ type: 'said', lines }))
     else if (told.type === 'look') this.#client.body.scene.look(told.right, told.down, told.zoom)
     else if (told.type === 'waypoint') {
@@ -426,6 +483,7 @@ export class Screen {
     else {
       const key = gameKey(told.code)
       const down = told.type === 'keydown'
+      if (down && key === 'ESCAPE') this.#escape = performance.now()
       // Com uma NUI em foco a tecla é só dela; já a solta sempre chega ao jogo, que pode ter visto quando apertou.
       if (key === undefined || (down && (this.#client.loading.open || (nui.focused && !nui.keepingInput)))) return
       // O mapa aberto pelos botões da janela não é o menu de pausa, mas a tecla também volta dele para o player.
@@ -434,6 +492,18 @@ export class Screen {
       else this.#held.delete(key)
       this.#simulator.key(this.#client, key, down)
     }
+  }
+
+  /**
+   * O navegador soltou o mouse. Se a janela ainda tem o teclado, foi com o ESC, que ele não conta à página: o jogo o
+   * recebe daqui. Se foi para outra janela, a notícia disso pode chegar um pouco depois.
+   */
+  async #escaped(): Promise<void> {
+    await sleep(120)
+    if (!this.#playing || performance.now() - this.#escape < 400) return
+    this.#heard({ type: 'keydown', code: 'Escape' })
+    await sleep(60)
+    this.#heard({ type: 'keyup', code: 'Escape' })
   }
 
   /** O mundo para a página desenhar. Os textos presos a um lugar dele caem conforme a vista dela. */
@@ -454,6 +524,7 @@ export class Screen {
   async close(): Promise<void> {
     this.#closing = true
     clearTimeout(this.#watched)
+    clearTimeout(this.#cleaning)
     this.#socket.close()
     await this.#page.close()
   }
@@ -537,7 +608,7 @@ export class Screen {
       if (file === 'root.html') return void (await fulfill(200, HTML, page))
       if (SCRIPTS[file] !== undefined) return void (await fulfill(200, SCRIPT, SCRIPTS[file]))
       if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
-      const bytes = (read: Uint8Array | undefined) => fulfill(read === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], read ?? '')
+      const bytes = (read: Uint8Array | undefined) => fulfill(read === undefined ? 404 : 200, PACKED, read ?? '')
       if (file.startsWith('prop/')) return void (await bytes(await reader.read('shape', models.shapeOrder(Number.parseInt(file.slice(5), 10)))))
       if (file.startsWith('paint/')) {
         const order = models.paintOrder(decodeURIComponent(file.slice(6)))

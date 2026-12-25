@@ -26,8 +26,8 @@ export const ragdolled = (ped: ClientEntity, now: number): boolean => kept.get(p
 /** Se um ped anda agachado: o andar furtivo do jogo, ou o clipset que os servidores usam para agachar. */
 export const crouched = (ped: ClientEntity): boolean => kept.get(ped, 'stealth', false) || kept.get(ped, 'clipset', 0) === CROUCHED
 
-/** As natives de peds que o motor não tem: queda, dano, grupos, cenários, cópias e fôlego. `walking` diz se um ped vai a algum lugar. */
-export function peds(client: ResourceManager, walking: (ped: ClientEntity) => boolean): void {
+/** As natives de peds que o motor não tem: queda, dano, grupos, cenários, cópias e fôlego. `walking` diz se um ped vai a algum lugar, e `errand`, o que ele passeia, foge ou dirige. */
+export function peds(client: ResourceManager, walking: (ped: ClientEntity) => boolean, errand: (ped: ClientEntity) => number | undefined): void {
   const set = setterOf(client)
   const world = client.world!
   const now = () => client.time()
@@ -178,7 +178,7 @@ export function peds(client: ResourceManager, walking: (ped: ClientEntity) => bo
     const ped = of(handle)
     const task = value >>> 0
     if (ped === undefined) return NONE
-    const doing = TASK.anim.has(task) ? (ped.anim?.until ?? 0) > now() || (ped.secondaryAnim?.until ?? 0) > now() : TASK.walk.has(task) ? walking(ped) : TASK.scenario.has(task) && acting(handle) !== undefined
+    const doing = errand(ped) === task ? true : TASK.anim.has(task) ? (ped.anim?.until ?? 0) > now() || (ped.secondaryAnim?.until ?? 0) > now() : TASK.walk.has(task) ? walking(ped) : TASK.scenario.has(task) && acting(handle) !== undefined
     return doing ? RUNNING : NONE
   })
   set('TaskAchieveHeading', 'void', 'Ped ped, float heading, int time', (handle: number, heading: number) => {

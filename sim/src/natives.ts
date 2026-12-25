@@ -63,6 +63,20 @@ export function before(manager: ResourceManager, name: string, run: (...args: ne
   })
 }
 
+/** Roda `run`, com os argumentos dela, depois do que a native já faz. */
+export function after(manager: ResourceManager, name: string, run: (...args: never[]) => void): void {
+  const native = known(manager, name)
+  const original = callerOf(manager, name)
+  manager.natives.register({
+    ...native,
+    impl: (ctx: NativeContext, ...args: never[]) => {
+      const result = original(ctx, ...args)
+      run(...args)
+      return result
+    },
+  })
+}
+
 /**
  * Natives que só mudam o que se vê ou se ouve no jogo: aqui não há o que fazer, e o log não precisa dizer. O catálogo dá
  * como int os floats delas, e o motor avisaria do que está certo: um long passa sem aviso.

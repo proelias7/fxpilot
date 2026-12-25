@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { joaat } from '../src/geometry/meta.ts'
 import { boxYbn, ymap } from './meta.ts'
 import { boxYdr } from './ydr.ts'
 import { ytd } from './ytd.mjs'
@@ -30,8 +31,27 @@ const mapFile = join(dir, 'server/resources/[demo]/painel/stream/predio.ymap')
 writeFileSync(mapFile, mapa([3000, 3005, 10]))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ydr'), boxYdr([-20, -20, -1], [20, 20, 0], 0x07e0))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/laje.ybn'), boxYbn([2980, 2980, 9], [3020, 3020, 10]))
+// Num canto da laje, quatro degraus e um muro, para a câmera.
+for (let i = 0; i < 4; i++) writeFileSync(join(dir, `server/resources/[demo]/painel/stream/degrau${i}.ybn`), boxYbn([2984, 3010 + i * 0.4, 10], [2988, 3018, 10.2 + i * 0.2]))
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/muro.ybn'), boxYbn([2982, 2985, 10], [2998, 2985.5, 16]))
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/caixa_vermelha.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
+// Um pacote de armas que o server.cfg não sobe: só vale depois do ensure, e o que ele troca na pistola some com o stop.
+mkdirSync(join(dir, 'server/resources/[demo]/arsenal/meta/armas'), { recursive: true })
+writeFileSync(join(dir, 'server/resources/[demo]/arsenal/fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\n-- data_file 'WEAPONINFO_FILE' 'meta/velho.meta'\ndata_file 'WEAPONINFO_FILE' 'meta/**/*_armas.meta'\ndata_file('WEAPONCOMPONENTSINFO_FILE')('meta/pentes.meta')\n")
+const fuzil = (name, damage) => `<Item type="CWeaponInfo"><Name>${name}</Name><DamageType>BULLET</DamageType><FireType>INSTANT_HIT</FireType><Group>GROUP_RIFLE</Group><AmmoInfo ref="AMMO_RIFLE" /><ClipSize value="40" /><Damage value="${damage}" /><TimeBetweenShots value="0.1" /><WeaponRange value="120" /></Item>`
+writeFileSync(join(dir, 'server/resources/[demo]/arsenal/meta/armas/novas_armas.meta'), fuzil('WEAPON_FUZILAZUL', 11) + fuzil('WEAPON_FUZILROSA', 21) + fuzil('WEAPON_PISTOL', 1))
+writeFileSync(join(dir, 'server/resources/[demo]/arsenal/meta/velho.meta'), fuzil('WEAPON_FUZILVELHO', 31))
+writeFileSync(join(dir, 'server/resources/[demo]/arsenal/meta/pentes.meta'), '<Item type="CWeaponComponentClipInfo"><Name>COMPONENT_FUZILROSA_CLIP_02</Name><ClipSize value="90" /></Item>')
 writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/parede.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
+// Um pacote que o server.cfg não sobe: uma caixa, um chão de mapa, um veículo e uma arma, que só entram no jogo com ensure.
+const pack = join(dir, 'server/resources/[demo]/pacote')
+mkdirSync(join(pack, 'stream'), { recursive: true })
+writeFileSync(join(pack, 'fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\n")
+writeFileSync(join(pack, 'vehicles.meta'), '<CVehicleModelInfo__InitDataList><InitDatas><Item><modelName>carrinho</modelName><gameName>CARRINHO</gameName><type>VEHICLE_TYPE_CAR</type><vehicleClass>VC_SUPER</vehicleClass></Item></InitDatas></CVehicleModelInfo__InitDataList>')
+writeFileSync(join(pack, 'weapons.meta'), '<Item type="CWeaponInfo"><Name>WEAPON_PACOTE</Name><Group>GROUP_PISTOL</Group><ClipSize value="7" /></Item>')
+writeFileSync(join(pack, 'stream/caixote.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
+writeFileSync(join(pack, 'stream/tapume.ymap'), ymap([{ model: 'tapume', at: [4000, 4005, 10], reach: 200 }]))
+writeFileSync(join(pack, 'stream/tapume.ydr'), boxYdr([-4, -0.25, 0], [4, 0.25, 6], 0x001f))
 // No Windows o fxpilot só usa um navegador que a config aponte.
 const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
@@ -125,12 +145,20 @@ const lua = async (code, more = {}) => (await run({ do: 'lua', code, ...more }))
 const equal = (got, want) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`esperava ${JSON.stringify(want)}, veio ${JSON.stringify(got)}`)
 }
+/** O que nenhum log do fxpilot diz: o nome do motor, nem simulador ou emulador. */
+const BANNED = /fiverunner|simulad|simulator|emulad|emulator|emulated/i
 const saldo = async () => (await call('db_query', { sql: "SELECT saldo FROM contas WHERE nome = 'Agente'" })).rows[0].saldo
 
 let failed = 0
+/** SIM_ONLY=trecho roda, depois da entrada, só os testes com ele no nome. */
+const only = process.env.SIM_ONLY
+let inside = false
 async function test(name, body) {
+  if (only && inside && !name.includes(only)) return
+  if (name.startsWith('game_connect')) inside = true
   const start = performance.now()
   try {
+    if (only && inside && name.includes(only)) page ??= await open()
     await body()
     console.log(`ok     ${name} (${Math.round(performance.now() - start)} ms)`)
   } catch (error) {
@@ -309,8 +337,9 @@ await test('o console do servidor diz o que foi criado', async () => {
   const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
   const server = (await (await fetch('http://127.0.0.1:30925/logs/server?env=sim&raw=1', { headers })).json()).lines
   const notes = (await call('logs', { source: 'simulator', contains: 'skins_timed_grants', limit: 100 })).lines
+  const told = ['skins_timed_grants', 'não existe no banco real', 'faltando', 'O banco real não foi alterado']
   for (const lines of [server, notes]) {
-    if (!lines.some((line) => line.includes('skins_timed_grants') && line.includes('não existe no banco real') && line.includes('faltando'))) throw new Error(JSON.stringify(lines.slice(-20)))
+    if (!lines.some((line) => told.every((part) => line.includes(part)))) throw new Error(JSON.stringify(lines.slice(-20)))
   }
 })
 await test('GetFrameTime anda', async () => equal(await lua('Wait(0) local t = GetFrameTime() return t > 0 and t <= 0.1'), true))
@@ -426,6 +455,31 @@ const onFloor = async (view, peds = 2) => {
   equal(feet, Array(peds).fill(true))
 }
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const locked = (page) => page.evaluate("document.pointerLockElement === document.querySelector('canvas')")
+/** Ctrl+Alt o solta: preso, ele giraria a câmera nos cliques dos outros testes. */
+const release = async (page) => {
+  if (!(await locked(page))) return
+  await page.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, modifiers: 2 })
+  await page.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18, modifiers: 3 })
+  await page.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18, modifiers: 2 })
+  await page.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 })
+}
+/** O meio do ícone Control, quando ele aparece: só com o mundo na tela. */
+const control = (page) => page.evaluate(`(async () => {
+  const control = document.querySelector('#control')
+  for (let i = 0; control.hidden && i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 50))
+  const { x, y, width, height } = control.getBoundingClientRect()
+  return [x + width / 2, y + height / 2]
+})()`)
+/** Prende o mouse pelo ícone Control com ele no meio da tela: vindo do canto, o primeiro movimento já giraria a câmera. */
+const capture = async (page) => {
+  if (await locked(page)) return
+  await control(page)
+  await page.mouse('mouseMoved', [960, 540])
+  await page.call('Runtime.evaluate', { expression: "document.querySelector('#control').click()", userGesture: true })
+  await pause(200)
+  equal(await locked(page), true)
+}
 let page
 await test('a tecla é do jogo até uma NUI ter o foco', async () => {
   page = await open()
@@ -552,9 +606,10 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
   }
   const [ahead, aside] = await walk('w', 'KeyW', 87)
   if (ahead < 1 || Math.abs(aside) > 0.1) throw new Error(`W andou ${ahead} m para a frente e ${aside} m para o lado`)
-  // Arrastar gira a câmera, e a frente vai junto.
+  // Com o mouse preso, mexê-lo gira a câmera sem botão nenhum, e a frente vai junto.
   const before = (await place()).scene.camera.m
-  await page.drag([960, 540], [1310, 540])
+  await capture(page)
+  await page.mouse('mouseMoved', [960 + 875, 540])
   await pause(200)
   const after = (await place()).scene.camera.m
   const turned = (Math.acos(before[0] * after[0] + before[3] * after[3]) * 180) / Math.PI
@@ -570,6 +625,7 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
   if (north - south < 1) throw new Error(`no mapa, W andou ${north - south} m para o norte`)
   await api('/sim/view?player=1', { follow: true })
   await pause(300)
+  await release(page)
 })
 await test('o noclip some com o player, voa igual para a frente e para trás e deixa o chão parado', async () => {
   const where = (player = 1) => lua('local c = GetEntityCoords(PlayerPedId()) return { c.x, c.y, c.z, GetEntityHeading(PlayerPedId()) }', { player })
@@ -790,6 +846,8 @@ const colors = async (name, ...points) => {
   })`)
 }
 await test('uma página de CreateDui aparece onde o script a desenha, atrás de quem está na frente, e recebe mensagens e cliques', async () => {
+  // Longe do marker da garagem, que o fim da caminhada de antes às vezes deixa por perto.
+  await lua('local c = GetEntityCoords(PlayerPedId()) SetEntityCoordsNoOffset(PlayerPedId(), c.x - 60.0, c.y, c.z, false, false, false) Wait(300)')
   const [size, handle] = await lua(`
     SetGameplayCamRelativeHeading(0.0)
     _G.Dito = {}
@@ -903,6 +961,44 @@ await test('as construções de um mapa aparecem com o modelo, escondem o que es
   equal([behind, front, ped, marker !== 'azul'], ['vermelho', 'vermelho', 'mundo', true])
   await lua('_G.Marca = false for _, e in ipairs(_G.Coisas) do DeleteEntity(e) end SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) Wait(300)')
 })
+await test('o que uma resource traz só entra no jogo com ela iniciada, e sai quando ela para, sem sair do servidor', async () => {
+  const points = await lua(`
+    SetEntityCoords(PlayerPedId(), 4000.0, 4000.0, 10.0) SetEntityHeading(PlayerPedId(), 0.0) SetGameplayCamRelativeHeading(0.0) FreezeEntityPosition(PlayerPedId(), true)
+    RequestModel('caixote') while not HasModelLoaded('caixote') do Wait(0) end
+    _G.Caixote = CreateObject(GetHashKey('caixote'), 3998.0, 4003.0, 10.0, false, false, false) FreezeEntityPosition(_G.Caixote, true)
+    Wait(500)
+    local out = {}
+    for _, p in ipairs({ { 3998.0, 4002.0, 11.0 }, { 4001.5, 4004.7, 12.0 } }) do
+      local _, x, y = GetScreenCoordFromWorldCoord(p[1], p[2], p[3]) out[#out + 1] = { x, y }
+    end
+    return out`)
+  const known = () => lua(`return { IsModelInCdimage('caixote'), GetVehicleModelNumberOfSeats('carrinho'), GetVehicleClassFromName('carrinho'), not not IsWeaponValid('WEAPON_PACOTE'), GetWeaponClipSize('WEAPON_PACOTE') }`)
+  const held = () => page.evaluate(`import('./props.js').then(({ holding }) => holding())`)
+  const out = async (name) => {
+    const [box, wall] = await colors(name, ...points)
+    equal([box !== 'vermelho', wall !== 'azul'], [true, true])
+    equal((await known()).slice(1), [0, 0, false, 0])
+  }
+  await out('pacote-parado')
+  await call('server_command', { command: 'ensure pacote' })
+  await lua('Wait(500)')
+  equal(await colors('pacote-iniciado', ...points), ['vermelho', 'azul'])
+  equal((await known()).slice(1), [4, 7, true, 7])
+  const loaded = await held()
+  equal(['caixote', 'tapume'].map((name) => loaded.some((model) => model.startsWith(`${joaat(name)}-`))), [true, true])
+  await call('server_command', { command: 'stop pacote' })
+  await lua('Wait(500)')
+  await out('pacote-parado-de-novo')
+  await new Promise((done) => setTimeout(done, 3000))
+  const left = await held()
+  equal(['caixote', 'tapume'].map((name) => left.some((model) => model.startsWith(`${joaat(name)}-`) && !model.endsWith('-0'))), [false, false])
+  // Um script também liga e desliga resources.
+  await run({ do: 'lua', side: 'server', code: "StartResource('pacote') Wait(500)" })
+  equal((await known()).slice(1), [4, 7, true, 7])
+  await run({ do: 'lua', side: 'server', code: "StopResource('pacote') Wait(500)" })
+  await out('pacote-parado-por-script')
+  await lua('DeleteEntity(_G.Caixote) FreezeEntityPosition(PlayerPedId(), false) SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) Wait(300)')
+})
 await test('as peças de um objeto sem modelo que se encostam viram uma caixa só', async () => {
   const box = (x, z, half, model) => ({ m: [1, 0, 0, 0, 1, 0, 0, 0, 1], corners: [[x - half, -half, z], [x + half, half, z + 1]], low: [x - half, -half, z], high: [x + half, half, z + 1], reach: half * 2, model })
   const groups = (boxes) => page.evaluate(`import('./scene.js').then(({ grouped }) => grouped(${JSON.stringify(boxes)}).map(({ models }) => models))`)
@@ -932,7 +1028,7 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
   await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
   equal((await page.world()).scene.game, true)
 })
-await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do emulador', async () => {
+await test('natives que guardam estado o devolvem, e o que não faz nada fica nas notas', async () => {
   equal(
     await lua(`
       DecorRegister('fx_nivel', 3)
@@ -942,7 +1038,7 @@ await test('natives que guardam estado o devolvem, e o que não faz nada fica no
   )
   await lua('SetPlayerWantedLevel(PlayerId(), 0, false) SetPlayerWantedLevelNow(PlayerId(), false) SetVisualSettingFloat("a", 1.0) ClearAreaOfPeds(10.5, 20.5, 30.5, 5.0, 0)')
   const { lines } = await call('logs', { source: 'simulator', contains: 'SetVisualSettingFloat' })
-  equal([lines.length, lines[0].includes('FiveRunner')], [1, false])
+  equal([lines.length, BANNED.test(lines[0]), lines[0].includes('is not implemented'), lines[0].includes('returns zero values')], [1, false, true, true])
   equal((await call('logs', { source: 'client', contains: 'SetVisualSettingFloat' })).lines, [])
   equal((await call('logs', { source: 'simulator', contains: 'ClearAreaOfPeds' })).lines, [])
 })
@@ -1161,6 +1257,142 @@ await test('queda, munição, partículas e cenas começam e acabam', async () =
     [[1, 1, 1, 12], [false, false, false]],
   )
 })
+/** O ped num canto sem mapa, onde `body` roda; no fim, ele volta para onde e como estava. */
+const aside = (body) =>
+  lua(`
+    local ped = PlayerPedId()
+    local antes, virado = GetEntityCoords(ped), GetEntityHeading(ped)
+    SetEntityCoords(ped, 600.0, 600.0, 30.0) SetEntityHeading(ped, 0.0) Wait(200)
+    local p = GetEntityCoords(ped)
+    local function model(name) RequestModel(name) while not HasModelLoaded(name) do Wait(0) end return name end
+    local function far(entity, at) return #(GetEntityCoords(entity) - at) end
+    local result = (function() ${body} end)()
+    SetEntityCoords(ped, antes.x, antes.y, antes.z) SetEntityHeading(ped, virado) Wait(300)
+    return result`)
+await test('um script empurra o ped e o carro dele: velocidade e forças', async () => {
+  equal(
+    await aside(`
+      SetEntityVelocity(ped, 4.0, 0.0, 6.0) Wait(200)
+      local v = GetEntityVelocity(ped)
+      local up = { IsEntityInAir(ped) and true, IsPedJumping(ped) and true, v.x, v.z > 0, GetEntityCoords(ped).z > p.z + 0.5 }
+      Wait(2000)
+      local down = GetEntityCoords(ped) Wait(300)
+      local landed = { IsEntityInAir(ped) and true, math.abs(down.z - p.z) < 0.01, down.x - p.x > 3.0, far(ped, down) < 0.01 }
+      SetEntityVelocity(ped, 10.0, 0.0, 0.0) Wait(300)
+      local slid = far(ped, down)
+      ApplyForceToEntity(ped, 1, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 0, false, false, true, false, true) Wait(200)
+      local forced = { IsEntityInAir(ped) and true, IsPedJumping(ped) and true }
+      Wait(1500)
+      local at = GetEntityCoords(ped)
+      ApplyForceToEntityCenterOfMass(ped, 1, 0.0, 3.0, 4.0, false, true, true, false) Wait(1500)
+      local ahead = GetEntityCoords(ped).y - at.y > 1.0
+      local car = CreateVehicle(model('sultan'), 606.0, 600.0, p.z, 0.0, false, false)
+      ApplyForceToEntity(car, 1, 0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0, false, false, true, false, true) Wait(100)
+      local empty = GetEntitySpeed(car)
+      SetPedIntoVehicle(ped, car, -1) Wait(100)
+      ApplyForceToEntityCenterOfMass(car, 1, 0.0, 5.0, 0.0, false, true, true, false) Wait(100)
+      local driven = GetEntitySpeed(car)
+      DeleteEntity(car)
+      return { up, landed, slid > 0.0 and slid <= 1.01, forced, ahead, empty, driven > 4.0 and driven <= 5.0 }`),
+    [[true, false, 4, true, true], [false, true, true, true], true, [true, false], true, 0, true],
+  )
+})
+await test('o multiplicador de corrida e o ritmo forçado mudam a velocidade, sem uma corrida virar disparo', async () => {
+  equal(
+    await aside(`
+      local function go(rate)
+        local t, at
+        for i = 1, 40 do
+          SetControlNormal(0, 31, -1.0) if rate then SetPedMoveRateOverride(ped, rate) end Wait(0)
+          if i == 10 then t, at = GetGameTimer(), GetEntityCoords(ped) end
+        end
+        return far(ped, at) / (GetGameTimer() - t) * 1000, GetEntitySpeed(ped), IsPedRunning(ped) and true
+      end
+      local plain = go()
+      SetRunSprintMultiplierForPlayer(PlayerId(), 9.0)
+      local fast, speed, running = go()
+      SetRunSprintMultiplierForPlayer(PlayerId(), 0.5)
+      local slow, normal = go()
+      local half = go(0.5)
+      Wait(100)
+      local npc = CreatePed(4, model('a_m_y_business_01'), 603.0, 600.0, p.z, 0.0, false, false)
+      TaskGoStraightToCoord(npc, 603.0, 650.0, p.z, 1.0, -1, 0.0, 0.0)
+      for i = 1, 5 do SetPedMoveRateOverride(npc, 2.0) Wait(0) end
+      local hurried = GetEntitySpeed(npc)
+      Wait(200)
+      local after = GetEntitySpeed(npc)
+      DeleteEntity(npc)
+      return { fast > plain * 1.3 and fast < plain * 1.7, speed > 6.9 and speed < 7.0, running, math.abs(slow - plain) < plain * 0.2, normal, half < plain * 0.7, math.abs(hurried - 2.8) < 0.01, math.abs(after - 1.4) < 0.01 }`),
+    [true, true, true, true, 5, true, true, true],
+  )
+})
+await test('NPCs passeiam, fogem e dirigem até um lugar, e param quando a task é limpa', async () => {
+  equal(
+    await aside(`
+      local function doing(entity, task) return GetScriptTaskStatus(entity, GetHashKey(task)) end
+      local npc = CreatePed(4, model('a_m_y_business_01'), 603.0, 600.0, p.z, 0.0, false, false)
+      local home = GetEntityCoords(npc)
+      TaskWanderInArea(npc, home.x, home.y, home.z, 5.0, 1.0, 0.0)
+      local most = 0.0
+      for i = 1, 10 do Wait(500) most = math.max(most, far(npc, home)) end
+      local area = { most > 0.5, most < 5.2, doing(npc, 'SCRIPT_TASK_WANDER_STANDARD') }
+      ClearPedTasks(npc)
+      local at = GetEntityCoords(npc) Wait(500)
+      local cleared = { far(npc, at), doing(npc, 'SCRIPT_TASK_WANDER_STANDARD') }
+      TaskWanderStandard(npc, 10.0, 10) Wait(2000)
+      local wandered = far(npc, at) > 1.0
+      TaskGoStraightToCoord(npc, 603.0, 600.0, p.z, 1.0, -1, 0.0, 0.0)
+      local replaced = { doing(npc, 'SCRIPT_TASK_WANDER_STANDARD'), doing(npc, 'SCRIPT_TASK_GO_STRAIGHT_TO_COORD') }
+      SetEntityCoords(npc, 603.0, 600.0, p.z)
+      TaskSmartFleeCoord(npc, p.x, p.y, p.z, 20.0, -1, false, false) Wait(200)
+      local running = { IsPedSprinting(npc) and true, doing(npc, 'SCRIPT_TASK_SMART_FLEE_PED'), doing(npc, 'SCRIPT_TASK_GO_STRAIGHT_TO_COORD') }
+      Wait(5000)
+      local fled = { far(npc, p) >= 20.0, far(npc, p) < 22.0, doing(npc, 'SCRIPT_TASK_SMART_FLEE_PED') }
+      TaskSmartFleePed(npc, ped, 60.0, 1000, false, false) Wait(2000)
+      local timed = { far(npc, p) > 23.0, far(npc, p) < 40.0, doing(npc, 'SCRIPT_TASK_SMART_FLEE_PED') }
+
+      local car = CreateVehicle(model('sultan'), 610.0, 600.0, p.z, 0.0, false, false)
+      SetPedIntoVehicle(npc, car, -1)
+      local goal = vector3(610.0, 630.0, p.z + 0.8)
+      TaskVehicleDriveToCoord(npc, car, goal.x, goal.y, goal.z, 10.0, 0, GetEntityModel(car), 786603, 2.0, 1.0) Wait(1000)
+      local driving = { math.abs(GetEntitySpeed(car) - 10.0) < 0.01, doing(npc, 'SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD') }
+      Wait(3000)
+      local arrived = { far(car, goal) < 2.0, GetEntitySpeed(car), doing(npc, 'SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD') }
+      TaskVehicleDriveToCoordLongrange(npc, car, 610.0, 900.0, p.z, 10.0, 786603, 5.0) Wait(500)
+      local long = doing(npc, 'SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE')
+      ClearPedTasks(npc) Wait(100)
+      local stopped = { long, GetEntitySpeed(car), doing(npc, 'SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD_LONGRANGE') }
+      DeleteEntity(npc) DeleteEntity(car)
+      return { area, cleared, wandered, replaced, running, fled, timed, driving, arrived, stopped }`),
+    [[true, true, 1], [0, 7], true, [7, 1], [true, 1, 7], [true, true, 7], [true, true, 7], [true, 1], [true, 0, 7], [1, 0, 7]],
+  )
+})
+await test('um script desliga a colisão de vez e limpa uma área, menos o que é de missão', async () => {
+  equal(
+    await aside(`
+      local function make(x)
+        return {
+          CreatePed(4, model('a_m_y_business_01'), x, 600.0, p.z, 0.0, false, false),
+          CreateVehicle(model('sultan'), x, 604.0, p.z, 0.0, false, false),
+          CreateObject(model('prop_chair_01a'), x, 596.0, p.z, false, false, false),
+        }
+      end
+      local function there(list) return { DoesEntityExist(list[1]) and true, DoesEntityExist(list[2]) and true, DoesEntityExist(list[3]) and true } end
+      local mission, loose = make(604.0), make(608.0)
+      SetEntityCompletelyDisableCollision(mission[1], false, false)
+      local off = GetEntityCollisionDisabled(mission[1]) and true
+      for _, entity in ipairs(loose) do SetEntityAsNoLongerNeeded(entity) end
+      ClearAreaOfPeds(p.x, p.y, p.z, 50.0, false)
+      local peds = there(loose)
+      ClearAreaOfVehicles(p.x, p.y, p.z, 50.0, false, false, false, false, false)
+      local vehicles = there(loose)
+      ClearArea(p.x, p.y, p.z, 50.0, true, false, false, false)
+      local all, kept = there(loose), there(mission)
+      for _, entity in ipairs(mission) do DeleteEntity(entity) end
+      return { off, peds, vehicles, all, kept, DoesEntityExist(ped) and true }`),
+    [true, [false, true, true], [false, false, true], [false, false, false], [true, true, true], true],
+  )
+})
 await test('coords_check sem mapa ali responde desconhecido', async () => {
   const { points } = await call('coords_check', { points: [{ x: 0, y: 0, z: 70 }] })
   equal([points[0].status, points[0].nearest], ['unknown', null])
@@ -1220,6 +1452,255 @@ await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', a
   equal((await two()).low, true)
   await second.press('Control', 'ControlLeft', 17)
   second.close()
+})
+const CENTER = [640, 360]
+/** Aperta e solta os botões do mouse no meio da tela: 1 é o esquerdo, 2 o direito. */
+const button = (from, which, down, held) => from.mouse(down ? 'mousePressed' : 'mouseReleased', CENTER, held, { button: which })
+await test('com a arma na mão, o botão direito mira, o esquerdo atira e o R recarrega', async () => {
+  await lua('SetEntityCoords(PlayerPedId(), 700.0, 700.0, 30.0) SetEntityHeading(PlayerPedId(), 0.0) RemoveAllPedWeapons(PlayerPedId(), true) GiveWeaponToPed(PlayerPedId(), `WEAPON_PISTOL`, 30, false, true) Wait(100) SetGameplayCamRelativeHeading(0.0) SetGameplayCamRelativePitch(0.0, 1.0)')
+  await lua('tiros = 0 CreateThread(function() while tiros do if IsPedShooting(PlayerPedId()) then tiros = tiros + 1 end Wait(0) end end)')
+  const gun = async () => lua('local ped = PlayerPedId() local _, clip = GetAmmoInClip(ped, `WEAPON_PISTOL`) return { clip, GetAmmoInPedWeapon(ped, `WEAPON_PISTOL`), IsPlayerFreeAiming(PlayerId()) and 1 or 0, IsPedReloading(ped) and 1 or 0 }')
+  // Só com alguém olhando a tela sabe que há uma arma na mão.
+  const looking = setInterval(() => api('/sim/screen?player=1'), 1000)
+  await api('/sim/screen?player=1')
+  await pause(300)
+  // O clique que prende o mouse não atira.
+  await release(page)
+  await pause(100)
+  await capture(page)
+  equal([await gun(), (await page.world()).sights.reticle], [[12, 30, 0, 0], false])
+  await button(page, 'right', true, 2)
+  await pause(500)
+  const aiming = await page.world()
+  equal([await gun(), aiming.sights, Math.round(aiming.scene.camera.fov)], [[12, 30, 1, 0], { reticle: true, hit: false, reloading: false, ammo: [12, 18] }, 45])
+  // Muitos servidores tiram o HUD do jogo da tela uma vez só, pondo cada parte dele longe, em vez de escondê-lo a cada frame.
+  const counted = async () => (await page.world()).sights.ammo
+  await lua('SetHudComponentPosition(2, 1000.0001, 1000.0001) Wait(100)')
+  const away = await counted()
+  await lua('ResetHudComponentValues(2) DisplayHud(false) Wait(100)')
+  const off = await counted()
+  await lua('DisplayHud(true) Wait(100)')
+  equal([away, off, await counted()], [undefined, undefined, [12, 18]])
+  // Meio segundo de gatilho são uns três tiros de pistola: o relógio do jogo corre um pouco depois de cada comando do agente.
+  await button(page, 'left', true, 3)
+  await pause(500)
+  await button(page, 'left', false, 2)
+  const [clip, total] = await gun()
+  equal([clip < 12, 30 - total, await lua('return tiros')], [true, 12 - clip, 12 - clip])
+  // Um script que não deixa atirar, e o jogador ainda mira.
+  await lua('calado = true CreateThread(function() while calado do DisablePlayerFiring(PlayerId(), true) Wait(0) end end) Wait(50)')
+  await button(page, 'left', true, 3)
+  await pause(500)
+  await button(page, 'left', false, 2)
+  await lua('calado = false')
+  equal(await gun(), [clip, total, 1, 0])
+  await button(page, 'right', false, 0)
+  await page.press('r', 'KeyR', 82)
+  await pause(200)
+  equal((await gun())[3], 1)
+  await pause(1600)
+  equal([await gun(), await lua('local n = tiros tiros = false return n')], [[12, total, 0, 0], 12 - clip])
+  await release(page)
+  clearInterval(looking)
+})
+await test('o tiro de um player tira a vida do outro conforme onde pega, e os scripts dos dois e do servidor ficam sabendo', async () => {
+  const watch = 'golpes = {} if not ouvindo then ouvindo = true AddEventHandler("gameEventTriggered", function(name, args) if name == "CEventNetworkEntityDamage" then golpes[#golpes + 1] = args end end) end'
+  await lua(`SetEntityCoords(PlayerPedId(), 700.0, 706.0, 30.0) SetEntityHeading(PlayerPedId(), 180.0) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0) ${watch}`, { player: 2 })
+  await lua(`${watch} SetGameplayCamRelativeHeading(0.0) SetGameplayCamRelativePitch(0.0, 1.0)`)
+  await lua('barra = false danos = {} AddEventHandler("weaponDamageEvent", function(sender, data) danos[#danos + 1] = { sender, data.weaponType, data.weaponDamage, data.willKill } if barra then CancelEvent() end end)', { side: 'server' })
+  const other = 'local ped for _, id in ipairs(GetActivePlayers()) do if id ~= PlayerId() then ped = GetPlayerPed(id) end end '
+  const shoot = (up) => lua(`${other} local at = GetEntityCoords(ped) SetPedShootsAtCoord(PlayerPedId(), at.x, at.y, at.z + ${up}, true) Wait(700)`)
+  const health = () => lua('return { GetEntityHealth(PlayerPedId()), GetPedArmour(PlayerPedId()) }', { player: 2 })
+  // Como no jogo, um player só fere outro depois que um script deixa.
+  await shoot(0.3)
+  equal([await health(), await lua('#danos', { side: 'server' })], [[200, 0], 0])
+  await lua('NetworkSetFriendlyFireOption(true) SetCanAttackFriendly(PlayerPedId(), true, false)')
+  await shoot(0.3)
+  equal(await health(), [174, 0])
+  await lua('SetPedArmour(PlayerPedId(), 20)', { player: 2 })
+  await shoot(0.3)
+  equal(await health(), [168, 0])
+  // Na perna dói menos.
+  await shoot(-0.5)
+  equal((await health())[0], 168)
+  await lua('barra = true', { side: 'server' })
+  await shoot(0.3)
+  await lua('barra = false', { side: 'server' })
+  equal(await health(), [168, 0])
+  await shoot(0.67)
+  equal(await health(), [116, 0])
+  await shoot(0.67)
+  const dead = await lua(`local killer = GetPedSourceOfDeath(PlayerPedId()) ${other} return { GetEntityHealth(PlayerPedId()), IsEntityDead(PlayerPedId()) and 1 or 0, killer == ped and 1 or 0, GetPedCauseOfDeath(PlayerPedId()) == GetHashKey("WEAPON_PISTOL") and 1 or 0 }`, { player: 2 })
+  equal(dead, [0, 1, 1, 1])
+  const seen = 'local last, ped = golpes[#golpes], PlayerPedId() return { #golpes, last[6], last[7] == GetHashKey("WEAPON_PISTOL") and 1 or 0, last[11] }'
+  equal([await lua(seen), await lua(seen, { player: 2 })], [[4, 1, 1, 1], [4, 1, 1, 1]])
+  const [sender, weapon, damage, kills] = await lua('danos[#danos]', { side: 'server' })
+  equal([sender === (await lua('return tostring(GetPlayerServerId(PlayerId()))')), weapon, damage, kills], [true, 453432689, 52, true])
+  await lua('NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) ClearPedTasksImmediately(PlayerPedId())', { player: 2 })
+  equal((await health())[0], 200)
+})
+await test('as armas de um pacote só valem com ele iniciado: atiram e ferem com os números dele, e saem no stop', async () => {
+  const sizes = () => lua('return { GetWeaponClipSize(`WEAPON_FUZILROSA`), GetWeaponClipSize(`WEAPON_FUZILAZUL`), GetWeaponComponentClipSize(`COMPONENT_FUZILROSA_CLIP_02`), GetWeaponClipSize(`WEAPON_PISTOL`), IsWeaponValid(`WEAPON_FUZILVELHO`) and 1 or 0 }')
+  const shoot = async (weapon) => {
+    await lua('SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)', { player: 2 })
+    const left = await lua(`GiveWeaponToPed(PlayerPedId(), \`${weapon}\`, 100, false, true) SetPedAmmo(PlayerPedId(), \`${weapon}\`, 100) Wait(100)
+      local ped for _, id in ipairs(GetActivePlayers()) do if id ~= PlayerId() then ped = GetPlayerPed(id) end end
+      local at = GetEntityCoords(ped) SetPedShootsAtCoord(PlayerPedId(), at.x, at.y, at.z + 0.3, true) Wait(700)
+      local _, clip = GetAmmoInClip(PlayerPedId(), \`${weapon}\`) return { clip, GetAmmoInPedWeapon(PlayerPedId(), \`${weapon}\`) }`)
+    return [...left, await lua('return GetEntityHealth(PlayerPedId())', { player: 2 })]
+  }
+  equal(await sizes(), [0, 0, 0, 12, 0])
+  const pistol = await shoot('WEAPON_PISTOL')
+  await call('server_command', { command: 'ensure arsenal' })
+  equal(await sizes(), [40, 40, 90, 40, 0])
+  equal(await shoot('WEAPON_FUZILROSA'), [39, 99, 179])
+  equal((await shoot('WEAPON_PISTOL'))[2], 199)
+  await call('server_command', { command: 'stop arsenal' })
+  equal(await sizes(), [0, 0, 0, 12, 0])
+  equal((await shoot('WEAPON_PISTOL'))[2], pistol[2])
+  await lua('RemoveWeaponFromPed(PlayerPedId(), `WEAPON_FUZILROSA`) SetCurrentPedWeapon(PlayerPedId(), `WEAPON_PISTOL`, true)')
+  await lua('SetEntityHealth(PlayerPedId(), 200)', { player: 2 })
+})
+await test('o vidro blindado de um carro para uma bala enquanto está inteiro, e o comum não', async () => {
+  const shoot = (model, before = '') => lua(`for _, model in ipairs({ '${model}', 'a_m_y_business_01' }) do RequestModel(model) while not HasModelLoaded(model) do Wait(0) end end
+    local at = GetEntityCoords(PlayerPedId()) + vector3(0.0, 0.0, 200.0)
+    local car = CreateVehicle(\`${model}\`, at.x, at.y, at.z, 0.0, false, false)
+    local ped = CreatePedInsideVehicle(car, 4, \`a_m_y_business_01\`, -1, false, false)
+    FreezeEntityPosition(car, true) SetEntityHealth(ped, 200) ${before} Wait(200)
+    local head = GetPedBoneCoords(ped, 31086, 0.0, 0.0, 0.0)
+    local there = GetOffsetFromEntityGivenWorldCoords(car, head.x, head.y, head.z)
+    local from = GetOffsetFromEntityInWorldCoords(car, there.x - 3.0, there.y, there.z)
+    ShootSingleBulletBetweenCoords(from.x, from.y, from.z, head.x, head.y, head.z, 50, true, \`WEAPON_PISTOL\`, 0, false, true, -1.0)
+    Wait(200)
+    local ray = StartShapeTestLosProbe(from.x, from.y, from.z, head.x, head.y, head.z, 2, ped, 0)
+    local _, hit, _, _, material, found = GetShapeTestResultIncludingMaterial(ray)
+    local seen = { GetEntityHealth(ped) < 200 and 1 or 0, (hit == true or hit == 1) and found == car and 1 or 0, material == \`CAR_GLASS_BULLETPROOF\` and 1 or 0 }
+    DeleteEntity(ped) DeleteEntity(car) return seen`)
+  equal([await shoot('sultan'), await shoot('kuruma2'), await shoot('kuruma2', 'SmashVehicleWindow(car, 0)')], [[1, 1, 0], [0, 1, 1], [1, 1, 0]])
+})
+await test('uma explosão fere os dois players, o servidor pode barrá-la para os outros, e a tela a mostra', async () => {
+  await lua('SetEntityCoords(PlayerPedId(), 700.0, 706.0, 30.0) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)', { player: 2 })
+  await lua('SetEntityCoords(PlayerPedId(), 700.0, 700.0, 30.0) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)')
+  await lua('barra = false explosoes = {} AddEventHandler("explosionEvent", function(sender, data) explosoes[#explosoes + 1] = { data.explosionType, math.floor(data.posY) } if barra then CancelEvent() end end)', { side: 'server' })
+  const health = async () => [await lua('return GetEntityHealth(PlayerPedId())'), await lua('return GetEntityHealth(PlayerPedId())', { player: 2 })]
+  // Por um comando digitado no jogo: com um do agente o relógio corre, e a explosão já teria sumido da tela.
+  await lua('RegisterCommand("bum", function() AddExplosion(700.0, 703.0, 30.0, 4, 0.2, true, false, 1.0) end)')
+  await page.evaluate(`__fxpilot(JSON.stringify({ type: 'command', line: 'bum' }))`)
+  let seen
+  for (let i = 0; i < 50 && seen === undefined; i++) {
+    seen = (await page.world()).marks[0]
+    await pause(20)
+  }
+  await pause(200)
+  equal([seen?.kind, seen?.radius, await health(), await lua('return explosoes', { side: 'server' })], ['blast', 8, [162, 162], [[4, 703]]])
+  await lua('barra = true', { side: 'server' })
+  await lua('AddExplosion(700.0, 703.0, 30.0, 4, 0.2, true, false, 1.0) Wait(200)')
+  equal(await health(), [124, 162])
+  await lua('barra = false', { side: 'server' })
+  for (const player of [1, 2]) await lua('SetEntityHealth(PlayerPedId(), 200) ClearPedTasksImmediately(PlayerPedId())', { player })
+})
+await test('cada tela mostra o outro player como a dele: caído, desacordado, de pé, armado, no carro, escondido', async () => {
+  const pages = { 1: page, 2: await open(2) }
+  const see = 'function ver(ped) local car = GetVehiclePedIsIn(ped, false) local r, g, b = 0, 0, 0 if car ~= 0 then r, g, b = GetVehicleCustomPrimaryColour(car) end local sim = function(value) return (value == true or value == 1) and 1 or 0 end ' +
+    'return { GetEntityHealth(ped), GetPedArmour(ped), sim(IsPedRagdoll(ped)), sim(IsEntityPlayingAnim(ped, "mini@repair", "fixing_a_ped", 3)), sim(IsEntityVisible(ped)), sim(IsEntityPositionFrozen(ped)), sim(GetEntityCollisionDisabled(ped)), ' +
+    'sim(GetPedStealthMovement(ped)), GetSelectedPedWeapon(ped), GetPedDrawableVariation(ped, 11), sim(IsPedUsingAnyScenario(ped)), car ~= 0 and sim(GetPedInVehicleSeat(car, 0) == ped) or 0, r, g, b, car ~= 0 and math.ceil(GetVehicleDoorAngleRatio(car, 1)) or 0 } end '
+  const other = 'local ped for _, id in ipairs(GetActivePlayers()) do if id ~= PlayerId() then ped = GetPlayerPed(id) end end return ver(ped)'
+  for (const player of [1, 2]) await lua(`${see} RequestAnimDict('mini@repair') NetworkSetFriendlyFireOption(false) RemoveAllPedWeapons(PlayerPedId(), true) SetEntityHealth(PlayerPedId(), 200) SetPedArmour(PlayerPedId(), 0)`, { player })
+  // Um de frente para o outro, cada um na câmera dos dois.
+  const place = (who) => `SetEntityCoordsNoOffset(PlayerPedId(), ${who === 1 ? '900.0, 900.0' : '901.5, 903.0'}, 31.0, false, false, false) SetEntityHeading(PlayerPedId(), ${who === 1 ? 0 : 180}.0) SetGameplayCamRelativeHeading(0.0) `
+  for (const player of [1, 2]) await lua(place(player), { player })
+  const drawn = (actor) => actor && Object.fromEntries(['dead', 'low', 'hidden', 'alpha', 'weapon', 'reloading', 'female', 'outfit', 'player', 'model'].map((key) => [key, actor[key]]).concat([['toca', actor.anim && [actor.anim.dict, actor.anim.name, actor.anim.flags, actor.anim.rate]], ['mira', actor.aim !== undefined], ['noAr', actor.air > 0.2], ['anda', actor.sway > 0.5]]))
+  const carOf = (scene) => scene.actors.filter(({ type }) => type === 'vehicle').map(({ paint, doors, model }) => ({ paint, doors, model }))
+  /** O que a tela de quem faz e a de quem vê mostram de quem faz, e o que os scripts dos dois leem dele. */
+  const views = async (who) => {
+    const [mine, theirs] = await Promise.all([who, 3 - who].map(async (player) => (await pages[player].world()).scene))
+    return {
+      drawn: [drawn(mine.actors.find(({ self }) => self)), drawn(theirs.actors.find(({ player }) => player === who))],
+      cars: [carOf(mine), carOf(theirs)],
+      read: [await lua('return ver(PlayerPedId())', { player: who }), await lua(other, { player: 3 - who })],
+    }
+  }
+  const loop = (body) => `laco = (laco or 0) + 1 CreateThread(function() local meu = laco while meu == laco do ${body} Wait(0) end end)`
+  const stop = 'laco = (laco or 0) + 1 '
+  const states = {
+    'de pé': ['', { dead: false, low: false, hidden: false }],
+    'armado': ['GiveWeaponToPed(PlayerPedId(), `WEAPON_PISTOL`, 30, false, true)', { dead: false, weapon: { group: 'GROUP_PISTOL', model: 'w_pi_pistol' } }],
+    'caído com a vida cheia': ['SetPedToRagdoll(PlayerPedId(), 60000, 60000, 0, false, false, false)', { dead: true }],
+    'levantado': ['ClearPedTasksImmediately(PlayerPedId())', { dead: false }],
+    // Como o ecco mantém quem morreu: ressuscitado com 100 de vida, com a arma na mão, caindo a cada frame.
+    'desacordado': [`NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) SetEntityHealth(PlayerPedId(), 100) ${loop('SetEntityHealth(PlayerPedId(), 100) SetPedCanRagdoll(PlayerPedId(), true) SetPedToRagdoll(PlayerPedId(), 1000, 1000, 0, false, false, false)')}`, { dead: true }],
+    'revivido': [`${stop} SetEntityHealth(PlayerPedId(), 200) ClearPedTasks(PlayerPedId()) Wait(1200)`, { dead: false }],
+    'morto': ['SetEntityHealth(PlayerPedId(), 0)', { dead: true }],
+    'de volta': ['NetworkResurrectLocalPlayer(GetEntityCoords(PlayerPedId()), 0.0, true, false) ClearPedTasksImmediately(PlayerPedId()) RemoveAllPedWeapons(PlayerPedId(), true)', { dead: false, weapon: undefined }],
+    'ferido, com colete e outra roupa': ['SetEntityHealth(PlayerPedId(), 150) SetPedArmour(PlayerPedId(), 40) SetPedComponentVariation(PlayerPedId(), 11, 7, 0, 0)', {}],
+    'numa animação': ['TaskPlayAnim(PlayerPedId(), "mini@repair", "fixing_a_ped", 8.0, -8.0, -1, 1, 1.0, false, false, false)', { toca: ['mini@repair', 'fixing_a_ped', 1, 1] }, 3],
+    'num cenário': ['ClearPedTasks(PlayerPedId()) TaskStartScenarioInPlace(PlayerPedId(), "WORLD_HUMAN_SMOKING", 0, true)', {}, 10],
+    'agachado': ['ClearPedTasksImmediately(PlayerPedId()) SetPedStealthMovement(PlayerPedId(), true, "DEFAULT_ACTION")', { low: true }, 7],
+    'congelado e sem colisão': ['SetPedStealthMovement(PlayerPedId(), false, "DEFAULT_ACTION") FreezeEntityPosition(PlayerPedId(), true) SetEntityCollision(PlayerPedId(), false, false)', { low: false }, 5],
+    'solto': ['FreezeEntityPosition(PlayerPedId(), false) SetEntityCollision(PlayerPedId(), true, true)', {}],
+  }
+  /** Espera as duas telas concordarem: a rede leva alguns frames. */
+  const agree = async (who, name, wanted, read) => {
+    let seen
+    for (const end = performance.now() + 2500; performance.now() < end; await pause(60)) {
+      seen = await views(who)
+      const ready = Object.entries(wanted).every(([key, value]) => JSON.stringify(seen.drawn[0]?.[key]) === JSON.stringify(value)) && (read === undefined || seen.read[0][read] === 1)
+      if (ready && [seen.drawn, seen.cars, seen.read].every(([a, b]) => JSON.stringify(a) === JSON.stringify(b))) return
+    }
+    throw new Error(`player ${who} ${name}: ${JSON.stringify(seen)}, e era ${JSON.stringify(wanted)}`)
+  }
+  for (const who of [1, 2]) {
+    for (const [name, [code, wanted, read]] of Object.entries(states)) {
+      await lua(code, { player: who })
+      await agree(who, name, wanted, read)
+    }
+    // Com as teclas e o mouse dele: mirar, atirar, recarregar e pular.
+    await lua('GiveWeaponToPed(PlayerPedId(), `WEAPON_PISTOL`, 30, false, true)', { player: who })
+    const looking = setInterval(() => api(`/sim/screen?player=${who}`), 1000)
+    await api(`/sim/screen?player=${who}`)
+    await pause(300)
+    await capture(pages[who])
+    await button(pages[who], 'right', true, 2)
+    await agree(who, 'mirando', { mira: true, reloading: undefined })
+    const during = async (keys, act) => {
+      const found = keys.map(() => [false, false])
+      await act()
+      for (const end = performance.now() + 1500; performance.now() < end && found.flat().includes(false); await pause(20)) {
+        const scenes = await Promise.all([who, 3 - who].map(async (player) => (await pages[player].world()).scene.actors.find((actor) => actor.player === who)))
+        keys.forEach((key, i) => scenes.forEach((actor, screen) => (found[i][screen] ||= actor?.[key] > (key === 'air' ? 0.4 : -1))))
+      }
+      return found
+    }
+    equal(await during(['shot'], () => button(pages[who], 'left', true, 3)), [[true, true]])
+    await button(pages[who], 'left', false, 2)
+    await button(pages[who], 'right', false, 0)
+    await pages[who].press('r', 'KeyR', 82)
+    await agree(who, 'recarregando', { mira: false, reloading: true })
+    await pause(1600)
+    await agree(who, 'recarregada', { reloading: undefined })
+    equal(await during(['air'], () => pages[who].press(' ', 'Space', 32)), [[true, true]])
+    await pause(900)
+    await agree(who, 'no chão', { noAr: false })
+    await release(pages[who])
+    clearInterval(looking)
+    // Escondido, ninguém o vê: nem ele, nem o outro.
+    await lua('SetEntityVisible(PlayerPedId(), false, false)', { player: who })
+    await agree(who, 'invisível', {})
+    equal((await views(who)).drawn, [undefined, undefined])
+    await lua('SetEntityVisible(PlayerPedId(), true, false)', { player: who })
+    await agree(who, 'visível', { hidden: false })
+    // De carona num carro pintado, com uma porta aberta: o carro é igual nas duas telas.
+    await lua(`RequestModel('sultan') while not HasModelLoaded('sultan') do Wait(0) end
+      carro = CreateVehicle(\`sultan\`, GetOffsetFromEntityInWorldCoords(PlayerPedId(), -2.5, 2.0, 0.0), 0.0, true, false)
+      SetVehicleCustomPrimaryColour(carro, 200, 40, 10) SetVehicleDoorOpen(carro, 1, false, true) SetPedIntoVehicle(PlayerPedId(), carro, 0)`, { player: who })
+    let car
+    for (const end = performance.now() + 2500; performance.now() < end && JSON.stringify(car?.cars?.[1]?.[0]?.paint) !== '[200,40,10]'; await pause(60)) car = await views(who)
+    equal([car.drawn, car.cars[0], car.read[0].slice(11)], [[undefined, undefined], car.cars[1], [1, 200, 40, 10, 1]])
+    equal([car.cars[0][0].doors, car.read[1]], [[1], car.read[0]])
+    await lua('TaskLeaveVehicle(PlayerPedId(), carro, 16) Wait(100) DeleteEntity(carro) Wait(100) ' + place(who), { player: who })
+    await agree(who, 'fora do carro', {})
+  }
+  pages[2].close()
 })
 await test('dois players perto pisam no mesmo chão em todas as telas, e quem está noutro andar fica nele', async () => {
   const put = async (one, two) => {
@@ -1483,6 +1964,128 @@ await test('F8 abre o console do player: Enter roda o comando e ESC fecha só el
   await pause(300)
   equal([await focus(), (await page.world()).paused], [false, false])
 })
+await test('o mouse fica preso na tela, e se solta sozinho com interface, console e mapa', async () => {
+  const looking = setInterval(() => api('/sim/screen?player=1'), 1000)
+  await api('/sim/screen?player=1')
+  await pause(300)
+  await lua('cliques = 0 cursor = 0 CreateThread(function() while cliques do if IsControlJustPressed(0, 24) then cliques = cliques + 1 end Wait(0) end end)')
+  const way = async () => (await page.world()).scene.camera.m
+  await release(page)
+  await pause(100)
+  // Só o ícone o prende, e o clique nele não chega ao jogo.
+  await page.click(await control(page))
+  await pause(200)
+  equal(await locked(page), true)
+  const from = await way()
+  await page.mouse('mouseMoved', [700, 500])
+  await page.mouse('mouseMoved', [900, 500])
+  await pause(100)
+  equal([await lua('return cliques'), JSON.stringify(await way()) === JSON.stringify(from)], [0, false])
+  // Clicar parado ou girando a câmera é um clique só.
+  await page.mouse('mousePressed', [900, 500], 1)
+  for (let i = 1; i <= 8; i++) await page.mouse('mouseMoved', [900 + i * 10, 500], 1)
+  await page.mouse('mouseReleased', [980, 500])
+  await pause(100)
+  equal(await lua('return cliques'), 1)
+  // Uma interface com o cursor o solta, e ao fechar ele volta para o jogo.
+  await page.press('F5', 'F5', 116)
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  equal(await locked(page), false)
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await locked(page), (await page.world()).paused], [true, false])
+  await page.press('F8', 'F8', 119)
+  await pause(100)
+  equal(await locked(page), false)
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal(await locked(page), true)
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await locked(page), (await page.world()).paused], [false, true])
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await locked(page), (await page.world()).paused], [true, false])
+  // Ctrl+Alt solta sem abrir nada, e fica solto: um clique na tela é só do jogo, e fechar uma interface não o prende.
+  await release(page)
+  await pause(200)
+  await page.click([960, 540])
+  await pause(300)
+  equal([await locked(page), await page.evaluate("document.querySelector('#control').hidden")], [false, false])
+  await page.press('F5', 'F5', 116)
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await locked(page), (await page.world()).paused, await lua('local n = cliques cliques = false return n')], [false, false, 2])
+  // Nem agacha o player, o que o Ctrl sozinho faz.
+  const low = async () => (await page.world()).scene.actors.find(({ self }) => self).low
+  equal(await low(), false)
+  await capture(page)
+  for (const crouched of [true, false]) {
+    await page.press('Control', 'ControlLeft', 17)
+    await pause(300)
+    equal(await low(), crouched)
+  }
+  await release(page)
+  clearInterval(looking)
+})
+await test('em primeira pessoa a câmera não treme: parada, andando, na escada e a 60, 100 e 200 FPS', async () => {
+  const looking = setInterval(() => api('/sim/screen?player=1'), 1000)
+  await api('/sim/screen?player=1')
+  const put = (x, y, z, heading) => lua(`SetEntityCoordsNoOffset(PlayerPedId(), ${x}, ${y}, ${z}, false, false, false) SetEntityHeading(PlayerPedId(), ${heading}.0) SetGameplayCamRelativeHeading(0.0) SetGameplayCamRelativePitch(0.0, 1.0) Wait(300)`)
+  const mode = () => lua('return GetFollowPedCamViewMode()')
+  await put('2986.0', '3000.0', '11.0', 0)
+  await page.press('v', 'KeyV', 86)
+  await pause(100)
+  await page.press('v', 'KeyV', 86)
+  await pause(100)
+  equal(await mode(), 4)
+  // A roda sai dela para trás do player e volta.
+  await page.mouse('mouseWheel', [960, 540], 0, { deltaX: 0, deltaY: 100 })
+  await pause(100)
+  equal([await mode(), (await page.world()).scene.actors.find(({ self }) => self).inside], [0, undefined])
+  await page.mouse('mouseWheel', [960, 540], 0, { deltaX: 0, deltaY: -100 })
+  await pause(100)
+  const { camera, actors } = (await page.world()).scene
+  equal([await mode(), actors.find(({ self }) => self).inside, [camera.x, camera.y, camera.z].map((n) => Math.round(n * 100) / 100)], [4, true, [2986, 3000, 11.68]])
+  /** A câmera em cada frame do client: o tempo dele e x, y, z e o giro. */
+  const watch = async (ms) => {
+    await lua(`camera = {} CreateThread(function() local stop = GetGameTimer() + ${ms} while GetGameTimer() < stop do local c, r = GetGameplayCamCoord(), GetGameplayCamRot(2) camera[#camera + 1] = { GetFrameTime(), c.x, c.y, c.z, r.x, r.z } Wait(0) end camera.done = true end)`)
+    await pause(ms + 200)
+    return lua('camera.done = nil return camera')
+  }
+  for (const fps of [60, 100, 200]) {
+    await page.evaluate(`__sim([{ type: 'view', fps: ${fps} }])`)
+    await put('2986.0', '3000.0', '11.0', 0)
+    const still = await watch(300)
+    equal(new Set(still.map((row) => row.slice(1).join())).size, 1)
+    await page.press('w', 'KeyW', 87, ['keyDown'])
+    // Sete metros de laje, os quatro degraus e o patamar.
+    await pause(400)
+    // Com folga: a câmera ainda assenta no patamar por uns 2 m depois do último degrau. Ele acaba em 3018, e dali ela desce.
+    const rows = (await watch(2300)).filter((row) => row[2] < 3017)
+    await page.press('w', 'KeyW', 87, ['keyUp'])
+    const [first, last] = [rows[0], rows.at(-1)]
+    if (last[2] - first[2] < 6 || Math.abs(last[3] - first[3] - 0.8) > 0.05) throw new Error(`${fps}: foi de ${first} a ${last}`)
+    for (const [i, row] of rows.entries()) {
+      const before = rows[Math.max(0, i - 1)]
+      const [seconds, x, y, z, pitch, turn] = row.map((n, k) => (k === 0 ? Math.max(n, before[0]) : n - before[k]))
+      // De lado e no giro, nada; para a frente, só o que o passo dá; para cima, um degrau aos poucos, nunca de uma vez.
+      if (Math.abs(x) > 0.002 || Math.abs(pitch) + Math.abs(turn) > 0.001 || y < -0.001 || y > 7.2 * seconds + 0.01 || z < -0.001 || z > 0.002 + 4 * seconds) throw new Error(`${fps} FPS, frame ${i}: ${[seconds, x, y, z, pitch, turn]}`)
+    }
+  }
+  await page.evaluate("__sim([{ type: 'view', fps: 60 }])")
+  // De costas para um muro, a câmera de trás cabe dentro do boneco: o corpo some em vez de passar por ela.
+  await page.press('v', 'KeyV', 86)
+  const squeezed = async () => (await page.world()).scene.actors.find(({ self }) => self).inside === true
+  await put('2990.0', '2978.0', '11.0', 180)
+  equal(await squeezed(), false)
+  await put('2990.0', '2984.6', '11.0', 180)
+  equal(await squeezed(), true)
+  await put('2990.0', '2981.0', '11.0', 180)
+  equal(await squeezed(), false)
+  clearInterval(looking)
+})
 await test('até 4 players no emulador, cada um com a sua conta, cor, tela e log; o Game fica com 2', async () => {
   const daemon = async (path, body) => {
     const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
@@ -1596,6 +2199,16 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
   equal(await mode(), 'game')
   await call('game_connect')
   equal(await mode(), 'emulator')
+})
+await test('nenhuma linha dos logs cita o motor nem se diz simulador ou emulador', async () => {
+  const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
+  const logs = {}
+  for (const name of ['server', 'client', 'client2', 'nui', 'nui2']) {
+    logs[name] = (await (await fetch(`http://127.0.0.1:30925/logs/${name}?env=sim&raw=1&limit=100000`, { headers })).json()).lines
+  }
+  logs.notes = (await call('logs', { source: 'simulator', limit: 100_000 })).lines
+  equal([logs.server.length > 0, logs.client.length > 0, logs.notes.length > 0], [true, true, true])
+  equal(Object.entries(logs).flatMap(([name, lines]) => lines.filter((line) => BANNED.test(line)).map((line) => `${name}: ${line}`)), [])
 })
 page?.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))

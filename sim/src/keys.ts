@@ -6,6 +6,7 @@ const NAMES: Record<string, string> = {
   PageUp: 'PAGEUP', PageDown: 'PAGEDOWN', Minus: 'MINUS', Equal: 'EQUALS', BracketLeft: 'LBRACKET', BracketRight: 'RBRACKET',
   Semicolon: 'SEMICOLON', Quote: 'APOSTROPHE', Backquote: 'GRAVE', Backslash: 'BACKSLASH', Comma: 'COMMA', Period: 'PERIOD', Slash: 'SLASH',
   NumpadAdd: 'ADD', NumpadSubtract: 'SUBTRACT', NumpadMultiply: 'MULTIPLY', NumpadDivide: 'DIVIDE', NumpadDecimal: 'DECIMAL', Pause: 'PAUSE',
+  MouseLeft: 'MOUSE_LEFT', MouseMiddle: 'MOUSE_MIDDLE', MouseRight: 'MOUSE_RIGHT',
 }
 
 /**
@@ -24,7 +25,7 @@ export function mappedKey(name: string): string {
   return ALIASES[key] ?? key
 }
 
-/** O nome que o RegisterKeyMapping dá à tecla de `code`, o de KeyboardEvent. */
+/** O nome que o RegisterKeyMapping dá à tecla de `code`, o de KeyboardEvent, ou ao botão do mouse. */
 export function gameKey(code: string): string | undefined {
   const plain = /^(?:Key([A-Z])|Digit(\d)|(F\d{1,2}))$/.exec(code)
   if (plain !== null) return plain[1] ?? plain[2] ?? plain[3]

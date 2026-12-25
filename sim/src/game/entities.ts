@@ -1,6 +1,6 @@
 import type { ResourceManager } from '../../engine/src/core/engine/index.ts'
 import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
-import { EntityType, entityTypeOf } from '../../engine/src/core/engine/world/entity.ts'
+import { EntityType, entityTypeOf, NetObjType } from '../../engine/src/core/engine/world/entity.ts'
 import { apply, fromHeading, fromQuaternion, toEuler, toQuaternion } from '../../engine/src/core/engine/world/rotation.ts'
 import type { LuaVector } from '../../engine/src/core/lua/index.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
@@ -179,6 +179,28 @@ export function entities(client: ResourceManager, scene: Scene, { boxOf, nameOf 
   set('SetEntityMaxSpeed', 'void', 'Entity entity, float speed', fastest)
   set('SetVehicleMaxSpeed', 'void', 'Vehicle vehicle, float speed', fastest)
 
+  const collide = callerOf(client, 'SetEntityCollision')
+  contextSetterOf(client)('SetEntityCompletelyDisableCollision', 'void', 'Entity entity, BOOL toggle, BOOL keepPhysics', collide)
+
+  // Limpar uma área tira o que está solto nela: as entidades de missão, como as dos scripts, ficam, como no jogo.
+  const player = (entity: ClientEntity) => entity === world.playerPed || entity.type === NetObjType.player
+  const clear = (kinds: readonly number[], x: number, y: number, z: number, radius: number) => {
+    for (const entity of [...world.entities]) {
+      if (!kinds.includes(entityTypeOf(entity.type)) || Math.hypot(entity.x - x, entity.y - y, entity.z - z) > radius) continue
+      if (entity.script !== undefined || entity.owner !== undefined || entity.attachedTo !== undefined || player(entity) || [...entity.occupants.values()].some(player)) continue
+      world.remove(entity)
+    }
+  }
+  const AREA = 'float x, float y, float z, float radius'
+  const every = [EntityType.vehicle, EntityType.ped, EntityType.object]
+  set('ClearAreaOfVehicles', 'void', `${AREA}, BOOL p4, BOOL p5, BOOL p6, BOOL p7, BOOL p8`, (x: number, y: number, z: number, radius: number) => clear([EntityType.vehicle], x, y, z, radius))
+  set('ClearAreaOfPeds', 'void', `${AREA}, BOOL network`, (x: number, y: number, z: number, radius: number) => clear([EntityType.ped], x, y, z, radius))
+  set('ClearAreaOfObjects', 'void', `${AREA}, int flags`, (x: number, y: number, z: number, radius: number) => clear([EntityType.object], x, y, z, radius))
+  set('ClearArea', 'void', `${AREA}, BOOL p4, BOOL ignoreCopCars, BOOL ignoreObjects, BOOL p7`, (x: number, y: number, z: number, radius: number, _p4: boolean, _cops: boolean, ignoreObjects: boolean) =>
+    clear(ignoreObjects ? [EntityType.vehicle, EntityType.ped] : every, x, y, z, radius),
+  )
+  set('ClearAreaOfEverything', 'void', `${AREA}, BOOL p4, BOOL p5, BOOL p6, BOOL p7`, (x: number, y: number, z: number, radius: number) => clear(every, x, y, z, radius))
+
   let ghost = false
   const ghosts = new WeakSet<ClientEntity>()
   set('SetLocalPlayerAsGhost', 'void', 'BOOL on, BOOL p1', (on: boolean) => void (ghost = on))
@@ -194,6 +216,6 @@ export function entities(client: ResourceManager, scene: Scene, { boxOf, nameOf 
   quiet(client, `
     SetEntityLodDist SetEntityLocallyInvisible SetEntityLocallyVisible SetEntityNoCollisionEntity SetGhostedEntityAlpha SetEntityHasGravity SetEntityAngularVelocity
     SetEntityProofs SetEntityLights SetEntityAlwaysPrerender SetObjectLightColor SetEntityCanBeDamagedByRelationshipGroup NetworkAllowLocalEntityAttachment
-    ForceRoomForEntity ForceRoomForGameViewport ClearRoomForGameViewport ClearAreaOfEverything ClearArea ClearAreaOfPeds ClearHdArea ClearAllBrokenGlass NetworkIsEntityFading
+    ForceRoomForEntity ForceRoomForGameViewport ClearRoomForGameViewport ClearHdArea ClearAllBrokenGlass NetworkIsEntityFading
   `)
 }

@@ -27,9 +27,10 @@ import { carryColors, type Entry, Log } from './log.ts'
 import { props } from './props.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
+import { Field } from './game/field.ts'
 import { ServerNatives } from './game/server.ts'
-import { learnWeapons } from './game/weapons.ts'
-import { learnVehicles, ModelNames } from './models.ts'
+import { learnWeapons, weaponMetas } from './game/arsenal.ts'
+import { learnVehicles, ModelNames, scriptWords, vehicleMetas } from './models.ts'
 import { before } from './natives.ts'
 import { Outfits } from './outfits.ts'
 import { performanceReport, type Source } from './performance.ts'
@@ -171,6 +172,7 @@ export class Simulator {
   readonly #outfits = new Outfits()
   #models: ModelNames | undefined
   readonly #natives: ServerNatives
+  readonly #field: Field
   readonly #clientLogs = new Map<string, Log>()
   readonly #profile: Profile
   /** O texto dos scripts citados no relatório de desempenho, relido depois de um tempo. */
@@ -183,6 +185,10 @@ export class Simulator {
   #touched = 0
   #real = 0
   #scouted = 0
+  /** As pastas das resources iniciadas na última vez que #carry olhou. */
+  #carried: readonly string[] = []
+  /** E elas mesmas, para saber a cada quadro se alguma subiu ou parou. */
+  #running: ReadonlySet<unknown> = new Set()
   #timer: NodeJS.Timeout | NodeJS.Immediate | undefined
   #stopped = false
   /** Tempo simulado que passou além do real. */
@@ -210,6 +216,7 @@ export class Simulator {
     this.#files = parts.files
     this.#options = options
     this.#profile = this.#watch(engine.server)
+    this.#field = new Field(engine.server, () => [...this.#clients.values()].map(({ manager, player, body }) => ({ manager, netId: player.netId, combat: body.combat })), () => engine.clock.now)
     this.#natives = new ServerNatives(engine.server, () => [...this.#clients.values()].map(({ manager, player }) => ({ manager, netId: player.netId })))
   }
 
@@ -238,9 +245,9 @@ export class Simulator {
       options.dir,
       () => (running === undefined ? [] : running.#started(true)),
       (text) => {
-        serverLog.push({ channel: 'emulador', text })
-        // O agente não lê daqui o console do servidor: a linha vai também para o log do emulador.
-        notes.push({ channel: 'emulador', text })
+        serverLog.push({ channel: 'fxpilot', text })
+        // O agente não lê daqui o console do servidor: a linha vai também para as notas, que ele lê.
+        notes.push({ channel: 'fxpilot', text })
       },
     )
     /** Endereços que os scripts já tentaram: cada um é avisado uma vez. */
@@ -265,11 +272,11 @@ export class Simulator {
           if (!blocked.has(host)) {
             blocked.add(host)
             serverLog.push({
-              channel: 'emulador',
-              text: `^5pedido a ${host} não saiu: o emulador roda sem internet. Falha de login, licença ou Discord por causa dele só acontece aqui (sim.http = true libera).`,
+              channel: 'fxpilot',
+              text: `^5pedido a ${host} não saiu: neste modo os scripts rodam sem internet. Falha de login, licença ou Discord por causa disso só acontece aqui (sim.http = true libera).`,
             })
           }
-          return { code: 7, message: 'o emulador não faz pedidos HTTP (sim.http = false)' }
+          return { code: 7, message: 'os pedidos HTTP estão desligados neste modo (sim.http = false)' }
         }
     const lines = commands(options)
     const engine = await Engine.create({
@@ -324,16 +331,12 @@ export class Simulator {
       run('ensure agent_bridge')
       server.endInitialConfiguration()
     })
-    simulator.#readMaps()
+    simulator.#carry()
     while (engine.clock.now < STARTUP && simulator.crash === undefined) {
       await Promise.allSettled([...pending])
       simulator.#survive(() => engine.advance(50))
     }
-    const folders = simulator.#started().map(({ path }) => path)
-    learnVehicles(folders)
-    learnWeapons(folders)
-    // Uma resource parada ainda diz como é o modelo que o script de outra cria.
-    props.learn(() => [...simulator.#started(), ...simulator.#placed([...engine.server.resources])].map(({ path }) => path))
+    simulator.#carry()
     simulator.#survey(false)
     simulator.started.seedErrors.push(...seedErrors)
     simulator.started.resources = simulator.#started().length
@@ -377,7 +380,9 @@ export class Simulator {
       const other = netId === undefined ? undefined : [...this.#clients.values()].find(({ player }) => player.netId === netId)
       return netId === undefined ? { number } : other && { number: other.number, posture: other.body.posture }
     }
-    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, this.#outfits, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name))
+    const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, this.#outfits, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name), this.#field, (text) =>
+      this.notes.push({ channel: `${added.process} game`, text }),
+    )
     const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
@@ -440,7 +445,7 @@ export class Simulator {
     try {
       added.leave()
     } catch (error) {
-      this.notes.push({ channel: 'emulador', text: `part of the memory of a player who left stays in use: ${(error as Error).message}` })
+      this.notes.push({ channel: 'fxpilot', text: `part of the memory of a player who left stays in use: ${(error as Error).message}` })
     }
     // Quem chamou ainda o segura.
     setTimeout(clean, 1000).unref()
@@ -452,19 +457,19 @@ export class Simulator {
     const { server } = this.engine
     const [name, target] = line.trim().split(/\s+/)
     const reloads = /^(refresh|ensure|restart|start)$/i.test(name ?? '')
+    let maps = false
     this.#survive(() => {
-      if (reloads) this.#reload(target?.replaceAll('"', ''))
+      const again = reloads ? this.#reload(target?.replaceAll('"', '')) : []
       server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
+      // Já: os scripts que acabaram de subir procuram os modelos deles.
+      maps = this.#carry(again)
     })
     const until = this.engine.clock.now + 50
     this.#touch()
     while (this.engine.clock.now < until && this.crash === undefined && !this.#stopped) await sleep(1)
     if (reloads) this.#survey(true)
     // Um mapa salvo por cima, ligado ou desligado vale para quem já está no servidor.
-    if (/^(refresh|ensure|restart|start|stop)$/i.test(name ?? '') && this.#mapsOf(target?.replaceAll('"', ''))) {
-      this.#readMaps()
-      await Promise.race([this.mapped, sleep(MAPS)])
-    }
+    if (maps) await Promise.race([this.mapped, sleep(MAPS)])
     this.serverLog.flush()
     return this.serverLog.since(from).lines.join('\n')
   }
@@ -486,15 +491,17 @@ export class Simulator {
     return log.since(from).lines.map((text) => text.replace(/\^\d/g, ''))
   }
 
-  /** Relê do disco o que mudou na resource (ou em todas): é o que o restart de verdade faz. */
-  #reload(name: string | undefined): void {
+  /** Relê do disco o que mudou na resource (ou em todas): é o que o restart de verdade faz. Devolve as pastas relidas. */
+  #reload(name: string | undefined): string[] {
     const { server } = this.engine
     const resource = name === undefined ? undefined : server.getResource(name)
+    const folder = resource === undefined ? undefined : join(this.#options.dir, normalizePath(resource.path))
     // Um modelo novo na pasta stream também vale depois do restart.
-    props.forget()
-    this.tables.forget(resource === undefined ? undefined : join(this.#options.dir, normalizePath(resource.path)))
+    for (const read of [props, vehicleMetas, weaponMetas, scriptWords]) read.forget(folder)
+    this.tables.forget(folder)
     const changed = this.#files.changed(resource === undefined ? '' : normalizePath(resource.path))
     if (server.files instanceof MemoryFileSystem) for (const path of changed) server.files.refresh(path)
+    return folder === undefined ? [...this.#carried] : [folder]
   }
 
   /** Uma falha aqui é do emulador, e não pode impedir o servidor de subir. */
@@ -502,7 +509,7 @@ export class Simulator {
     try {
       this.tables.survey(reloaded)
     } catch (error) {
-      this.serverLog.push({ channel: 'emulador', text: `^1não conferi as tabelas que faltam: ${error instanceof Error ? error.message : String(error)}` })
+      this.serverLog.push({ channel: 'fxpilot', text: `^1não conferi as tabelas que faltam: ${error instanceof Error ? error.message : String(error)}` })
     }
   }
 
@@ -538,10 +545,35 @@ export class Simulator {
     return (this.#models ??= new ModelNames(this.#started().map(({ path }) => path)))
   }
 
-  /** Se uma resource, ou alguma de todas, traz mapas. */
-  #mapsOf(name: string | undefined): boolean {
-    const resource = name === undefined ? undefined : this.engine.server.getResource(name)
-    return (name === undefined ? this.#started() : resource === undefined ? [] : this.#placed([resource])).some(({ path }) => hasMaps(path))
+  /** Se alguma resource subiu ou parou desde que #carry olhou. */
+  #restarted(): boolean {
+    let running = 0
+    for (const resource of this.engine.server.resources) {
+      if (resource.state !== 'started') continue
+      if (!this.#running.has(resource)) return true
+      running++
+    }
+    return running !== this.#running.size
+  }
+
+  /**
+   * Só entra no jogo o que vem de uma resource iniciada: a que subiu traz os modelos, os mapas, os veículos e as armas dela, e
+   * a que parou os leva, seja quem for que a parou. As de `again` contam como mudadas. Diz se os mapas mudaram.
+   */
+  #carry(again: readonly string[] = []): boolean {
+    this.#running = new Set([...this.engine.server.resources].filter(({ state }) => state === 'started'))
+    const now = this.#started().map(({ path }) => path)
+    const before = this.#carried
+    const changed = new Set([...again, ...now.filter((path) => !before.includes(path)), ...before.filter((path) => !now.includes(path))])
+    if (changed.size === 0) return false
+    this.#carried = now
+    const maps = [...changed].some(hasMaps)
+    if (maps) this.#readMaps()
+    this.#models = undefined
+    learnVehicles(now)
+    learnWeapons(now)
+    props.learn(now)
+    return maps
   }
 
   /** Lê os mapas das resources que estão rodando, noutra thread. Enquanto isso vale o que já se sabia. */
@@ -665,6 +697,8 @@ export class Simulator {
       this.#survive(() => this.engine.advance(Math.min(lag, MAX_LAG)))
     }
     this.#real = now
+    // Um script também liga e desliga resources.
+    if (this.#restarted()) this.#carry()
     if (now > this.#scouted + SCOUT) {
       this.#scouted = now
       for (const { manager } of this.#clients.values()) this.map.approach(manager.world!.playerPed.x, manager.world!.playerPed.y, (source) => reader.read('cells', source, true))
@@ -679,8 +713,8 @@ export class Simulator {
       run()
     } catch (error) {
       if (!(error instanceof LuaFatalError)) throw error
-      this.crash = `um script derrubou o emulador: ${error.message} (reinicie com env_control sim restart)`
-      this.serverLog.push({ channel: 'emulador', text: `^1${this.crash}` })
+      this.crash = `um script derrubou o servidor: ${error.message} (reinicie com env_control sim restart)`
+      this.serverLog.push({ channel: 'fxpilot', text: `^1${this.crash}` })
     }
   }
 }

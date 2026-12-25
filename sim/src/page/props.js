@@ -12,6 +12,8 @@ const [SPARE, HOLD] = [96 * 1024 * 1024, 60_000]
 const IDLE = 10_000
 /** A distância do que está mais perto e mais longe que ela desenha, em metros. */
 const [NEAREST, FARTHEST] = [0.08, 400]
+/** Onde a neblina começa e onde ela cobre tudo, em metros: o mesmo FARTHEST das peças em sim/src/geometry/map.ts. */
+const HAZE = '30.0, 150.0'
 
 const VERTEX = `#version 300 es
 layout(location = 0) in vec3 point;
@@ -55,7 +57,9 @@ void main() {
   if (dot(n, ray) > 0.0) n = -n;
   float light = 0.62 + 0.3 * max(0.0, dot(n, normalize(vec3(0.45, -0.35, 0.8)))) + 0.12 * n.z;
   float a = (cut >= 0.0 ? 1.0 : base.a) * alpha;
-  color = vec4(min(base.rgb * light, 1.0) * a, a);
+  // A neblina do chão (hazeAt, em ground.js), que fecha onde as peças de mapa acabam.
+  float haze = smoothstep(${HAZE}, length(ray));
+  color = vec4(mix(min(base.rgb * light, 1.0), vec3(200.0, 214.0, 224.0) / 255.0, haze) * a, a);
 }`
 
 /** Só a profundidade: `DEEP` a passa para a tela, e com `limit` pinta o que está mais perto que ele. */
@@ -111,6 +115,9 @@ const uploaded = new Map()
 let busy = 0
 let shrinking
 let cleaning
+/** Quem não aparece desde este instante não fica guardado. */
+let stale = 0
+let dropping
 
 /** Prepara a placa na primeira vez; null se o navegador não a tem. */
 function start() {
@@ -182,6 +189,19 @@ export function keepShapes(models) {
   clean()
 }
 
+/** O que as resources trazem mudou: o que ninguém mais mostrar daqui em diante sai da memória, mesmo que caiba. */
+export function dropUnseen(arrived) {
+  const now = performance.now()
+  // Com tudo parado, a tela não se desenha de novo: o que continua à vista precisa aparecer uma vez para ficar.
+  arrived()
+  clearTimeout(dropping)
+  dropping = setTimeout(() => {
+    stale = now
+    clean()
+    arrived()
+  }, 1000)
+}
+
 /** Tira da placa as texturas de tudo; quem ainda as quer pede de novo. */
 export function undress() {
   for (const shape of shapes.values()) shape.dressed = false
@@ -203,7 +223,9 @@ export async function load(path, late) {
   try {
     if (late?.() === false) return undefined
     const response = await fetch(path)
-    return response.ok ? await response.arrayBuffer() : undefined
+    if (!response.ok) return undefined
+    const packed = response.headers.has('X-Packed')
+    return await (packed ? new Response(response.body.pipeThrough(new DecompressionStream('deflate-raw'))) : response).arrayBuffer()
   } finally {
     busy--
     // A vez passa direto para o próximo.
@@ -419,8 +441,9 @@ function clean() {
   const loose = [...shapes].filter(([, { kept, state }]) => !kept && state === 'ready').sort(([, a], [, b]) => a.used - b.used)
   let total = loose.reduce((sum, [model]) => sum + weightOf(model), 0)
   for (const [model, shape] of loose) {
-    if (total <= BUDGET) return
-    if (now - shape.used < (total > BUDGET + SPARE ? 1000 : HOLD)) break
+    const unseen = shape.used < stale
+    if (!unseen && total <= BUDGET) return
+    if (!unseen && now - shape.used < (total > BUDGET + SPARE ? 1000 : HOLD)) break
     total -= weightOf(model)
     for (const { array, buffers } of shape.parts) {
       gl.deleteVertexArray(array)
@@ -436,6 +459,9 @@ function clean() {
   // O resto ainda pode voltar a aparecer.
   if (total > BUDGET) cleaning = setTimeout(clean, 1500)
 }
+
+/** Os modelos na memória, para os testes. */
+export const holding = () => [...shapes].filter(([, { state }]) => state === 'ready').map(([model]) => model)
 
 /** Espera as formas pedidas, para uma captura. */
 export async function shapesSettled() {

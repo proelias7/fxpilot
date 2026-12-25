@@ -78,6 +78,12 @@ export class Piece {
     this.load()
     this.#grid!.within(minX, minY, maxX, maxY, visit)
   }
+
+  /** O mesmo com as células em que a reta de `from` a `from + d` passa, do começo dela até a fração que `visit` devolver. */
+  along(from: Vec3, d: Vec3, visit: (t: Float32Array, i: number) => number): void {
+    this.load()
+    this.#grid!.along(from, d, visit)
+  }
 }
 
 /** Triângulos numa grade 2D: em que lista de `items` estão os de cada célula. Passa de uma thread à outra. */
@@ -151,6 +157,38 @@ class Grid {
       }
     }
   }
+  along(from: Vec3, d: Vec3, visit: (t: Float32Array, i: number) => number): void {
+    const mark = ++this.#visit
+    const { triangles, columns, rows, starts, items } = this.#cells
+    const [x, y] = this.#min
+    const [first, last] = [cellOf(from[0], x, columns), cellOf(from[0] + d[0], x, columns)]
+    const step = first <= last ? 1 : -1
+    let until = 1
+    for (let column = first; column !== last + step; column += step) {
+      const [enter, leave] = clip(from[0], d[0], x + column * CELL, x + (column + 1) * CELL)
+      if (enter > leave) continue
+      if (enter > until) return
+      // Um fio de folga: um ponto bem na divisa pode cair na célula vizinha.
+      const [a, b] = [from[1] + d[1] * enter, from[1] + d[1] * leave]
+      const [low, high] = [cellOf(Math.min(a, b) - 0.01, y, rows), cellOf(Math.max(a, b) + 0.01, y, rows)]
+      for (let row = low; row <= high; row++) {
+        const cell = row * columns + column
+        for (let k = starts[cell]!; k < starts[cell + 1]!; k++) {
+          const i = items[k]!
+          if (this.#seen[i / 9] === mark) continue
+          this.#seen[i / 9] = mark
+          until = visit(triangles, i)
+        }
+      }
+    }
+  }
+}
+
+/** Que fração de uma reta fica entre `low` e `high` num dos eixos; de `enter` > `leave`, nenhuma. */
+export function clip(from: number, d: number, low: number, high: number): [enter: number, leave: number] {
+  if (d === 0) return from < low || from > high ? [1, 0] : [0, 1]
+  const [a, b] = [(low - from) / d, (high - from) / d]
+  return [Math.max(0, Math.min(a, b)), Math.min(1, Math.max(a, b))]
 }
 
 /** Normal do triângulo `i` pela ordem dos vértices, que no jogo aponta para fora do sólido; nula se ele não tem área. */

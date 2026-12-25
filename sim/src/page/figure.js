@@ -1,5 +1,6 @@
 // O boneco no lugar dos peds: um corpo low poly, de poucas faces lisas, sem cabelo nem barba, com o rosto pintado, a mesma pele e
 // a mesma roupa em todos. Só a cor dela muda: a de um player é a dele até trocar de roupa. As medidas são as dos ossos em sim/src/scene.ts.
+import { heldBy, SIDES } from './weapon.js'
 
 const SKIN = [226, 178, 140]
 /** A cor de cada player, a mesma das etiquetas dele na tela e na janela (game.html e ui/src/app.css), mais forte. */
@@ -68,23 +69,27 @@ function leaping(lift, split) {
   }
 }
 
-/** Como o corpo de um ped está: dá, de cada ponto dele em pé, onde o ponto fica. */
+/** Como o corpo de um ped está: dá, de cada ponto dele em pé, onde o ponto fica, e a arma na mão dele. */
 function poseOf(actor) {
-  if (actor.riding) return seated
-  if (actor.dead) return stride(actor)
   const { sway, air = 0, landing = 0 } = actor
   const near = Math.min(1, air / 0.45)
   const lift = near * near * (3 - 2 * near)
-  const step = stride({ ...actor, sway: sway * (1 - lift) })
-  const leap = lift > 0 ? leaping(lift, sway) : (point) => point
   // Quem pousa dobra os joelhos como quem agacha, menos se já segue correndo.
   const squat = Math.max(actor.low ? 1 : 0, landing * 0.8 * (1 - sway * 0.5)) * (1 - lift)
-  if (squat === 0) return (point) => leap(step(point))
-  return (point) => {
-    const from = leap(step(point))
-    const to = crouching(from)
-    return from.map((n, axis) => n + (to[axis] - n) * squat)
+  let pose = seated
+  if (actor.dead) pose = stride(actor)
+  else if (!actor.riding) {
+    const step = stride({ ...actor, sway: sway * (1 - lift) })
+    const leap = lift > 0 ? leaping(lift, sway) : (point) => point
+    pose = squat === 0 ? (point) => leap(step(point)) : (point) => {
+      const from = leap(step(point))
+      const to = crouching(from)
+      return from.map((n, axis) => n + (to[axis] - n) * squat)
+    }
   }
+  // O ombro de quem agacha ou vai numa moto: o ponto [0, 0, 0.41] em `crouching` e em `seated`.
+  const held = heldBy(actor, actor.riding ? [0.12, 0] : [0.17 * squat, -0.31 * squat])
+  return { held, swing: held === undefined ? pose : (point) => (Math.abs(point[0]) >= 0.19 && point[2] <= 0.41 && held.arm(point)) || pose(point) }
 }
 
 /**
@@ -115,7 +120,7 @@ function bodyParts(actor) {
   const cloth = clothColor(actor)
   const [shirt, trousers, shoes] = [SHADES.shirt, SHADES.trousers, SHADES.shoes].map((shade) => cloth.map((n) => n * shade))
   const parts = []
-  const add = (sides, rings, colors, over = 0) => parts.push({ sides, rings, colors: Array.isArray(colors[0]) ? colors : [colors], over })
+  const add = (sides, rings, colors, over = 0, arm = 0) => parts.push({ sides, rings, colors: Array.isArray(colors[0]) ? colors : [colors], over, arm })
 
   for (const side of [-1, 1]) {
     const thigh = female ? 0.088 : 0.084
@@ -139,12 +144,12 @@ function bodyParts(actor) {
       [side * (shoulder + 0.03), -0.01, 0.15, 0.041, 0.045],
       [side * (shoulder + 0.045), 0.02, 0.03, 0.039, 0.043],
       [side * (shoulder + 0.058), 0.05, -0.09, 0.026, 0.03],
-    ], [shirt, shirt, SKIN, SKIN, SKIN])
+    ], [shirt, shirt, SKIN, SKIN, SKIN], 0, side)
     add(4, [
       [side * (shoulder + 0.058), 0.05, -0.085, 0.024, 0.036],
       [side * (shoulder + 0.062), 0.06, -0.14, 0.028, 0.048],
       [side * (shoulder + 0.058), 0.07, -0.19, 0.018, 0.034],
-    ], SKIN)
+    ], SKIN, 0, side)
   }
   const [waist, chest] = female ? [0.118, 0.148] : [0.142, 0.178]
   add(8, [
@@ -228,25 +233,56 @@ function corners({ sides, rings }, swing) {
   })
 }
 
+/** Um polígono sem a parte dele que está atrás da câmera: some só o pedaço, e não a face inteira de repente. */
+function clipped(points, nearest) {
+  if (points.every((p) => p[2] >= nearest)) return points
+  return points.flatMap((p, i) => {
+    const q = points[(i + 1) % points.length]
+    const kept = p[2] >= nearest ? [p] : []
+    if (p[2] >= nearest === q[2] >= nearest) return kept
+    const k = (p[2] - nearest) / (p[2] - q[2])
+    return [...kept, p.map((n, axis) => n + (q[axis] - n) * k)]
+  })
+}
+
 /**
  * Desenha um ped. `spot` leva um ponto dele (direita, frente, cima) à câmera, e `put`, dela à tela.
  * @param {CanvasRenderingContext2D} g
  */
 export function drawFigure(g, actor, spot, put, nearest) {
-  const swing = poseOf(actor)
+  drawBody(g, actor, poseOf(actor), bodyParts(actor), spot, put, nearest)
+}
+
+/** Onde ficam os ombros de quem se vê pelos próprios olhos, abaixo e atrás deles, e a altura deles no ped. */
+const [BELOW, BEHIND, LEVEL] = [0.17, 0.04, 0.41]
+
+/** O que o player vê de si mesmo em primeira pessoa: a arma e os braços que a seguram, sempre no mesmo lugar da tela. */
+export function drawHands(g, actor, put, nearest) {
+  const ready = actor.aim === undefined && actor.shot === undefined && !actor.reloading
+  // Sem mirar, a arma fica mais baixa, com o cano para cima; parada ou não, ela só balança um pouco com o passo.
+  const [aside, low] = ready ? [0.05, 0.07 + Math.abs(Math.sin(actor.walked * 2.6)) * 0.012 * actor.sway] : [0, 0]
+  const held = heldBy({ ...actor, aim: ready ? 8 : 0, low: false }, [0, 0])
+  if (held === undefined) return
+  const raised = actor.reloading ? 0.16 : 0
+  const spot = ([a, b, h]) => [a + aside, h - LEVEL - BELOW - low + raised, b - BEHIND]
+  const arms = bodyParts(actor).filter(({ arm }) => arm && held.arm([arm, 0, 0]))
+  drawBody(g, actor, { held, swing: (point) => held.arm(point) }, arms, spot, put, nearest)
+}
+
+function drawBody(g, actor, { swing, held }, parts, spot, put, nearest) {
   const at = (point) => spot(swing(point))
   const faces = []
   /** Uma face lisa, se está virada para a câmera. `inside` é um ponto dentro do corpo, que diz qual lado é o de fora. */
   const face = (points, inside, color, over) => {
-    if (points.some((p) => p[2] < nearest)) return
+    if (points.every((p) => p[2] < nearest)) return
     const middle = [0, 1, 2].map((n) => points.reduce((sum, p) => sum + p[n], 0) / points.length)
     let normal = unit(cross(minus(points[1], points[0]), minus(points.at(-1), points[0])))
     if (dot(normal, minus(middle, inside)) < 0) normal = normal.map((n) => -n)
     if (dot(normal, middle) >= 0) return
     const light = 0.6 + 0.52 * Math.max(0, dot(normal, LIGHT))
-    faces.push({ points, far: Math.hypot(...middle) - over, color: `rgb(${color.map((n) => Math.round(Math.min(255, n * light))).join(',')})` })
+    faces.push({ points: clipped(points, nearest), far: Math.hypot(...middle) - over, color: `rgb(${color.map((n) => Math.round(Math.min(255, n * light))).join(',')})` })
   }
-  for (const part of bodyParts(actor)) {
+  for (const part of parts) {
     const rings = corners(part, swing).map((ring) => ring.map(spot))
     const centres = rings.map((ring) => [0, 1, 2].map((n) => ring.reduce((sum, p) => sum + p[n], 0) / ring.length))
     const color = (i) => part.colors[Math.min(i, part.colors.length - 1)]
@@ -261,7 +297,13 @@ export function drawFigure(g, actor, spot, put, nearest) {
     face(rings.at(-1), centres.at(-2), color(rings.length - 2), part.over)
   }
 
-  for (const { points, color, over } of FACE) face(points.map(at), at([0, 0, 0.67]), color, over)
+  if (parts.some(({ sides }) => sides === 'head')) for (const { points, color, over } of FACE) face(points.map(at), at([0, 0, 0.67]), color, over)
+
+  for (const { corners, color } of held?.boxes ?? []) {
+    const seen = corners.map(spot)
+    const inside = [0, 1, 2].map((n) => seen.reduce((sum, p) => sum + p[n], 0) / seen.length)
+    for (const side of SIDES) face(side.map((i) => seen[i]), inside, color, 0.02)
+  }
 
   faces.sort((p, q) => q.far - p.far)
   g.lineWidth = 1
@@ -274,5 +316,27 @@ export function drawFigure(g, actor, spot, put, nearest) {
     g.fillStyle = g.strokeStyle = color
     g.fill()
     g.stroke()
+  }
+  if (held?.flash !== undefined) drawFlash(g, held.flash, spot, put, nearest)
+}
+
+/** O clarão na ponta do cano: uma estrela que se alonga para onde o tiro vai. */
+function drawFlash(g, { from, ahead, k }, spot, put, nearest) {
+  const [at, tip] = [from, from.map((n, i) => n + ahead[i] * 0.3 * k)].map(spot)
+  if (at[2] < nearest || tip[2] < nearest) return
+  const [[x, y], [tx, ty], [rx, ry]] = [put(at), put(tip), put([at[0] + 0.1, at[1], at[2]])]
+  const size = Math.hypot(rx - x, ry - y) * (0.5 + k * 0.5)
+  for (const [scale, color] of [[1, 'rgba(255,176,64,.75)'], [0.5, 'rgba(255,248,214,.95)']]) {
+    g.beginPath()
+    for (let i = 0; i < 16; i++) {
+      const [angle, r] = [(i / 16) * 2 * Math.PI, size * scale * (i % 2 === 0 ? 1 : 0.42)]
+      // Do lado para onde ele vai, a estrela chega até `tip`.
+      const along = Math.max(0, Math.cos(angle)) * scale * (i % 2 === 0 ? 1 : 0.6)
+      const way = Math.atan2(ty - y, tx - x)
+      g.lineTo(x + Math.cos(angle + way) * r + (tx - x) * along, y + Math.sin(angle + way) * r + (ty - y) * along)
+    }
+    g.closePath()
+    g.fillStyle = color
+    g.fill()
   }
 }

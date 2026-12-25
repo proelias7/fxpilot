@@ -19,7 +19,8 @@ fn used_file(dir: &Path) -> PathBuf {
 
 pub fn mark_used(dir: &Path) {
     let file = used_file(dir);
-    if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|()| std::fs::write(&file, "")) {
+    // Escreve algo: no Windows, gravar nada num arquivo já vazio não muda a data dele.
+    if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|()| std::fs::write(&file, ".")) {
         eprintln!("fxpilot: não marquei o uso do emulador: {e}");
     }
 }
@@ -134,6 +135,11 @@ mod tests {
     fn o_uso_fica_no_disco() {
         let dir = std::env::temp_dir().join(format!("fxpilot-idle-{}", std::process::id()));
         assert!(since_used(&dir).is_none());
+        mark_used(&dir);
+        assert!(since_used(&dir).is_some_and(|since| since < Duration::from_secs(30)));
+        // O uso seguinte conta de novo, e não só o que criou o arquivo.
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(used_file(&dir)).unwrap().set_modified(hour_ago).unwrap();
         mark_used(&dir);
         assert!(since_used(&dir).is_some_and(|since| since < Duration::from_secs(30)));
         std::fs::remove_dir_all(&dir).unwrap();
