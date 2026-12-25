@@ -72,6 +72,7 @@ uniform float alpha;
 uniform vec4 bare;
 uniform vec3 tint;
 uniform vec3 skin;
+uniform float fair;
 uniform float gloss;
 out vec4 color;
 void main() {
@@ -82,7 +83,7 @@ void main() {
   if (cut >= 0.0 && base.a < cut) discard;
   // O tom da pele muda só o que tem cor de pele: numa bermuda, as pernas e não o pano.
   float red = base.r / max(base.r + base.g + base.b, 0.004);
-  base.rgb *= mix(vec3(1.0), skin, smoothstep(0.365, 0.395, red) * (1.0 - smoothstep(0.54, 0.6, red)));
+  base.rgb *= mix(vec3(1.0), skin, smoothstep(fair, fair + 0.03, red) * (1.0 - smoothstep(0.54, 0.6, red)));
   // Uma grade sem a textura seria uma parede: um pixel sim, outro não, ela deixa ver atrás.
   if (textured == 0.0 && cut > 0.0 && mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) > 0.5) discard;
   // Sem normal no arquivo vale a da própria face. As duas faces de cada triângulo aparecem.
@@ -130,6 +131,8 @@ const SLICE = 3
 /** E quantos bytes, que a placa também leva tempo para receber. */
 const PORTION = 4 * 1024 * 1024
 
+/** O componente do tronco e dos braços (SLOTS, em sim/src/clothes.ts). */
+const ARMS = 3
 /** A cor de um objeto sem textura, e a de uma textura como ela é. */
 const [CLAY, WHITE] = [[0.66, 0.6, 0.52, 1], [1, 1, 1]]
 
@@ -197,7 +200,7 @@ function start() {
     return { program, uniforms: Object.fromEntries(names.map((name) => [name, context.getUniformLocation(program, name)])) }
   }
   try {
-    const names = ['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha', 'bare', 'tint', 'skin', 'gloss']
+    const names = ['turn', 'camera', 'place', 'lens', 'textured', 'cut', 'alpha', 'bare', 'tint', 'skin', 'fair', 'gloss']
     ;({ program, uniforms } = linked(VERTEX, FRAGMENT, names))
     dresser = linked(WORN, FRAGMENT, [...names, 'bones'])
     loose = { array: context.createVertexArray(), buffer: context.createBuffer() }
@@ -653,12 +656,14 @@ function drawWorn(list, camera, glass) {
     plain(dresser.uniforms, ped.alpha)
     stand(dresser.uniforms, ped)
     gl.uniform4fv(dresser.uniforms.bones, ped.figure.bones)
-    for (const { array, count, blend, paint, skin } of ped.pieces.flatMap(({ parts, skin = WHITE }) => parts.map((part) => ({ ...part, skin })))) {
+    for (const { array, count, blend, paint, skin, slot } of ped.pieces.flatMap(({ parts, skin = WHITE, slot }) => parts.map((part) => ({ ...part, skin, slot })))) {
       // O cabelo é de tiras com fios finos: o miolo deles vai com o que é sólido, e as beiras, com o que é de vidro.
       const strands = blend === 'cutout' && ped.alpha === 1
       if (!strands && (blend === 'glass' || ped.alpha < 1) !== glass) continue
       gl.uniform4fv(dresser.uniforms.bare, CLAY)
       gl.uniform3fv(dresser.uniforms.skin, skin)
+      // O tronco e os braços são quase só pele; nas outras peças, um pano bege fica de fora.
+      gl.uniform1f(dresser.uniforms.fair, slot === ARMS ? 0.34 : 0.385)
       gl.uniform1f(dresser.uniforms.textured, paint?.texture ? 1 : 0)
       gl.uniform1f(dresser.uniforms.cut, blend === 'glass' || (strands && glass) ? -1 : strands ? 0.75 : blend === 'cutout' ? 0.5 : 0)
       gl.bindTexture(gl.TEXTURE_2D, paint?.texture ?? null)
