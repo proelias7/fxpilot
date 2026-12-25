@@ -17,8 +17,7 @@
         "height": 780,
         "minWidth": 640,
         "minHeight": 480,
-        "label": "main",
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --process-per-site"
+        "label": "main"
       },
       {
         "label": "draw",

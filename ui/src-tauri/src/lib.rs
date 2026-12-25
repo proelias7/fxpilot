@@ -505,13 +505,6 @@ fn actions_window(app: &AppHandle, player: Player) -> Option<HWND> {
     app.get_webview_window(actions_label(player))?.hwnd().ok().map(|h| HWND(h.0 as *mut _))
 }
 
-/// Os argumentos do navegador, os da janela principal: com outros, o WebView2 não abre outra janela na mesma pasta de dados.
-/// O `--process-per-site` põe todas numa página só do sistema, em vez de um processo para cada uma; os demais são os do wry,
-/// que saem quando se passa algum.
-fn browser_args(app: &AppHandle) -> String {
-    app.config().app.windows.iter().find(|w| w.label == "main").and_then(|w| w.additional_browser_args.clone()).unwrap_or_default()
-}
-
 /// Cria a janela transparente com o ícone Control do jogador. O FiveM é uma janela à parte e cobre
 /// tudo o que a interface desenha embaixo dele, então os ícones também precisam ser uma, acima da dele.
 /// Mostrar e esconder é sempre pelo Win32: o `show` do Tauri daria o foco a ela.
@@ -525,7 +518,6 @@ async fn open_actions(app: AppHandle, player: Player) -> Result<(), String> {
     let main = app.get_webview_window("main").ok_or("main window not found")?;
     let window = WebviewWindowBuilder::new(&app, actions_label(player), WebviewUrl::App("index.html".into()))
         .title("fxpilot game actions")
-        .additional_browser_args(&browser_args(&app))
         .inner_size(ACTIONS_SIZE.0, ACTIONS_SIZE.1)
         .decorations(false)
         .transparent(true)
@@ -699,7 +691,7 @@ async fn open_draw(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let config = app.config().app.windows.iter().find(|w| w.label == "draw").ok_or("drawing window not configured")?;
-    let built = WebviewWindowBuilder::from_config(&app, config).and_then(|b| b.additional_browser_args(&browser_args(&app)).build());
+    let built = WebviewWindowBuilder::from_config(&app, config).and_then(|b| b.build());
     built.map(|_| ()).map_err(|e| {
         close_drawing(&app, DrawingEnded::default());
         e.to_string()
