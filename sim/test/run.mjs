@@ -217,15 +217,18 @@ const BANNED = /fiverunner|simulad|simulator|emulad|emulator|emulated/i
 const saldo = async () => (await call('db_query', { sql: "SELECT saldo FROM contas WHERE nome = 'Agente'" })).rows[0].saldo
 
 let failed = 0
-/** SIM_ONLY=trecho roda, depois da entrada, só os testes com ele no nome. */
-const only = process.env.SIM_ONLY
+/** SIM_ONLY=regex roda, depois da entrada, só os testes com esse nome. */
+const only = process.env.SIM_ONLY && new RegExp(process.env.SIM_ONLY)
 let inside = false
+let page
+/** Os testes que usam a tela já podem abri-la: antes disso, `open` nem existe. */
+let screens = false
 async function test(name, body) {
-  if (only && inside && !name.includes(only)) return
+  if (only && inside && !only.test(name)) return
   if (name.startsWith('game_connect')) inside = true
   const start = performance.now()
   try {
-    if (only && inside && name.includes(only)) page ??= await open()
+    if (only && screens && only.test(name)) page ??= await open()
     await body()
     console.log(`ok     ${name} (${Math.round(performance.now() - start)} ms)`)
   } catch (error) {
@@ -547,7 +550,7 @@ const capture = async (page) => {
   await pause(200)
   equal(await locked(page), true)
 }
-let page
+screens = true
 await test('a tecla é do jogo até uma NUI ter o foco', async () => {
   page = await open()
   equal(await focus(), false)
