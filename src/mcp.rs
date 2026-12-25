@@ -35,6 +35,65 @@ struct PlayerArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ShotArgs {
+    /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
+    #[serde(default)]
+    env: Env,
+    /// Qual player: 1 (padrão) a 4, para testar multiplayer; no "game", 1 ou 2.
+    #[serde(default)]
+    player: Player,
+    /// Só no "sim": foto por uma câmera livre, sem HUD nem interfaces. Sem isto, a tela do jogo.
+    camera: Option<CameraArgs>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct CameraArgs {
+    /// "player" (padrão), "vehicle" (o do player), o handle de uma entidade (world_look) ou [x, y, z].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<Value>,
+    /// "front", "back", "left", "right", "top" ou "three_quarter" (padrão), relativos ao alvo, ou uma lista de até 4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    angle: Option<Value>,
+    /// Metros até o meio do alvo; sem isto, o alvo é enquadrado.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    distance: Option<f64>,
+    /// Posição exata da câmera, [x, y, z]: com `look` ou `target`, sem angle nem distance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<[f64; 3]>,
+    /// Para onde olhar, [x, y, z]; sem `at`, vira o alvo dos `angle`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    look: Option<[f64; 3]>,
+    /// Campo de visão vertical em graus. Padrão 50.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fov: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LookArgs {
+    /// Qual player: 1 (padrão) a 4.
+    #[serde(default)]
+    player: Player,
+    /// Metros em volta dele. Padrão 50, máximo 500. Não vale para os blips.
+    radius: Option<f64>,
+    /// Só estes: "player", "ped", "vehicle", "object", "blip", "marker", "text".
+    types: Option<Vec<String>>,
+    /// Só as entidades e blips criados por esta resource.
+    resource: Option<String>,
+    /// Quantos de cada lista, dos mais perto. Padrão 40, máximo 200.
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct InfoArgs {
+    /// A resource a detalhar. Sem isto, o resumo do servidor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// No resumo, só as resources com este texto no nome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contains: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ConnectArgs {
     /// Onde agir: "sim" (padrão, o modo Emulator, sem abrir o jogo) ou "game" (o FiveM, o servidor e o banco de verdade).
     #[serde(default)]
@@ -481,10 +540,39 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Captura o cenário do jogo em JPEG (com env \"sim\", a câmera atrás do player, com bonecos no lugar dos modelos; a camada NUI não aparece; para a interface use nui_screenshot). Prefira game_state e nui_snapshot quando texto resolver: são muito mais rápidos."
+        description = "Captura o cenário do jogo em JPEG (com env \"sim\", a câmera atrás do player, com bonecos no lugar do que não tem modelo de resource; a camada NUI não aparece; para a interface use nui_screenshot). Com `camera` (só Emulator), fotografa um veículo, objeto, ped ou lugar de outros ângulos sem mexer no jogo: um texto e uma imagem por angle. Prefira world_look, game_state e nui_snapshot quando texto resolver: são muito mais rápidos."
     )]
-    async fn game_screenshot(&self, Parameters(a): Parameters<PlayerArgs>) -> Result<CallToolResult, String> {
-        image(self.player(a.env, a.player)?.screenshot_game().await)
+    async fn game_screenshot(&self, Parameters(a): Parameters<ShotArgs>) -> Result<CallToolResult, String> {
+        let Some(camera) = a.camera else {
+            return image(self.player(a.env, a.player)?.screenshot_game().await);
+        };
+        if a.env == Env::Game {
+            return Err("camera só existe no Emulator (env \"sim\"): no jogo, game_screenshot mostra a tela como está".into());
+        }
+        let taken = self.sim.sim("film", &json!({ "player": a.player.number(), "camera": camera })).await.map_err(|e| format!("{e:#}"))?;
+        let shots = taken["shots"].as_array().ok_or("o emulador não devolveu imagem")?;
+        let text = |shot: &Value, key: &str| shot[key].as_str().unwrap_or_default().to_string();
+        let blocks = shots.iter().flat_map(|shot| {
+            let note = text(shot, "note");
+            let label = if note.is_empty() { text(shot, "label") } else { format!("{} ({note})", text(shot, "label")) };
+            [ContentBlock::text(label), ContentBlock::image(text(shot, "data"), "image/jpeg")]
+        });
+        Ok(CallToolResult::success(blocks.collect()))
+    }
+
+    #[tool(
+        description = "Só do emulador: o que existe em volta do player, como dados, sem foto: `me` (posição, vida, veículo, arma, câmera, quem tem o foco da NUI), entidades do mais perto ao mais longe (handle do client para game_lua, modelo, resource que criou, estados fora do normal, `on_screen`, `drawn`: model = modelo real de uma resource, box = caixa no lugar), markers, blips e textos que os scripts desenham agora."
+    )]
+    async fn world_look(&self, Parameters(a): Parameters<LookArgs>) -> Result<CallToolResult, String> {
+        let body = json!({ "player": a.player.number(), "radius": a.radius, "types": a.types, "resource": a.resource, "limit": a.limit });
+        reply(self.sim.sim("look", &body).await)
+    }
+
+    #[tool(
+        description = "Só do emulador: as resources do servidor. Sem `name`: as iniciadas, as paradas e `problems` (não subiu e por quê, dependência, arquivo do manifest que falta, erro nos logs). Com `name`: estado, pasta no disco, manifest, dependências, arquivos, stream, exports, comandos, teclas, eventos, callbacks de NUI, entidades vivas e erros recentes. Os do client exigem um player conectado."
+    )]
+    async fn resource_info(&self, Parameters(a): Parameters<InfoArgs>) -> Result<CallToolResult, String> {
+        reply(self.sim.sim("resource_info", &json!(a)).await)
     }
 
     #[tool(

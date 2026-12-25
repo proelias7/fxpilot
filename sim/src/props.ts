@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 import { Clothes, emptyRack, hang, type Rack } from './clothes.ts'
 import { merged, PerFolder } from './folders.ts'
@@ -122,6 +122,12 @@ export class Props {
   /** O arquivo de nome `name`, em hash, que uma resource traz. */
   fileOf(extension: Extension, name: number): string | undefined {
     return this.#index.files[extension].get(name >>> 0)
+  }
+
+  /** O nome de um modelo que uma resource traz, pelo arquivo dele: o que nenhum script escreve por extenso. */
+  modelName(model: number): string | undefined {
+    const file = (['ydr', 'yft'] as const).map((extension) => this.fileOf(extension, model)).find((path) => path !== undefined)
+    return file === undefined ? undefined : basename(file).replace(/\.[^.]+$/, '').toLowerCase()
   }
 
   /** O arquivo das animações `dict`, se uma resource o traz. */

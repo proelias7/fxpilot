@@ -135,8 +135,9 @@ impl Bridge {
     pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
         // Entrar carrega todas as resources no client: num servidor grande passa do prazo comum.
         // Adiantar o relógio tem o prazo dele, de 60 s.
+        // Uma foto espera os modelos e as texturas: são até 4, de até 8 s cada.
         let timeout = match route {
-            "connect" => Duration::from_secs(90),
+            "connect" | "film" => Duration::from_secs(90),
             "skip" => Duration::from_secs(75),
             _ => TIMEOUT,
         };

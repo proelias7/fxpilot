@@ -28,6 +28,13 @@ if (!existsSync(here('engine/node_modules/vite'))) run('npm', ['ci', '--no-audit
  * mais derruba o build: é o aviso para conferir se o motor já corrigiu.
  */
 const FIXES = {
+  // O client que passa a sincronizar uma entidade criada pelo servidor não sabe de que resource ela é, e apagava isso.
+  'core/engine/world/server.ts': [
+    [
+      `    entity.state = state\n    entity.hasSynced = true`,
+      `    entity.state = state.scriptHash || entity.firstOwner !== undefined ? state : { ...state, scriptHash: entity.state.scriptHash }\n    entity.hasSynced = true`,
+    ],
+  ],
   // O dump é importado noutra thread (aside.ts), e o banco pronto passa para cá inteiro.
   'core/db/client.ts': [
     [
