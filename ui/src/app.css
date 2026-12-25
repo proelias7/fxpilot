@@ -1545,16 +1545,16 @@ button.tab[data-server]:not([aria-selected="true"]):hover {
   color: var(--muted);
 }
 
-/* A aba de desempenho: do emulador inteiro, por isso sem a cor de um jogador. */
-.tab[data-perf] {
+/* As abas de desempenho e de resources: do servidor inteiro, por isso sem a cor de um jogador. */
+.tab[data-report] {
   --who: var(--text);
 }
 
-.tab[data-perf][aria-selected="true"] {
+.tab[data-report][aria-selected="true"] {
   background: var(--line-2);
 }
 
-.tab[data-perf]:not([aria-selected="true"]):hover {
+.tab[data-report]:not([aria-selected="true"]):hover {
   background: var(--line);
 }
 
@@ -1900,6 +1900,182 @@ button.tab[data-server]:not([aria-selected="true"]):hover {
   .perf-table [data-column="share"],
   .perf-table [data-column="memory_mb"],
   .perf-table [data-column="queries_per_s"] {
+    display: none;
+  }
+}
+
+/* A lista de resources: uma linha por resource, por pasta. */
+.res-head {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 6px 14px 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.res-head[hidden] {
+  display: none;
+}
+
+.res-shown {
+  display: flex;
+  gap: 4px;
+}
+
+.res-shown button {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.res-shown button:hover {
+  background: var(--line);
+}
+
+.res-shown button[aria-pressed="true"] {
+  background: var(--line-2);
+  color: var(--text);
+}
+
+.res-shown span {
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.res-list {
+  padding: 0 0 8px;
+  font: 13px/1.4 var(--ui);
+}
+
+.res-list .log-empty {
+  padding: 0 14px;
+}
+
+/* A pasta segue à vista enquanto as resources dela passam. */
+.res-list h3 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  margin: 0;
+  padding: 0 10px 0 14px;
+  background: var(--raised);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.res-list h3 > span {
+  margin-right: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+/* Numa tela larga, várias colunas: os botões ficam perto do nome, e cabem mais resources. */
+.res-list ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(440px, 100%), 1fr));
+  column-gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Fora de vista, uma linha não é desenhada: um servidor grande tem centenas. */
+.res {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px 0 14px;
+  border-top: 1px solid var(--line);
+  content-visibility: auto;
+  contain-intrinsic-height: 32px;
+}
+
+.res:hover {
+  background: var(--line);
+}
+
+.res-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--down);
+  border-radius: 50%;
+}
+
+.res[data-up] .res-dot {
+  border-color: var(--up);
+  background: var(--up);
+}
+
+.res-name {
+  flex: 0 1 auto;
+  min-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.res:not([data-up]) .res-name {
+  color: var(--muted);
+}
+
+.res-version {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.res-off {
+  flex: none;
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.res-cost {
+  flex: none;
+  width: 66px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* O primeiro custo empurra o resto para a direita. */
+:not(.res-cost) + .res-cost {
+  margin-left: auto;
+}
+
+.res-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 54px;
+}
+
+@container (max-width: 520px) {
+  .res-version,
+  .res-cost + .res-cost {
     display: none;
   }
 }

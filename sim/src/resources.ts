@@ -97,6 +97,26 @@ function ensured(simulator: Simulator): string[] {
   return [...new Set(names)].filter((name) => name !== HIDDEN)
 }
 
+/** A lista da janela, relida de poucos em poucos segundos: só o que já está na memória. */
+export function listResources(simulator: Simulator) {
+  const { off } = simulator
+  return [...simulator.engine.server.resources]
+    .filter(({ name }) => name !== HIDDEN)
+    .map((resource) => {
+      const first = (key: string) => resource.entries(key)[0]
+      return {
+        name: resource.name,
+        state: resource.state,
+        folder: resource.categories.join('/'),
+        version: first('version'),
+        author: first('author'),
+        description: first('description'),
+        // Parada por quem usa a lista: segue assim quando o emulador sobe de novo.
+        ...(off.has(resource.name) ? { off: true } : {}),
+      }
+    })
+}
+
 /** O resumo do servidor: o que está no ar, o que não está e o que tem problema. */
 function summary(simulator: Simulator, contains: string | undefined) {
   const { server } = simulator.engine
@@ -104,6 +124,7 @@ function summary(simulator: Simulator, contains: string | undefined) {
   const match = (name: string) => contains === undefined || name.toLowerCase().includes(contains.toLowerCase())
   const errors = logged(simulator)
   const wanted = new Set(ensured(simulator))
+  const { off } = simulator
   const problems = new Map<string, string[]>()
   const add = (name: string, why: string) => void problems.set(name, [...(problems.get(name) ?? []), why])
 
@@ -121,7 +142,7 @@ function summary(simulator: Simulator, contains: string | undefined) {
       else if (other.state !== 'started' && wanted.has(name)) blocked.push(`dependência ${dependency} parada`)
     }
     const failed = errors.filter(({ resources }) => resources.includes(name))
-    if (!up && (wanted.has(name) || failed.length > 0)) add(name, blocked.length > 0 ? `não subiu: ${blocked.join(', ')}` : wanted.has(name) ? 'o cfg manda subir, mas está parada' : 'parada')
+    if (!up && (wanted.has(name) || failed.length > 0)) add(name, blocked.length > 0 && !off.has(name) ? `não subiu: ${blocked.join(', ')}` : off.has(name) ? 'parada pelo usuário na lista de resources da janela; server_command "ensure" a traz de volta' : wanted.has(name) ? 'o cfg manda subir, mas está parada' : 'parada')
     else for (const why of blocked) add(name, why)
     const missing = missingFiles(resource)
     if (missing.length > 0) add(name, `arquivo do manifest que não existe: ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ` (+${missing.length - 3})` : ''}`)

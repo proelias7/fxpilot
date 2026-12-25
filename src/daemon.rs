@@ -12,6 +12,7 @@ use crate::idle::{self, Use, Windows};
 use crate::logbuf::clean;
 use crate::players::{Player, Players};
 use crate::proc::NoWindow;
+use crate::resources;
 use crate::shell::{self, Shortcut};
 use crate::sim::Env;
 use crate::supervisor::Supervisor;
@@ -397,6 +398,27 @@ async fn sim_disconnect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery
     reply(app.sup.sim.disconnect(q.player).await)
 }
 
+#[derive(Deserialize)]
+struct ResourcesBody {
+    #[serde(default)]
+    names: Vec<String>,
+}
+
+/// As resources do servidor, para a lista da interface; `?env=sim` são as do emulador.
+async fn resource_list(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
+    reply(resources::list(app.on(q.env), q.env).await)
+}
+
+/// Inicia, para ou reinicia as resources de `names`, ou lê as pastas de novo (`refresh`).
+async fn resource_action(
+    State(app): State<Arc<App>>,
+    Path(action): Path<resources::Action>,
+    Query(q): Query<PlayerQuery>,
+    Json(body): Json<ResourcesBody>,
+) -> Response {
+    reply(resources::manage(app.on(q.env), q.env, action, &body.names).await)
+}
+
 /// Comando no console do servidor; `?env=sim` vai para o simulado.
 async fn command(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>, Json(body): Json<CommandBody>) -> Response {
     reply(app.on(q.env).one().server_command(&body.command).await)
@@ -635,6 +657,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/mode/{name}", post(set_mode))
         .route("/map/{zoom}/{x}/{y}", get(map_tile))
         .route("/command", post(command))
+        .route("/resources", get(resource_list))
+        .route("/resources/{action}", post(resource_action))
         .route("/db-editor", post(db_editor))
         .route("/watch-profile", post(watch_profile))
         .route("/client-command", post(client_command))

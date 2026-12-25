@@ -12,7 +12,7 @@ import { Browser, closeLeftover } from './window.ts'
 import { absent, Wire } from './wire.ts'
 
 /** O que o fxpilot manda pela entrada padrão, numa linha de JSON. */
-interface Settings extends Omit<SimulatorOptions, 'port' | 'keep'> {
+interface Settings extends Omit<SimulatorOptions, 'port' | 'keep' | 'off'> {
   /** IP e porta do servidor simulado. */
   readonly listen: string
   /** Porta do DevTools das telas: uma página por player, no mesmo navegador. */
@@ -73,7 +73,7 @@ const browser = new Browser({
 })
 let expected = settings.watched ? settings.joining : undefined
 if (expected !== undefined) await browser.prepare(expected)
-const simulator = await Simulator.start({ ...settings, port: Number(port), keep: join(settings.work, 'players.json') }, assets).catch(async (error: unknown) => {
+const simulator = await Simulator.start({ ...settings, port: Number(port), keep: join(settings.work, 'players.json'), off: join(settings.work, 'off.json') }, assets).catch(async (error: unknown) => {
   // Sem servidor ninguém entra: a janela que já estava abrindo não pode sobrar.
   await Promise.race([browser.close(), sleep(3000)])
   throw error

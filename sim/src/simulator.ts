@@ -15,6 +15,7 @@ import {
   type ResourceManager,
   sqliteDatabase,
 } from '../engine/src/core/engine/index.ts'
+import { INT32_MIN } from '../engine/src/core/hook.ts'
 import { normalizePath } from '../engine/src/core/engine/glob.ts'
 import { LuaFatalError } from '../engine/src/core/lua/index.ts'
 import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
@@ -30,6 +31,7 @@ import { clips } from './clips.ts'
 import { parseGameBuild } from '../engine/src/core/engine/constraints.ts'
 import { ENFORCED, gameBuildOf } from './build.ts'
 import { clothes, props } from './props.ts'
+import { Off } from './off.ts'
 import { Skip } from './skip.ts'
 import { Tables } from './tables.ts'
 import { BRIDGE } from './feed.ts'
@@ -115,6 +117,8 @@ export interface SimulatorOptions {
   readonly players: number
   /** Onde ficam guardados as contas e os personagens dos players de teste, entre um início e outro. */
   readonly keep: string
+  /** Onde fica guardado o que foi parado na lista de resources da janela. */
+  readonly off: string
   readonly map: boolean
   /** A pasta com os corpos freemode que o usuário exportou do jogo dele. */
   readonly peds: string
@@ -227,6 +231,7 @@ export class Simulator {
   #timer: NodeJS.Timeout | NodeJS.Immediate | undefined
   #stopped = false
   readonly #skip: Skip
+  readonly #off: Off
   /** O banco como os scripts o veem, e a conexão dele sem a gravação. */
   readonly #scripts: Scripts
   /** Só existe enquanto se grava (ou há o que ler). */
@@ -257,6 +262,7 @@ export class Simulator {
     this.#files = parts.files
     this.#options = options
     this.#skip = parts.skip
+    this.#off = parts.off
     this.#scripts = parts.scripts
     this.#profile = this.#watch(engine.server)
     this.#field = new Field(engine.server, () => [...this.#clients.values()].map(({ manager, player, body }) => ({ manager, netId: player.netId, combat: body.combat })), () => engine.clock.now)
@@ -329,6 +335,7 @@ export class Simulator {
           }
           return { code: 7, message: 'os pedidos HTTP estão desligados neste modo (sim.http = false)' }
         }
+    const off = new Off(options.off)
     const lines = commands(options)
     const engine = await Engine.create({
       cfxlua: assets.cfxlua,
@@ -375,16 +382,20 @@ export class Simulator {
     const { server } = engine
     const simulator = new Simulator(
       engine,
-      { database, keeper, tables, serverLog, notes, clientLogs, pending, files, skip, scripts },
+      { database, keeper, tables, serverLog, notes, clientLogs, pending, files, skip, scripts, off },
       options,
     )
     running = simulator
     simulator.#survive(() => {
       server.scanResources()
       server.addResource('agent_bridge', { files: options.bridge })
+      // Nem o ensure da pasta dela, nem quem depende dela: até o servidor estar no ar, a que foi parada na lista não sobe.
+      const held = off.names.flatMap((name) => server.getResource(name, false) ?? [])
+      for (const resource of held) resource.onBeforeStart.connect(() => server.configured, INT32_MIN)
+      if (held.length > 0) serverLog.push({ channel: 'fxpilot', text: `^5${held.length} resources seguem paradas, como ficaram na lista de resources: ${held.map(({ name }) => name).join(', ')}` })
       const run = (line: string) => server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
       // A build já valeu ao criar o servidor: o motor não a troca mais, e avisaria que é só de leitura.
-      for (const line of lines) if (!ENFORCED.test(line)) run(line)
+      for (const line of lines) if (!ENFORCED.test(line) && !off.has(/^(?:ensure|start)\s+"?([^"\s]+)/i.exec(line)?.[1] ?? '')) run(line)
       // Por último: o cfg do servidor não pode trocar o modo nem o token.
       run('set server_mode development')
       run(`set agent_bridge_token ${options.token}`)
@@ -533,14 +544,26 @@ export class Simulator {
 
   /** Comando no console do servidor; devolve o que ele imprimiu até o tick seguinte. */
   async command(line: string): Promise<string> {
+    const output = await this.#console([line])
+    this.#off.set(this.off)
+    return output
+  }
+
+  async #console(lines: readonly string[]): Promise<string> {
     const from = this.serverLog.cursor
     const { server } = this.engine
-    const [name, target] = line.trim().split(/\s+/)
-    const reloads = /^(refresh|ensure|restart|start)$/i.test(name ?? '')
+    let reloads = false
     let maps = false
     this.#survive(() => {
-      const again = reloads ? this.#reload(target?.replaceAll('"', '')) : []
-      server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
+      const again: string[] = []
+      for (const line of lines) {
+        const [name, target] = line.trim().split(/\s+/)
+        if (/^(refresh|ensure|restart|start)$/i.test(name ?? '')) {
+          reloads = true
+          again.push(...this.#reload(target?.replaceAll('"', '')))
+        }
+        server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
+      }
       // Já: os scripts que acabaram de subir procuram os modelos deles.
       maps = this.#carry(again)
     })
@@ -552,6 +575,36 @@ export class Simulator {
     if (maps) await Promise.race([this.mapped, sleep(MAPS)])
     this.serverLog.flush()
     return this.serverLog.since(from).lines.join('\n')
+  }
+
+  /** As que foram paradas na lista da janela e seguem paradas. Quem as iniciou por fora também as tirou dela. */
+  get off(): ReadonlySet<string> {
+    const { server } = this.engine
+    // Uma que sumiu do disco fica: pode ser só outra branch do servidor.
+    return new Set(this.#off.names.filter((name) => !isUp(server.getResource(name, false))))
+  }
+
+  /**
+   * Inicia, para ou reinicia as resources da lista da janela. Parar uma leva junto quem depende dela, como no jogo; num
+   * restart, essas voltam. `also` são as que pararam junto, e `failed`, as que não chegaram ao estado pedido.
+   */
+  async manage(action: 'start' | 'stop' | 'restart', names: readonly string[]): Promise<{ also: string[]; failed: string[]; output: string }> {
+    const { server } = this.engine
+    for (const name of names) if (name === BRIDGE || server.getResource(name, false) === undefined) throw new Error(`não há a resource ${name} no emulador (nova na pasta? leia as pastas de novo)`)
+    const up = () => [...server.resources].filter((resource) => resource.name !== BRIDGE && isUp(resource)).map(({ name }) => name)
+    const before = up()
+    const off = this.off
+    let output = ''
+    if (action !== 'start') output = await this.#console(names.map((name) => `stop "${name}"`))
+    let after = new Set(up())
+    const also = before.filter((name) => !after.has(name) && !names.includes(name))
+    if (action !== 'stop') {
+      output += `\n${await this.#console([...names, ...also].map((name) => `start "${name}"`))}`
+      after = new Set(up())
+    }
+    const gone = before.filter((name) => !after.has(name))
+    this.#off.set(action === 'stop' ? [...off, ...gone] : [...off].filter((name) => !after.has(name)))
+    return { also: also.filter((name) => !after.has(name)), failed: names.filter((name) => after.has(name) === (action === 'stop')), output: output.trim() }
   }
 
   /** Um comando do F8 de um client; devolve o que o console dele imprimiu logo depois. */
@@ -948,6 +1001,8 @@ export class Simulator {
   }
 }
 
+const isUp = (resource: { state: string } | undefined) => resource?.state === 'started' || resource?.state === 'starting'
+
 interface Parts {
   readonly database: Database
   readonly keeper: Keeper
@@ -958,6 +1013,7 @@ interface Parts {
   readonly pending: Set<Promise<unknown>>
   readonly files: ServerFiles
   readonly skip: Skip
+  readonly off: Off
   readonly scripts: Scripts
 }
 

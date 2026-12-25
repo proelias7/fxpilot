@@ -134,6 +134,16 @@ export const getPerf = () => call<Perf>("/sim/perf");
 /** Zera as medidas, para comparar antes e depois de uma mudança. */
 export const resetPerf = () => call<Perf>("/sim/perf/reset", "POST");
 
+/** Uma resource do servidor. `folder`: as pastas entre colchetes, como [core]/[ui]; `off`: parada aqui, segue assim quando o Emulator volta. */
+export type Resource = { name: string; state: string; folder: string; version?: string; author?: string; description?: string; off?: boolean };
+export type ResourceAction = Action;
+type Managed = { also: string[]; failed: string[]; output: string };
+// O Lua do servidor de verdade manda uma lista vazia como objeto.
+export const getResources = (env: Env) => call<Resource[]>(`/resources?env=${env}`).then((list) => (Array.isArray(list) ? list : []));
+/** `also`: as que pararam junto por dependerem de uma delas; `failed`: as que não chegaram ao estado pedido, com o motivo em `output`. */
+export const manageResources = (env: Env, action: ResourceAction, names: string[]) => call<Managed>(`/resources/${action}?env=${env}`, "POST", { names });
+export const refreshResources = (env: Env) => call<Managed>(`/resources/refresh?env=${env}`, "POST", {});
+
 export const setMode = (mode: Mode) => call<{ mode: Mode }>(`/mode/${mode}`, "POST");
 
 export const openDbEditor = () => call<{ done: string[] }>("/db-editor", "POST");

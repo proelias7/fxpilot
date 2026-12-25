@@ -6,6 +6,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Interface: aba **Resources** no painel dos logs, no Emulator e no Game: todas as resources do servidor, por pasta, com iniciar, parar e reiniciar em cada uma, e parar a pasta inteira. Tem filtro, busca de resources novas no disco e, no Emulator, o tempo e a memória dos scripts de cada uma, com as mais pesadas primeiro. Parar uma leva junto quem depende dela, e o aviso diz quais; num restart, elas voltam. No Emulator, o que foi parado ali segue parado quando ele sobe de novo (`.sim/off.json`), até alguém o iniciar; o `server.cfg` não muda. Rotas `GET /resources` e `POST /resources/{start|stop|restart|refresh}`.
 - Emulador: tool `game_trace` (e `trace: true` no `game_run`), que mostra na ordem o que passa entre os scripts: eventos com quem manda e quem trata (`handled: false` no nome errado), mensagens e callbacks de NUI com a resposta, queries com linhas e erro, comandos e state bags. Desligada, não liga hook nenhum.
 - Passos novos do `game_run`: `key` (tecla como a do jogador, dispara controles e RegisterKeyMapping) e `skip` (adianta até 2 horas o relógio do jogo e o `os.time`/`NOW()` dos scripts), só no Emulator, e `look_at`, que aponta a câmera para um ponto ou entidade, nos dois modos.
 - Ações `clothes`, `model`, `object` e `clear` no `game_action`.

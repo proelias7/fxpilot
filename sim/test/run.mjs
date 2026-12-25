@@ -2819,6 +2819,51 @@ await test('rastro: as ações vestem, trocam o modelo, criam um prop e limpam e
   equal([swept.vehicles, swept.peds, swept.objects, swept.left], [1, 1, 1, undefined])
   equal(await lua('return { DoesEntityExist(PlayerPedId()) }'), [1])
 })
+const janela = async (path, body) => {
+  const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
+  const answer = await fetch(`http://127.0.0.1:30925${path}?env=sim&raw=1`, { method: body ? 'POST' : 'GET', headers: { 'x-fxpilot-token': token, 'content-type': 'application/json' }, body: body && JSON.stringify(body) })
+  const value = await answer.json()
+  if (!answer.ok) throw new Error(value.error)
+  return value
+}
+await test('lista de resources: diz o estado e a pasta, e iniciar, parar e reiniciar levam junto quem depende', async () => {
+  const pai = join(dir, 'server/resources/[demo]/[lista]/pai')
+  for (const [folder, more] of [[pai, "server_script 'server.lua'\nversion '1.0'\n"], [join(pai, '../filha'), "dependency 'pai'\n"]]) {
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'fxmanifest.lua'), `fx_version 'cerulean'\ngame 'gta5'\n${more}`)
+  }
+  writeFileSync(join(pai, 'server.lua'), 'GlobalState.pai = (GlobalState.pai or 0) + 1')
+  await janela('/resources/refresh', {})
+  const read = async () => Object.fromEntries((await janela('/resources')).filter(({ name }) => ['pai', 'filha', 'agent_bridge'].includes(name)).map(({ name, ...rest }) => [name, rest]))
+  equal((await read()).pai, { folder: '[demo]/[lista]', state: 'stopped', version: '1.0' })
+  // Iniciar a filha sobe o pai.
+  equal((await janela('/resources/start', { names: ['filha'] })).failed, [])
+  equal(Object.values(await read()).map(({ state }) => state), ['started', 'started'])
+  equal(await janela('/resources/restart', { names: ['pai'] }).then(({ also, failed }) => [also, failed]), [[], []])
+  equal([(await read()).filha.state, await lua('return GlobalState.pai', { side: 'server' })], ['started', 2])
+  equal(await janela('/resources/stop', { names: ['pai'] }).then(({ also, failed }) => [also, failed]), [['filha'], []])
+  equal(Object.values(await read()).map(({ state, off }) => [state, off]), [['stopped', true], ['stopped', true]])
+  const why = Object.fromEntries((await call('resource_info')).problems.map((p) => [p.resource, p.why]))
+  equal(why.pai, undefined)
+  // Quem a inicia por fora também a tira da lista das paradas.
+  await call('server_command', { command: 'ensure filha' })
+  equal([(await read()).filha.off, (await read()).pai.off, JSON.parse(readFileSync(join(dir, '.sim/off.json'), 'utf8'))], [undefined, undefined, []])
+  for (const names of [['agent_bridge'], ['a"; stop pai'], ['naotem']]) {
+    if ((await janela('/resources/stop', { names }).then(() => 'ok', () => 'erro')) !== 'erro') throw new Error(`aceitou ${names}`)
+  }
+  equal((await janela('/resources/start', { names: ['olhar_quebrada'] })).failed, ['olhar_quebrada'])
+})
+await test('lista de resources: a que foi parada segue parada quando o emulador volta, mesmo com ensure no server.cfg', async () => {
+  equal((await janela('/resources/stop', { names: ['controles'] })).failed, [])
+  await call('env_control', { target: 'sim', action: 'restart' })
+  const state = async () => (await janela('/resources')).filter(({ name }) => name === 'controles').map(({ state, off }) => [state, off])[0]
+  equal(await state(), ['stopped', true])
+  equal((await call('resource_info')).problems.find(({ resource }) => resource === 'controles').why.includes('parada pelo usuário'), true)
+  equal((await janela('/logs/server')).lines.some((line) => /seguem paradas.*controles/.test(line)), true)
+  equal((await janela('/resources/start', { names: ['controles'] })).failed, [])
+  await call('env_control', { target: 'sim', action: 'restart' })
+  equal(await state(), ['started', undefined])
+})
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
 await test('o player 2 tem um personagem pronto, que volta com o que mudou nele, e some numa conta nova', async () => {
   const people = async () => (await call('db_query', { sql: 'SELECT id, name, name2, bank FROM characters ORDER BY id' })).rows.map(({ id, name, name2, bank }) => [id, name, name2, bank])

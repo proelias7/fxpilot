@@ -19,6 +19,7 @@ mod mcp;
 mod players;
 mod proc;
 mod profile;
+mod resources;
 mod shell;
 mod sim;
 mod supervisor;

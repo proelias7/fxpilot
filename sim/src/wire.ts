@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Screen } from './browser.ts'
 import { press } from './press.ts'
 import { type CameraArgs, look, shots } from './look.ts'
-import { resourceInfo } from './resources.ts'
+import { listResources, resourceInfo } from './resources.ts'
 import { forAgent } from './performance.ts'
 import type { Simulator } from './simulator.ts'
 import { placeOf } from './world.ts'
@@ -144,6 +144,14 @@ export class Wire {
       }
       case 'resource_info':
         return resourceInfo(this.#simulator, args)
+      case 'resources':
+        return listResources(this.#simulator)
+      case 'manage': {
+        const { action } = args
+        if (action === 'refresh') return { also: [], failed: [], output: await this.#simulator.command('refresh') }
+        if (action !== 'start' && action !== 'stop' && action !== 'restart') throw new Error(`o emulador não conhece ${String(action)}`)
+        return this.#simulator.manage(action, args.names as string[])
+      }
       case 'coords': {
         await this.#simulator.mapped
         const radius = Math.min(50, Number(args.radius) || 15)

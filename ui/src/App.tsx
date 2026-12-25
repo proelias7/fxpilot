@@ -5,6 +5,7 @@ import GameSlot from "./GameSlot";
 import { Icon, IconName, Tool } from "./Icon";
 import LogPane from "./LogPane";
 import PerfPane, { usePerf } from "./PerfPane";
+import ResourcesPane from "./ResourcesPane";
 import Settings from "./Settings";
 import SimSlot from "./SimSlot";
 import Stage, { Divider } from "./Stage";
@@ -182,8 +183,8 @@ export default function App() {
   const [onServer, setOnServer] = useState(true);
   const [logPlayer, setLogPlayer] = useState<Player>(1);
   const [playerLog, setPlayerLog] = useState<PlayerLog>("client");
-  // A aba de desempenho, no lugar do log. Escolher um jogador no preview não a fecha: ela é do emulador inteiro.
-  const [onPerf, setOnPerf] = useState(false);
+  // A aba de desempenho ou a das resources, no lugar do log. Escolher um jogador no preview não a fecha: ela é do servidor inteiro.
+  const [report, setReport] = useState<"perf" | "resources" | null>(null);
   // Logs recolhidos: o palco do game ocupa a altura toda.
   const [logsOpen, setLogsOpen] = useState(() => localStorage.getItem("logsOpen") !== "0");
   const toggleLogs = () => {
@@ -277,12 +278,12 @@ export default function App() {
     setOnServer(false);
   }, []);
   const openServer = () => {
-    setOnPerf(false);
+    setReport(null);
     setOnServer(true);
     setPlayerLog("client");
   };
   const openLog = (next: PlayerLog, player: Player) => {
-    setOnPerf(false);
+    setReport(null);
     selected.current = player;
     setLogPlayer(player);
     setPlayerLog(next);
@@ -476,7 +477,8 @@ export default function App() {
     const el = logsRef.current;
     return Math.max(1, (el ? (stacked ? el.offsetHeight : el.offsetWidth) : 1) - GAP);
   };
-  const showPerf = onPerf && emulated;
+  const showPerf = report === "perf" && emulated;
+  const showResources = report === "resources";
   const [perf, rereadPerf] = usePerf(emulated && simUp && logsOpen, showPerf);
   const troubles = perf?.problems.filter(({ severity }) => severity !== "low").length ?? 0;
   const pane = { env, daemonRun, serverOwned: status?.server.owned ?? false, open: logsOpen, onBarDown, onNotice };
@@ -495,26 +497,30 @@ export default function App() {
       {!sideBySide && handle}
       <div className="tabs" role="tablist" aria-label="Log">
         {!sideBySide && (
-          <button role="tab" aria-selected={onServer && !showPerf} className="tab" data-server="" onClick={openServer}>
+          <button role="tab" aria-selected={onServer && !showPerf && !showResources} className="tab" data-server="" onClick={openServer}>
             Server
           </button>
         )}
+        <button role="tab" aria-selected={showResources} className="tab" data-report="" aria-label="Resources" title="Resources: start, stop and restart each one" onClick={() => setReport("resources")}>
+          <Icon name="box" />
+          Resources
+        </button>
         {emulated && (
           <button
             role="tab"
             aria-selected={showPerf}
             className="tab"
-            data-perf=""
+            data-report=""
             aria-label="Performance"
             title={`Performance: ${troubles ? `${troubles} ${troubles === 1 ? "problem" : "problems"} in the scripts` : "scripts that cost too much, and where"}`}
-            onClick={() => setOnPerf(true)}
+            onClick={() => setReport("perf")}
           >
             <Icon name="pulse" />
             {troubles > 0 && <span className="tab-count">{troubles}</span>}
           </button>
         )}
         {logPlayers.map((n) => {
-          const open = !showPerf && (sideBySide || !onServer) && n === logPlayer;
+          const open = !showPerf && !showResources && (sideBySide || !onServer) && n === logPlayer;
           return (
             <div key={n} className="tab-group" role="presentation" data-player={n} data-open={open || undefined}>
               <button role="tab" aria-selected={open} aria-label={`Player ${n}`} className="tab" onClick={() => openLog(playerLog, n)}>
@@ -757,6 +763,8 @@ export default function App() {
         )}
         {showPerf ? (
           <PerfPane key="perf" perf={perf} up={simUp} open={logsOpen} size={sideBySide ? 1 - share : 1} lead={lead} trail={trail} onBarDown={onBarDown} onNotice={onNotice} onReset={rereadPerf} />
+        ) : showResources ? (
+          <ResourcesPane key="resources" env={env} up={emulated ? simUp : (known?.server.running ?? false)} perf={emulated ? perf : null} open={logsOpen} size={sideBySide ? 1 - share : 1} lead={lead} trail={trail} onBarDown={onBarDown} onNotice={onNotice} />
         ) : (
           <LogPane key="log" {...pane} source={onServer && !sideBySide ? "server" : sourceOf(playerLog, logPlayer)} size={sideBySide ? 1 - share : 1} lead={lead} trail={trail} />
         )}
