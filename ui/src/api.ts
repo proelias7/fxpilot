@@ -160,7 +160,13 @@ export type DrawingEnded = { sent: boolean; copied: boolean; sentTo: string | nu
 /** O lugar da tela de um jogador na imagem do desenho, em pixels dela. */
 export type DrawingView = { player: Player; x: number; y: number; width: number; height: number };
 /** Congela todas as telas do palco numa imagem só, para desenhar por cima. */
-export const startDrawing = () => invoke<void>("start_drawing");
+/** A janela do desenho nasce no primeiro, já com a imagem congelada. */
+export const startDrawing = async () => {
+  await invoke<void>("start_drawing");
+  await invoke<void>("open_draw");
+};
+/** A página do desenho já escuta "draw-open". */
+export const drawReady = () => invoke<void>("draw_ready");
 /** Imagem congelada do palco: largura e altura (u32 LE) e os pixels em RGBA. */
 export const drawingFrame = () => invoke<ArrayBuffer>("drawing_frame");
 export const showDrawing = () => invoke<void>("show_drawing");

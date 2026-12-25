@@ -17,10 +17,12 @@
         "height": 780,
         "minWidth": 640,
         "minHeight": 480,
-        "label": "main"
+        "label": "main",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --process-per-site"
       },
       {
         "label": "draw",
+        "create": false,
         "title": "fxpilot drawing",
         "width": 640,
         "height": 360,

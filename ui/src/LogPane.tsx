@@ -138,8 +138,11 @@ export default function LogPane({ source, env, daemonRun, serverOwned, open, siz
     [lines, first, onlyErrors, needle],
   );
   const errorCount = useMemo(() => lines.filter((l) => isError(stripAnsi(l))).length, [lines]);
+  // Fechado e seguindo o fim, ninguém vê as linhas nem o lugar delas: até 3000 a menos na página.
+  const idle = !open && follow && !marking;
   // Prontas à parte: arrastar uma divisória desenha a janela a cada quadro, e as linhas são as mesmas.
   const list = useMemo(() => {
+    if (idle) return null;
     const blocks = new Map<number, typeof shown>();
     for (const row of shown) {
       const key = Math.floor(row.id / BLOCK);
@@ -154,7 +157,7 @@ export default function LogPane({ source, env, daemonRun, serverOwned, open, siz
         ))}
       </div>
     ));
-  }, [shown]);
+  }, [shown, idle]);
 
   useLayoutEffect(() => {
     // Com um trecho selecionado, rolar o tiraria de vista.
@@ -166,7 +169,7 @@ export default function LogPane({ source, env, daemonRun, serverOwned, open, siz
     const observer = new ResizeObserver(toEnd);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [shown[shown.length - 1]?.id, shown.length, follow, source, marking]);
+  }, [shown[shown.length - 1]?.id, shown.length, follow, source, marking, idle]);
 
   const commandName = `${env === "sim" ? "emulated " : ""}${kind} command`.replace(/^./, (c) => c.toUpperCase());
 
