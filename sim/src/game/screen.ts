@@ -156,11 +156,13 @@ export function screen(client: ResourceManager, scene: Scene): void {
   // Hora.
   const time = callerOf(client, 'GetNetworkTime')
   withContext('GetNetworkTimeAccurate', 'int', '', (ctx) => time(ctx))
-  set('GetCloudTimeAsInt', 'int', '', () => Math.floor(Date.now() / 1000))
-  set('GetClockDayOfWeek', 'int', '', () => new Date().getDay())
-  set('GetClockMonth', 'int', '', () => new Date().getMonth())
-  if (client.natives.byName('GetClockDayOfMonth')) set('GetClockDayOfMonth', 'int', '', () => new Date().getDate())
-  if (client.natives.byName('GetClockYear')) set('GetClockYear', 'int', '', () => new Date().getFullYear())
+  // Do relógio de parede do client, que o `skip` adianta.
+  const today = () => new Date(client.wallClock())
+  set('GetCloudTimeAsInt', 'int', '', () => Math.floor(client.wallClock() / 1000))
+  set('GetClockDayOfWeek', 'int', '', () => today().getDay())
+  set('GetClockMonth', 'int', '', () => today().getMonth())
+  if (client.natives.byName('GetClockDayOfMonth')) set('GetClockDayOfMonth', 'int', '', () => today().getDate())
+  if (client.natives.byName('GetClockYear')) set('GetClockYear', 'int', '', () => today().getFullYear())
 
   // Coisas no chão que se pegam: ninguém as pega aqui, mas elas existem.
   const create = callerOf(client, 'CreateObject')

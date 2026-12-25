@@ -2,6 +2,7 @@ import { createSocket, type Socket } from 'node:dgram'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 import type { Screen } from './browser.ts'
+import { press } from './press.ts'
 import { forAgent } from './performance.ts'
 import type { Simulator } from './simulator.ts'
 import { placeOf } from './world.ts'
@@ -143,6 +144,15 @@ export class Wire {
         if (only !== undefined && this.#simulator.engine.server.getResource(only) === undefined) throw new Error(`não há a resource ${only} no emulador`)
         const report = this.#simulator.performance(only, args.reset === true)
         return args.full === true ? report : forAgent(report, only, { all: args.all === true, side: typeof args.side === 'string' ? args.side : undefined })
+      }
+      case 'trace':
+        return this.#simulator.record(args)
+      case 'skip':
+        return this.#simulator.skip(Number(args.seconds))
+      case 'key': {
+        const client = clients.get(player)
+        if (client === undefined) throw new Error(`o player ${player} não está no emulador: chame game_connect`)
+        return press(this.#simulator, client, String(args.key), args.ms === undefined || args.ms === null ? 80 : Number(args.ms))
       }
       case 'db_query': {
         const answer = database.query(String(args.sql))

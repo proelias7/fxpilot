@@ -346,7 +346,7 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 | Group | Tools |
 |---|---|
-| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `game_action`, `game_action_save`, `game_reply`, `coords_check` (emulator maps), `perf_check` (emulator) |
+| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `game_action`, `game_action_save`, `game_reply`, `coords_check` (emulator maps), `perf_check` (emulator), `game_trace` (emulator) |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
 | Interface | `ui_open` |
@@ -354,7 +354,9 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 `ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `game_connect` and `env_control` (client/all) already open it along with the game (`client.open_ui`); call `ui_open` when the user asks only to open fxpilot, or when `interface` came back as `failed`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
 
-`game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs. When the last step is `nui_click`, `nui_key` or `command`, it also waits up to `settle_ms` (default 1000, 0 turns it off) for the interface to react and returns it in `screen`: the new `nui_snapshot`, the interfaces that opened or closed, or a note that nothing changed. The standalone `nui_click` and `nui_key` do the same, so the agent does not need a second call to see the result.
+`game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs. When the last step is `nui_click`, `nui_key` or `command`, it also waits up to `settle_ms` (default 1000, 0 turns it off) for the interface to react and returns it in `screen`: the new `nui_snapshot`, the interfaces that opened or closed, or a note that nothing changed. The standalone `nui_click` and `nui_key` do the same, so the agent does not need a second call to see the result. Its steps also include `key` (a key as the player presses it, firing controls and `RegisterKeyMapping`; emulator), `look_at` (points the gameplay camera at a position or entity) and `skip` (moves the game clock and the scripts' `os.time` and `NOW()` up to 2 hours ahead, with every `Wait` running; emulator).
+
+`game_trace` records, in order, what goes between the scripts in the emulator: events with their sender and handlers (`handled: false` when nobody takes one), NUI messages and callbacks with their answers, queries with rows and errors, commands and state bags. It hooks nothing until `start` and nothing after `stop`. `game_run` with `trace: true` returns only what its steps caused.
 
 ## Emulator and Game modes
 
@@ -447,7 +449,7 @@ Type `/ai give me a rifle` in the game chat, or `ai give me a rifle` in F8. The 
 - Nothing is sent without a chosen conversation, and never to another one: if it closed, the game says so.
 - A request from the game is about the game session. It does not allow the agent to change files, the computer or the real database.
 
-The agent has ready actions in `game_action`: `teleport`, `heal`, `vehicle`, `weapon`, `item` and `money` (the last two for ox_inventory, qb/qbx, ESX and vRP). When your server does one of them differently, the agent saves it with `game_action_save` in `actions.json`, next to `fxpilot.toml`; you can edit that file. A saved action replaces the built-in one of the same name, and a saved `say` (args `{text}`) shows the answers in your own chat.
+The agent has ready actions in `game_action`: `teleport`, `heal`, `vehicle`, `weapon`, `clothes`, `model`, `object`, `clear`, `item` and `money` (the last two for ox_inventory, qb/qbx, ESX and vRP). When your server does one of them differently, the agent saves it with `game_action_save` in `actions.json`, next to `fxpilot.toml`; you can edit that file. A saved action replaces the built-in one of the same name, and a saved `say` (args `{text}`) shows the answers in your own chat.
 
 ## Testing multiplayer with a second player
 

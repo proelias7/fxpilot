@@ -76,6 +76,45 @@ struct RunArgs {
     /// Se o último passo for nui_click, nui_key ou command: quanto esperar (ms) a NUI reagir. A tela nova volta em
     /// `screen` no resultado do passo (snapshot, ou interfaces que abriram/fecharam, ou "nada mudou"). Padrão 1000; 0 desliga.
     settle_ms: Option<u64>,
+    /// Só no emulador: devolve em `trace` o que os passos causaram (eventos, NUI, queries, comandos, state bags), na ordem.
+    #[serde(default)]
+    trace: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum TraceAction {
+    Start,
+    Read,
+    Stop,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum TraceKind {
+    Event,
+    NuiMessage,
+    NuiCallback,
+    Query,
+    Command,
+    Statebag,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TraceArgs {
+    action: TraceAction,
+    /// Só o que esta resource manda ou trata; com ela, vêm também o início e a parada dela.
+    resource: Option<String>,
+    /// Só linhas com este texto no nome, nos argumentos, na resposta ou no erro.
+    contains: Option<String>,
+    kinds: Option<Vec<TraceKind>>,
+    /// Só o que envolve este player (o que é só do servidor continua).
+    #[schemars(with = "Option<Player>")]
+    player: Option<Player>,
+    /// Padrão 100.
+    limit: Option<u32>,
+    /// O `cursor` da leitura anterior: só o que veio depois.
+    since: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -399,10 +438,35 @@ impl Fxdev {
     }
 
     #[tool(
-        description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, go_to, wait_until, sleep, nui_click, nui_wait, nui_type, nui_key, nui_eval. Cada passo aceita `player` (1 a 4; no \"game\", 1 ou 2) no lugar do da chamada, para intercalar os players num lote. Devolve o resultado de cada passo, o estado final do player da chamada (`state`; os dos outros usados, em `state1` a `state4`) e os erros novos dos logs (server, client, nui; client2, nui2 do player 2, e assim por diante). Se o último passo for nui_click, nui_key ou command, ele já traz em `screen` a NUI do player daquele passo depois da reação: não chame nui_snapshot em seguida. Prefira esta tool a várias chamadas soltas."
+        description = "Executa vários passos no game numa única chamada e para no primeiro que falhar. Passos: lua, command, controls, key, go_to, look_at, wait_until, sleep, skip, nui_click, nui_wait, nui_type, nui_key, nui_eval. Cada passo aceita `player` (1 a 4; no \"game\", 1 ou 2) no lugar do da chamada, para intercalar os players num lote. Devolve o resultado de cada passo, o estado final do player da chamada (`state`; os dos outros usados, em `state1` a `state4`) e os erros novos dos logs (server, client, nui; client2, nui2 do player 2, e assim por diante). Se o último passo for nui_click, nui_key, command ou key, ele já traz em `screen` a NUI do player daquele passo depois da reação: não chame nui_snapshot em seguida. Prefira esta tool a várias chamadas soltas."
     )]
     async fn game_run(&self, Parameters(a): Parameters<RunArgs>) -> Result<CallToolResult, String> {
-        reply(self.on(a.env).run(a.player, &a.steps, a.settle_ms.unwrap_or(SETTLE_MS)).await)
+        let settle = a.settle_ms.unwrap_or(SETTLE_MS);
+        if !a.trace {
+            return reply(self.on(a.env).run(a.player, &a.steps, settle).await);
+        }
+        if a.env == Env::Game {
+            return Err("trace só existe no emulador (env \"sim\")".into());
+        }
+        let mark = self.sim.sim("trace", &json!({ "action": "mark" })).await.map_err(|e| format!("{e:#}"))?;
+        let result = self.sim.run(a.player, &a.steps, settle).await;
+        // Também quando um passo falha: é quando mais importa.
+        let trace = self.sim.sim("trace", &json!({ "action": "since", "mark": mark })).await;
+        reply(result.map(|mut out| {
+            out["trace"] = trace.unwrap_or_else(|e| json!({ "error": format!("{e:#}") }));
+            out
+        }))
+    }
+
+    #[tool(
+        description = "Só do emulador: grava, na ordem, o que passa entre os scripts, para achar a causa de um bug: eventos (client>server, server>client, locais), nui_message, nui_callback (com a resposta), query (SQL, parâmetros, linhas, erro), command e statebag, com `t` em ms do jogo, `from`/`to` (resource@player) e `handled: false` quando ninguém trata (nome errado). `start` limpa e começa; `read` devolve desde o começo (ou desde `since`); `stop` devolve e desliga. Guarda 2000 linhas e desliga sozinho após 10 min sem leitura. Para só o que alguns passos causam, use `trace: true` no game_run."
+    )]
+    async fn game_trace(&self, Parameters(a): Parameters<TraceArgs>) -> Result<CallToolResult, String> {
+        let args = json!({
+            "action": a.action, "resource": a.resource, "contains": a.contains, "kinds": a.kinds,
+            "player": a.player.map(Player::number), "limit": a.limit, "since": a.since,
+        });
+        reply(self.sim.sim("trace", &args).await)
     }
 
     #[tool(

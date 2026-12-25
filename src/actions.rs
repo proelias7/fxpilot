@@ -212,6 +212,107 @@ if ok == false then error(framework .. ' refused the money', 0) end
 return { framework = framework, account = account, amount = amount }
 "#;
 
+const CLOTHES: &str = r#"
+local slot, drawable, texture = math.tointeger(a.component), math.tointeger(a.drawable), math.tointeger(a.texture or 0)
+if not slot or not drawable or not texture then error('component, drawable and texture are whole numbers', 0) end
+local ped, limit = PlayerPedId(), a.prop and 7 or 11
+if slot < 0 or slot > limit then error((a.prop and 'prop' or 'component') .. ' goes from 0 to ' .. limit, 0) end
+local count = a.prop and GetNumberOfPedPropDrawableVariations(ped, slot) or GetNumberOfPedDrawableVariations(ped, slot)
+-- 1 é o que o emulador diz de um slot que nenhuma resource traz.
+if drawable >= count and count > 1 then error('drawable goes from 0 to ' .. (count - 1) .. ' on this slot', 0) end
+if a.prop then
+    if drawable < 0 then ClearPedProp(ped, slot) else SetPedPropIndex(ped, slot, drawable, texture, true) end
+    if GetPedPropIndex(ped, slot) ~= math.max(drawable, -1) then error('the game did not put the prop on', 0) end
+else
+    SetPedComponentVariation(ped, slot, drawable, texture, 0)
+    if GetPedDrawableVariation(ped, slot) ~= drawable or GetPedTextureVariation(ped, slot) ~= texture then error('the game did not dress it', 0) end
+end
+return { component = slot, drawable = drawable, texture = texture, prop = a.prop and true or nil, drawables = count > 1 and count or nil }
+"#;
+
+/// Comum a `model` e `object`: o modelo precisa existir e carregar.
+const LOADED: &str = r#"
+local function yes(value) return value and value ~= 0 end
+if type(a.model) ~= 'string' or a.model == '' then error('missing model', 0) end
+local hash = GetHashKey(a.model)
+if not yes(IsModelInCdimage(hash)) then error('unknown model: ' .. a.model, 0) end
+RequestModel(hash)
+local until_ = GetGameTimer() + 5000
+while not yes(HasModelLoaded(hash)) do
+    if GetGameTimer() > until_ then error('the model did not load: ' .. a.model, 0) end
+    Wait(0)
+end
+"#;
+
+const MODEL: &str = r#"
+if yes(IsModelAVehicle(hash)) then error(a.model .. ' is a vehicle: use the action vehicle', 0) end
+SetPlayerModel(PlayerId(), hash)
+Wait(0)
+SetModelAsNoLongerNeeded(hash)
+if GetEntityModel(PlayerPedId()) ~= hash then error('the player did not change: is ' .. a.model .. ' a ped model?', 0) end
+return { model = a.model }
+"#;
+
+/// No client: um prop criado no servidor muitas bases apagam.
+const OBJECT: &str = r#"
+local distance = (tonumber(a.distance) or 2) + 0.0
+local ped = PlayerPedId()
+local at = GetOffsetFromEntityInWorldCoords(ped, 0.0, distance, 0.0)
+local object = CreateObject(hash, at.x, at.y, at.z, true, true, false)
+SetModelAsNoLongerNeeded(hash)
+if not yes(object) or not yes(DoesEntityExist(object)) then error('the object was not created: ' .. a.model, 0) end
+SetEntityHeading(object, GetEntityHeading(ped))
+PlaceObjectOnGroundProperly(object)
+if a.frozen then FreezeEntityPosition(object, true) end
+local now = GetEntityCoords(object)
+return { handle = object, model = a.model, x = now.x, y = now.y, z = now.z }
+"#;
+
+const CLEAR: &str = r#"
+local function yes(value) return value and value ~= 0 end
+local radius = (tonumber(a.radius) or 30) + 0.0
+local me = PlayerPedId()
+local center, mine = GetEntityCoords(me), GetVehiclePedIsIn(me, false)
+local function driven(vehicle)
+    if vehicle == mine then return true end
+    for _, player in ipairs(GetActivePlayers()) do
+        if GetVehiclePedIsIn(GetPlayerPed(player), false) == vehicle then return true end
+    end
+    return false
+end
+local function held(entity)
+    local to = yes(IsEntityAttached(entity)) and GetEntityAttachedTo(entity) or 0
+    return to ~= 0 and (to == mine or yes(IsPedAPlayer(to)))
+end
+local function sweep(pool, keep)
+    local found = {}
+    for _, entity in ipairs(GetGamePool(pool)) do
+        if #(GetEntityCoords(entity) - center) <= radius and not keep(entity) then
+            NetworkRequestControlOfEntity(entity)
+            SetEntityAsMissionEntity(entity, true, true)
+            found[#found + 1] = entity
+            DeleteEntity(entity)
+        end
+    end
+    return found
+end
+local swept = {
+    vehicles = sweep('CVehicle', driven),
+    peds = sweep('CPed', function(ped) return ped == me or yes(IsPedAPlayer(ped)) end),
+    objects = sweep('CObject', held),
+}
+Wait(100)
+local out, left = {}, 0
+for kind, found in pairs(swept) do
+    out[kind] = 0
+    for _, entity in ipairs(found) do
+        if yes(DoesEntityExist(entity)) then left = left + 1 else out[kind] = out[kind] + 1 end
+    end
+end
+if left > 0 then out.left = left end
+return out
+"#;
+
 fn built_in() -> Vec<Action> {
     let action = |name: &str, side, description: &str, code: String| Action {
         name: name.into(),
@@ -222,6 +323,18 @@ fn built_in() -> Vec<Action> {
         check: "",
     };
     vec![
+        action(
+            "clear",
+            Side::Client,
+            "{radius?} Deletes vehicles, peds and objects around (30 m), keeping players and their vehicles.",
+            CLEAR.into(),
+        ),
+        action(
+            "clothes",
+            Side::Client,
+            "{component, drawable, texture?, prop?} Wears a clothing piece; with prop true, component is the prop slot and drawable -1 removes it.",
+            CLOTHES.into(),
+        ),
         action("heal", Side::Client, "{armour?} Full health and armour; revives a dead player.", HEAL.into()),
         action(
             "item",
@@ -229,7 +342,14 @@ fn built_in() -> Vec<Action> {
             "{item, amount?} Gives an item (ox_inventory, qb/qbx, esx, vRP). Take the name from the server's own item list: vRP accepts names that do not exist.",
             format!("{FRAMEWORK}{ITEM}"),
         ),
+        action("model", Side::Client, "{model} Changes the player ped model.", format!("{LOADED}{MODEL}")),
         action("money", Side::Server, "{amount, account?} Gives money; account is cash (default) or bank.", format!("{FRAMEWORK}{MONEY}")),
+        action(
+            "object",
+            Side::Client,
+            "{model, distance?, frozen?} Creates a prop on the ground in front of the player (2 m); returns its handle.",
+            format!("{LOADED}{OBJECT}"),
+        ),
         action("teleport", Side::Client, "{x?, y?, z?, heading?} Without x and y, goes to the map waypoint.", TELEPORT.into()),
         Action {
             check: VEHICLE_CHECK,
@@ -379,12 +499,13 @@ mod tests {
         let dir = temp("acoes");
         let actions = Actions::new(&dir);
         let names = |a: &Actions| a.list().unwrap().into_iter().map(|a| a.name).collect::<Vec<_>>();
-        assert_eq!(names(&actions), ["heal", "item", "money", "teleport", "vehicle", "weapon"]);
+        let built_in = ["clear", "clothes", "heal", "item", "model", "money", "object", "teleport", "vehicle", "weapon"];
+        assert_eq!(names(&actions), built_in);
         actions.save("item", saved("return 1")).unwrap();
         actions.save("colete", saved("return 2")).unwrap();
         let item = actions.get("item").unwrap().unwrap();
         assert_eq!((item.origin, item.code.as_str(), item.hint().as_str()), ("saved", "return 1", "item {item}"));
-        assert_eq!(actions.list().unwrap().len(), 7);
+        assert_eq!(actions.list().unwrap().len(), built_in.len() + 1);
         // Legível para a pessoa editar.
         assert!(std::fs::read_to_string(dir.join("actions.json")).unwrap().contains("\n  \"colete\""));
         actions.save("item", saved(" ")).unwrap();

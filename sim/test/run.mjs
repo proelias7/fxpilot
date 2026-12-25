@@ -2380,7 +2380,7 @@ await test('/ai chega à conversa escolhida, com quem pediu e onde, e a resposta
 })
 await test('game_action faz as ações embutidas', async () => {
   const listed = await call('game_action')
-  equal(listed.map(({ name, origin }) => `${name}:${origin}`), ['heal', 'item', 'money', 'teleport', 'vehicle', 'weapon'].map((name) => `${name}:built-in`))
+  equal(listed.map(({ name, origin }) => `${name}:${origin}`), ['clear', 'clothes', 'heal', 'item', 'model', 'money', 'object', 'teleport', 'vehicle', 'weapon'].map((name) => `${name}:built-in`))
   const act = async (action, args, player = 1) => (await call('game_action', { action, args, player })).result
   equal(await act('teleport', { x: 300, y: 400, z: 31, heading: 180 }), { x: 300, y: 400, z: 31 })
   await lua('SetEntityHealth(PlayerPedId(), 0) Wait(100)')
@@ -2450,6 +2450,166 @@ await test('/ai para uma conversa com o plugin antigo diz para atualizá-lo', as
 listening = false
 second?.close()
 page?.close()
+// O rastro, os passos novos e as ações: num emulador novo, com uma resource que o server.cfg não sobe.
+const route = async (name, body = {}) =>
+  (await fetch(`http://127.0.0.1:30940/sim/${name}`, { method: 'POST', headers: { 'x-agent-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }, body: JSON.stringify(body) })).json()
+const hooked = () => route('trace', { action: 'status' })
+const trace = (action, more = {}) => call('game_trace', { action, ...more })
+const refused = (tool, args) => call(tool, args).then(() => '', (error) => error.message)
+const must = (condition, value) => {
+  if (!condition) throw new Error(JSON.stringify(value))
+}
+/** Um exemplo real de saída, para quem lê o teste. */
+const show = (name, value) => process.env.SIM_SHOW && console.log(`--- ${name}\n${JSON.stringify(value)}`)
+/** Espera o que a última chamada causou chegar. */
+const arrived = () => pause(600)
+
+await test('rastro: desligado, nenhum hook está ligado', async () => {
+  await call('env_control', { target: 'sim', action: 'restart' })
+  await call('game_connect')
+  await call('server_command', { command: 'ensure rastro' })
+  equal(await hooked(), { recording: false, hooks: [] })
+  must((await refused('game_trace', { action: 'read' })).includes('start'), 'read sem start')
+})
+await test('rastro: grava em ordem o que passa entre os scripts, com quem, para quem e a resposta', async () => {
+  await trace('start')
+  equal(await hooked(), { recording: true, hooks: ['events', 'statebags', 'commands', 'queries', 'database'] })
+  await run({ do: 'command', command: 'rastro' })
+  await arrived()
+  const got = await trace('read')
+  show('read', got)
+  const brief = got.lines.map(({ kind, way, name }) => [kind, way, name].filter(Boolean).join(' '))
+  const order = ['command client rastro', 'event client>server rastro:pedir', 'query SELECT saldo FROM contas WHERE nome = ?', 'statebag server player:1 rastro', 'event local server rastro:local', 'event server>client rastro:resposta', 'nui_message resposta', 'nui_callback visto']
+  let at = 0
+  for (const line of brief) if (line.startsWith(order[at] ?? '\0')) at++
+  must(at === order.length, brief)
+  const line = (name) => got.lines.find((each) => each.name.startsWith(name))
+  const sent = line('rastro:pedir')
+  equal([sent.args, sent.from, sent.to, sent.handled], [[7, { nome: 'caixa' }], 'rastro@1', 'rastro', undefined])
+  // Um evento de rede é uma linha só.
+  equal(got.lines.filter(({ name }) => name === 'rastro:pedir' || name === 'rastro:resposta').length, 2)
+  const query = line('SELECT saldo')
+  equal([query.args, query.from, query.rows, typeof query.ms], [['Agente'], 'rastro', 1, 'number'])
+  must(line('SELECT coluna_que_falta').error.includes('coluna_que_falta'), got.lines)
+  equal([line('rastro:resposta').from, line('rastro:resposta').to], ['rastro', 'rastro@1'])
+  const callback = line('visto')
+  equal([callback.to, callback.args, callback.reply.ok, typeof callback.ms], ['rastro@1', { saldo: 500 }, true, 'number'])
+  must(!brief.some((each) => /__|agent_bridge|ResourceStart/.test(each)), brief)
+})
+await test('rastro: nome errado vem com handled false, repetidas juntam, o grande é cortado e os filtros filtram', async () => {
+  const { cursor } = await trace('read')
+  await run({ do: 'command', command: 'rastro_errado' })
+  await arrived()
+  const got = await trace('read', { since: cursor })
+  show('errado', got)
+  const line = (name) => got.lines.find((each) => each.name === name)
+  equal([line('rastro:pdeir').handled, line('rastro:loca').handled, line('rastro:repetido').times], [false, false, 5])
+  must(line('rastro:grande').args.includes('…(+') && line('rastro:grande').args.length < 320, line('rastro:grande'))
+  equal((await trace('read', { contains: 'PDEIR' })).lines.map(({ name }) => name), ['rastro:pdeir'])
+  equal((await trace('read', { kinds: ['query'], resource: 'rastro' })).lines.length, 2)
+  const page = await trace('read', { limit: 2 })
+  equal([page.lines.length, page.omitted > 0], [2, true])
+  equal((await trace('read', { since: page.cursor, limit: 1000 })).lines.length, page.omitted)
+})
+await test('rastro: player que entra e resource que reinicia contam, e stop desliga tudo', async () => {
+  await trace('start', { resource: 'rastro' })
+  await call('server_command', { command: 'restart rastro' })
+  await call('game_connect', { player: 2 })
+  await call('game_run', { player: 2, steps: [{ do: 'command', command: 'rastro' }] })
+  await arrived()
+  const got = await trace('read', { limit: 500 })
+  must(got.lines.some(({ name }) => name === 'onServerResourceStop') && got.lines.some(({ name, from }) => name === 'rastro:pedir' && from === 'rastro@2'), got.lines.map(({ name, from }) => `${name} ${from}`))
+  must(!got.lines.some(({ name, args }) => /ResourceStart$/.test(name) && args[0] !== 'rastro'), got.lines)
+  must((await trace('read', { player: 1, limit: 500 })).lines.every(({ from }) => !from?.endsWith('@2')), 'filtro de player')
+  const stopped = await trace('stop')
+  equal([stopped.running, await hooked()], [false, { recording: false, hooks: [] }])
+  await call('game_disconnect', { player: 2 }).catch(() => {})
+  await route('disconnect', { player: 2 })
+})
+await test('rastro: trace no game_run devolve só o que os passos causaram, também quando um falha', async () => {
+  const ran = await call('game_run', { trace: true, steps: [{ do: 'command', command: 'rastro' }] })
+  show('game_run trace', ran.trace)
+  must(ran.ok && ran.trace.lines.some(({ name }) => name === 'rastro:pedir') && ran.trace.lines.length <= 60, ran.trace)
+  equal(await hooked(), { recording: false, hooks: [] })
+  const failed = await call('game_run', { trace: true, steps: [{ do: 'lua', code: "TriggerEvent('rastro:antes') error('quebrou')" }] })
+  must(!failed.ok && failed.trace.lines.some(({ name, handled }) => name === 'rastro:antes' && handled === false), failed)
+  // Com uma gravação já ligada, ela continua com tudo.
+  await trace('start')
+  await call('game_run', { trace: true, steps: [{ do: 'command', command: 'rastro' }] })
+  must((await trace('stop')).lines.some(({ name }) => name === 'rastro:pedir'), 'a gravação ligada perdeu linhas')
+  must((await refused('game_run', { env: 'game', trace: true, steps: [{ do: 'sleep', ms: 1 }] })).includes('emulador'), 'env game')
+})
+await test('rastro: key aperta controles e RegisterKeyMapping, e com a NUI focada o jogo não recebe', async () => {
+  await run({ do: 'command', command: 'rastro_controle' }, { do: 'key', key: 'E' })
+  const pressed = await run({ do: 'key', key: 'F6' })
+  show('key', pressed)
+  const counted = async () => (await run({ do: 'command', command: 'rastro_conta' }, { do: 'lua', code: 'return LocalPlayer.state.rastro_teclas' })).result
+  equal(await counted(), [1, 1])
+  await run({ do: 'command', command: 'rastro_abrir' })
+  equal((await run({ do: 'key', key: 'Escape' })).ok, true)
+  const blocked = await call('game_run', { steps: [{ do: 'key', key: 'F6' }] })
+  must(!blocked.ok && blocked.steps[0].result.error.includes('nui_key Escape'), blocked)
+  must(!(await call('game_run', { steps: [{ do: 'key', key: 'BANANA' }] })).ok, 'tecla inexistente')
+  // A tecla não passou para o jogo.
+  await call('server_command', { command: 'restart rastro' })
+  equal((await counted())[1], 0)
+})
+await test('rastro: look_at põe a mira no ponto', async () => {
+  await lua('SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) SetEntityHeading(PlayerPedId(), 0.0) Wait(100)')
+  const aimed = async (x, y, z) =>
+    lua(`local c, r, t = GetGameplayCamCoord(), GetGameplayCamRot(2), vector3(${x}, ${y}, ${z})
+      local f = vector3(-math.sin(math.rad(r.z)) * math.cos(math.rad(r.x)), math.cos(math.rad(r.z)) * math.cos(math.rad(r.x)), math.sin(math.rad(r.x)))
+      local d = t - c return math.deg(math.acos((f.x * d.x + f.y * d.y + f.z * d.z) / #d))`)
+  for (const [x, y, z] of [[20.0, 10.0, 30.0], [8.0, 2.0, 29.0]]) {
+    const result = await run({ do: 'look_at', x, y, z })
+    show('look_at', result)
+    const off = await aimed(x, y, z)
+    must(result.ok && result.errorDeg <= 3 && off <= 3, { result, off })
+  }
+  const up = await call('game_run', { steps: [{ do: 'look_at', x: 10.0, y: 11.0, z: 200.0, timeout_ms: 800 }] })
+  must(!up.ok && up.steps[0].result.errorDeg > 3, up.steps[0])
+  must(!(await call('game_run', { steps: [{ do: 'look_at', x: 1.0 }] })).ok, 'faltou y e z')
+})
+await test('rastro: skip anda o relógio do jogo e o de parede dos scripts, com os timers rodando', async () => {
+  await lua("salarios = 0 CreateThread(function() while salarios < 60 do Wait(60000) salarios = salarios + 1 end end)", { side: 'server' })
+  const clock = async () => ({
+    server: await lua('return os.time()', { side: 'server' }),
+    client: await lua('return GetCloudTimeAsInt()'),
+    sql: (await call('db_query', { sql: 'SELECT UNIX_TIMESTAMP() AS t' })).rows[0].t,
+  })
+  const before = await clock()
+  const result = await run({ do: 'skip', seconds: 3600 })
+  show('skip', result)
+  const after = await clock()
+  must(result.skipped_s === 3600 && result.real_ms < 60000 && result.stopped === undefined, result)
+  for (const side of ['server', 'client']) must(after[side] - before[side] >= 3600 && after[side] - before[side] < 3600 + result.real_ms / 1000 + 10, { before, after })
+  must((await lua('return salarios', { side: 'server' })) >= 59, 'o Wait não rodou')
+  must(!(await call('game_run', { steps: [{ do: 'skip', seconds: 9000 }] })).ok, 'acima do máximo')
+})
+await test('rastro: as ações vestem, trocam o modelo, criam um prop e limpam em volta', async () => {
+  const act = async (action, args = {}) => (await call('game_action', { action, args })).result
+  const worn = await act('clothes', { component: 11, drawable: 4, texture: 1 })
+  show('clothes', worn)
+  equal(await lua('return { GetPedDrawableVariation(PlayerPedId(), 11), GetPedTextureVariation(PlayerPedId(), 11) }'), [4, 1])
+  await act('clothes', { component: 0, drawable: 2, prop: true })
+  equal(await lua('return GetPedPropIndex(PlayerPedId(), 0)'), 2)
+  must((await refused('game_action', { action: 'clothes', args: { component: 40, drawable: 1 } })).includes('0 to 11'), 'faixa')
+  const model = await act('model', { model: 'a_m_y_business_01' })
+  show('model', model)
+  equal(await lua("return GetEntityModel(PlayerPedId()) == GetHashKey('a_m_y_business_01')"), true)
+  await act('model', { model: 'mp_m_freemode_01' })
+  must((await refused('game_action', { action: 'model', args: { model: 'kuruma' } })).includes('vehicle'), 'modelo de veículo')
+  await act('clear', { radius: 100 })
+  const object = await act('object', { model: 'prop_bench_01a', distance: 3, frozen: true })
+  show('object', object)
+  equal(await lua(`return { DoesEntityExist(${object.handle}), IsEntityPositionFrozen(${object.handle}) }`), [1, 1])
+  must((await run({ do: 'look_at', entity: object.handle })).errorDeg <= 3, object)
+  await lua("RequestModel('kuruma') while not HasModelLoaded('kuruma') do Wait(0) end local p = GetEntityCoords(PlayerPedId()) CreateVehicle('kuruma', p.x + 4.0, p.y, p.z, 0.0, true, false) RequestModel('a_m_y_business_01') while not HasModelLoaded('a_m_y_business_01') do Wait(0) end CreatePed(4, 'a_m_y_business_01', p.x - 3.0, p.y, p.z, 0.0, true, false)")
+  const swept = await act('clear')
+  show('clear', swept)
+  equal([swept.vehicles, swept.peds, swept.objects, swept.left], [1, 1, 1, undefined])
+  equal(await lua('return { DoesEntityExist(PlayerPedId()) }'), [1])
+})
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
 await test('o player 2 tem um personagem pronto, que volta com o que mudou nele, e some numa conta nova', async () => {
   const people = async () => (await call('db_query', { sql: 'SELECT id, name, name2, bank FROM characters ORDER BY id' })).rows.map(({ id, name, name2, bank }) => [id, name, name2, bank])

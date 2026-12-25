@@ -134,7 +134,12 @@ impl Bridge {
     /// Pedido ao próprio simulador (conectar player, banco, log do client), fora de qualquer resource.
     pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
         // Entrar carrega todas as resources no client: num servidor grande passa do prazo comum.
-        let timeout = if route == "connect" { Duration::from_secs(90) } else { TIMEOUT };
+        // Adiantar o relógio tem o prazo dele, de 60 s.
+        let timeout = match route {
+            "connect" => Duration::from_secs(90),
+            "skip" => Duration::from_secs(75),
+            _ => TIMEOUT,
+        };
         self.send(&format!("sim/{route}"), body, timeout).await.map_err(|e| self.refused(route, e))
     }
 
