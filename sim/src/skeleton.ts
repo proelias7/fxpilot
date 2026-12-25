@@ -55,9 +55,19 @@ const ROOT: Vec = [0, 0.0071, -0.0187]
 
 /** Os ossos que o boneco tem, na ordem em que a pose os leva: a mesma de `BONE`, em sim/src/page/figure.js. */
 export const POSED: readonly number[] = SKELETON.map(([bone]) => bone)
+/** Os três ossos de cada dedo, do polegar ao mínimo, da mão esquerda e da direita. O boneco não os tem: só o corpo de verdade. */
+const FINGERS: readonly number[] = [
+  26610, 4089, 4090, 26611, 4169, 4170, 26612, 4185, 4186, 26613, 4137, 4138, 26614, 4153, 4154,
+  58866, 64016, 64017, 58867, 64096, 64097, 58868, 64112, 64113, 58869, 64064, 64065, 58870, 64080, 64081,
+]
+/** Os ossos que se leem de um clipe. */
+export const TRACKED: readonly number[] = [...POSED, ...FINGERS]
+/** Quem leva cada um de `TRACKED` que é de um dedo, na mesma ordem: a mão, ou o osso antes dele. */
+const LED = FINGERS.map((_, i) => (i % 3 === 0 ? POSED.indexOf(i < 15 ? 18905 : 57005) : POSED.length + i - 1))
 /** Os ossos que um clipe só da parte de cima move. */
 const UPPER = new Set<number>()
 for (const [bone, parent] of SKELETON) if (bone === 23553 || UPPER.has(parent!)) UPPER.add(bone)
+for (const bone of FINGERS) UPPER.add(bone)
 
 const times = ([ax, ay, az, aw]: Turn, [bx, by, bz, bw]: Turn): Turn => [
   aw * bx + ax * bw + ay * bz - az * by,
@@ -134,6 +144,8 @@ export interface Rest {
   readonly parents: readonly number[]
   readonly turns: readonly number[]
   readonly places: readonly number[]
+  /** Os dedos (FINGERS), se o esqueleto é o do próprio ped: quem leva cada um, onde ele fica no modelo, e nele o giro de quem o leva e o dele nos eixos desse. */
+  readonly fingers?: { readonly parents: readonly number[]; readonly places: readonly number[]; readonly binds: readonly number[]; readonly turns: readonly number[] }
 }
 
 /** O corpo de um ped como os modelos das roupas o trazem; sem o esqueleto do ped, o de quase todos os do jogo. */
@@ -147,7 +159,17 @@ export function restOf(bones: readonly Bone[] = []): Rest {
     bind.set(bone, above === undefined ? { turn, place } : { turn: unit(times(above.turn, turn)), place: plus(above.place, turned(above.turn, place)) })
   }
   const round = (value: number) => Math.round(value * 1e5) / 1e5
+  const fingers = whole && FINGERS.every((bone) => own.has(bone)) ? { parents: LED, places: [] as number[], binds: [] as number[], turns: [] as number[] } : undefined
+  if (fingers !== undefined) for (const [i, bone] of FINGERS.entries()) {
+    const [above, { turn, place }] = [bind.get(TRACKED[LED[i]!]!)!, own.get(bone)!]
+    const at = plus(above.place, turned(above.turn, place))
+    bind.set(bone, { turn: unit(times(above.turn, turn)), place: at })
+    fingers.places.push(...at.map(round))
+    fingers.binds.push(...above.turn.map(round))
+    fingers.turns.push(...turn.map(round))
+  }
   return {
+    ...(fingers && { fingers }),
     parents: SKELETON.map(([, parent]) => (parent === undefined ? -1 : POSED.indexOf(parent))),
     turns: SKELETON.flatMap(([bone]) => times(REST.get(bone)!.turn, back(bind.get(bone)!.turn)).map(round)),
     places: SKELETON.flatMap(([bone]) => bind.get(bone)!.place.map(round)),
@@ -159,8 +181,10 @@ export function standing({ parents, turns, places }: Rest): (bone: number, point
   const vec = (list: readonly number[], bone: number) => list.slice(bone * 3, bone * 3 + 3) as unknown as Vec
   const turnOf = (bone: number) => ([14201, 52301].includes(POSED[bone]!) ? FACING : (turns.slice(bone * 4, bone * 4 + 4) as unknown as Turn))
   const spots: Vec[] = []
+  // Um dedo vai com a mão dele.
+  const led = (bone: number) => (bone < parents.length ? bone : POSED.indexOf(bone - parents.length < 15 ? 18905 : 57005))
   parents.forEach((above, bone) => spots.push(above < 0 ? vec(places, bone) : plus(spots[above]!, turned(turnOf(above), minus(vec(places, bone), vec(places, above))))))
-  return (bone, point) => plus(spots[bone]!, turned(turnOf(bone), minus(point, vec(places, bone))))
+  return (bone, point) => plus(spots[led(bone)]!, turned(turnOf(led(bone)), minus(point, vec(places, led(bone)))))
 }
 
 /** Os ossos do esqueleto dos peds do jogo, na ordem em que as peças de roupa os citam, e quem leva cada um. */
@@ -169,11 +193,11 @@ const ABOVE = '-1 0 1 2 3 4 4 4 4 8 3 2 2 2 1 14 15 16 16 16 16 20 15 14 14 14 1
 /** Os que o jogo mexe por conta própria, e que aqui vão com a coxa: sem isso a calça ficaria para trás na virilha. */
 const THIGHS: Readonly<Record<number, number>> = { 23639: 58271, 16562: 58271, 39785: 58271, 6442: 51826, 49473: 51826, 34545: 51826 }
 
-/** De cada osso de um esqueleto, qual de `POSED` o leva: os dedos vão com a mão, e o rosto, com a cabeça. */
-export function carriersOf(bones: readonly Pick<Bone, 'tag' | 'parent'>[] = NUMBERED.map((tag, i) => ({ tag, parent: ABOVE[i]! }))): number[] {
+/** De cada osso de um esqueleto, qual de `moved` o leva: o rosto vai com a cabeça, e os dedos, com a mão se não estão entre eles. */
+export function carriersOf(bones: readonly Pick<Bone, 'tag' | 'parent'>[] = NUMBERED.map((tag, i) => ({ tag, parent: ABOVE[i]! })), moved: readonly number[] = POSED): number[] {
   const carriers: number[] = []
   for (const { tag, parent } of bones) {
-    const own = POSED.indexOf(THIGHS[tag] ?? tag)
+    const own = moved.indexOf(THIGHS[tag] ?? tag)
     // Quem leva um osso vem sempre antes dele.
     carriers.push(own >= 0 ? own : (carriers[parent] ?? 0))
   }
@@ -199,6 +223,8 @@ export interface Pose {
   readonly whole: boolean
   /** Quanto da pose aparece, de 0 a 1. */
   readonly weight: number
+  /** O giro de cada osso dos dedos (FINGERS) nos eixos de quem o leva, 4 números, ou null se nenhum clipe o move; sem valor se não move nenhum. */
+  readonly fingers?: readonly (readonly number[] | null)[]
 }
 
 /** O valor de uma trilha num quadro dela, ou entre dois. */
@@ -229,11 +255,11 @@ export function poseOf(playing: readonly Playing[]): Pose | undefined {
       const frame = frameOf(layer, seconds)
       for (const track of layer.tracks) {
         if (upper && !UPPER.has(track.bone)) continue
-        if (track.kind === TURN && REST.has(track.bone)) {
+        if (track.kind === TURN && (REST.has(track.bone) || FINGERS.includes(track.bone))) {
           const turn = sample(track, 4, frame) as unknown as Turn
           const under = locals.get(track.bone)
           locals.set(track.bone, under === undefined ? turn : toward(under, turn, own))
-          moved = true
+          moved ||= REST.has(track.bone)
         } else if (track.kind === PLACE && track.bone === 0) root = minus(sample(track, 3, frame) as unknown as Vec, ROOT)
       }
     }
@@ -255,7 +281,8 @@ export function poseOf(playing: readonly Playing[]): Pose | undefined {
     const change = unit(times(turn, back(rest)))
     parts.push(...change, ...minus(place, turned(change, jointOf(bone))))
   }
-  return { parts: parts.map((value) => Math.round(value * 1e4) / 1e4), whole, weight: Math.round(weight * 100) / 100 }
+  const fingers = FINGERS.map((bone) => locals.get(bone)?.map((value) => Math.round(value * 1e3) / 1e3) ?? null)
+  return { parts: parts.map((value) => Math.round(value * 1e4) / 1e4), whole, weight: Math.round(weight * 100) / 100, ...(fingers.some((turn) => turn !== null) && { fingers }) }
 }
 
 /** Onde fica o osso `bone` no ped, e para onde estão virados os eixos dele, na pose ou em pé. */

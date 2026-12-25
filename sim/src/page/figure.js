@@ -150,6 +150,7 @@ function carried({ parts }, bone, [a, b, h]) {
 const times = ([ax, ay, az, aw], [bx, by, bz, bw]) => [
   aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz,
 ]
+const back = ([x, y, z, w]) => [-x, -y, -z, w]
 const steady = (turn) => {
   const length = Math.hypot(...turn) || 1
   return turn.map((n) => n / length)
@@ -211,6 +212,25 @@ function bodyOf(actor, swing, { parents, turns, places }, held) {
   return { changes, skins, spots, at }
 }
 
+/** Junta aos ossos do corpo os dos dedos, que só um clipe move; sem ele, vão com a mão como estão no modelo. */
+function addFingers({ pose }, { fingers }, skins, spots, at) {
+  if (fingers === undefined) return
+  const [body, four] = [skins.length, (list, i) => list.slice(i * 4, i * 4 + 4)]
+  const spotOf = (bone) => (bone < body ? at(bone) : fingers.places.slice((bone - body) * 3, (bone - body) * 3 + 3))
+  fingers.parents.forEach((above, i) => {
+    const own = pose?.fingers?.[i]
+    let skin = skins[above]
+    if (own) {
+      const [bind, rest] = [four(fingers.binds, i), four(fingers.turns, i)]
+      const side = own.reduce((sum, n, k) => sum + n * rest[k], 0) < 0 ? -1 : 1
+      const turn = pose.weight === 1 ? own : steady(rest.map((n, k) => n * (1 - pose.weight) + own[k] * side * pose.weight))
+      skin = times(times(times(skin, bind), times(turn, back(rest))), back(bind))
+    }
+    spots.push(plus(spots[above], spun(skins[above], minus(spotOf(body + i), spotOf(above)))))
+    skins.push(steady(skin))
+  })
+}
+
 /** Do que é o corpo do boneco, o que as peças de verdade tomam o lugar: por componente (SLOTS, em sim/src/clothes.ts). */
 const [HEAD, ARMS, TROUSERS, SHOES, SHIRT, TOP] = [0, 3, 4, 6, 8, 11]
 
@@ -245,10 +265,13 @@ export function wornFigure(actor, pieces) {
   const { changes, skins, spots, at } = bodyOf(actor, swing, rest, held !== undefined)
   // Um salto alto desce além do chão: o jogo ergue quem o calça.
   const lift = actor.dead ? 0 : Math.max(0, -0.995 - (pieces.find(({ slot }) => slot === SHOES) ?? pieces.find(({ slot }) => slot === TROUSERS))?.sole || 0)
+  const joints = [...skins.keys()].map(at)
+  addFingers(actor, rest, skins, spots, at)
+  joints.push(...(rest.fingers === undefined ? [] : rest.fingers.parents.map((_, i) => rest.fingers.places.slice(i * 3, i * 3 + 3))))
   const bones = new Float32Array(skins.length * 12)
   skins.forEach((skin, bone) => {
     const [x, y, z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((axis) => spun(skin, axis))
-    const from = spun(skin, at(bone))
+    const from = spun(skin, joints[bone])
     for (let row = 0; row < 3; row++) bones.set([x[row], y[row], z[row], spots[bone][row] - from[row] + (row === 2 ? lift : 0)], bone * 12 + row * 4)
   })
   /** Leva um ponto do boneco em pé para onde os ossos do corpo o põem. */

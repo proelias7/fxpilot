@@ -35,7 +35,7 @@ void main() {
   at = uv;
 }`
 /** Uma peça de roupa: cada ponto vai com até quatro ossos, uma matriz de 3 linhas por osso (figure.js). */
-const CARRIED = 23
+const CARRIED = 53
 const WORN = `#version 300 es
 layout(location = 0) in vec3 point;
 layout(location = 1) in vec2 uv;
@@ -652,7 +652,7 @@ function drawWorn(list, camera, glass) {
   }
   gl.useProgram(dresser.program)
   look(dresser.uniforms)
-  for (const ped of list) {
+  const dressed = (ped) => {
     plain(dresser.uniforms, ped.alpha)
     stand(dresser.uniforms, ped)
     gl.uniform4fv(dresser.uniforms.bones, ped.figure.bones)
@@ -670,6 +670,19 @@ function drawWorn(list, camera, glass) {
       gl.bindVertexArray(array)
       gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0)
     }
+  }
+  for (const ped of list) {
+    if (glass && ped.alpha < 1) {
+      // De quem está transparente só se vê o que está na frente: sem isto, apareceria a boca por dentro da cabeça.
+      gl.colorMask(false, false, false, false)
+      gl.depthMask(true)
+      dressed(ped)
+      gl.colorMask(true, true, true, true)
+      gl.depthMask(false)
+      gl.depthFunc(gl.LEQUAL)
+    }
+    dressed(ped)
+    gl.depthFunc(gl.LESS)
   }
   gl.useProgram(program)
 }
