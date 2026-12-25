@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Fps, Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, getUsage, inTauri, joinSim, setMeter, setSimView, undockScreen } from "./api";
+import { Fps, Player, Rect, SimScreen, SimView, Usage, dockScreen, getSimScreen, getUsage, inTauri, joinSim, measureSim, setSimView, undockScreen } from "./api";
 import AskBar from "./Ask";
 import { Icon, Tool } from "./Icon";
 import { latest } from "./latest";
@@ -158,13 +158,18 @@ export default function SimSlot({ player, up, entering, first, players, expanded
     if (hosted !== null) void setSimView(player, { textures }).catch(() => {});
   }, [hosted, player, textures]);
 
-  // O medidor por cima da tela. A CPU e a RAM são do fxpilot inteiro: só a primeira tela as mostra, e as outras, o FPS delas.
+  // O medidor da barra. A CPU e a RAM são do fxpilot inteiro: só a primeira tela as mostra, e as outras, o FPS delas.
+  const [usage, setUsage] = useState<Usage | null>(null);
   useEffect(() => {
-    if (!inTauri || hosted === null) return;
+    if (hosted === null) return;
     let live = true;
     let timer = 0;
     const tick = async () => {
-      if (!document.hidden) await setMeter(player, first ? await getUsage().catch(() => ({})) : {}).catch(() => {});
+      if (!document.hidden) {
+        void measureSim(player).catch(() => {});
+        const now = first && inTauri ? await getUsage().catch(() => null) : null;
+        if (live) setUsage(now);
+      }
       if (live) timer = window.setTimeout(tick, 2000);
     };
     void tick();
@@ -173,6 +178,19 @@ export default function SimSlot({ player, up, entering, first, players, expanded
       clearTimeout(timer);
     };
   }, [hosted, player, first]);
+
+  const mouse = screen?.mouse ?? "free";
+  // O clique tirou o teclado da tela, e sem ele o Windows não prende o mouse nela.
+  const control = async () => {
+    const on = mouse === "free";
+    try {
+      if (on && inTauri && hosted !== null) await dockScreen(player, hosted, rectOf(areaRef.current!), true);
+      // Na câmera livre o mouse é dela: pedir a do player a desfaria.
+      await setSimView(player, on ? { ...(!free && { follow: true }), control: true } : { control: false });
+    } catch (e) {
+      onNotice(String((e as Error).message ?? e), true);
+    }
+  };
 
   // F8 fora da tela (na lateral, nos logs) abre o console do primeiro jogador do palco e leva o teclado para ele.
   useEffect(() => {
@@ -217,13 +235,47 @@ export default function SimSlot({ player, up, entering, first, players, expanded
             )}
             {screen && !screen.loading && (
               <>
-                <Coords screen={screen} onNotice={onNotice} />
                 {playing && (
                   <span className="sim-keys" role="img" aria-label="Keyboard on" title="Keyboard on: what you type goes to this player. F8 opens the console">
                     <Icon name="keyboard" />
                   </span>
                 )}
+                <Coords screen={screen} onNotice={onNotice} />
               </>
+            )}
+            {screen && hosted !== null && (
+              <span className="vitals" role="group" aria-label={`Control and usage of player ${player}`}>
+                {!screen.loading && (
+                  <Tool
+                    label="Control"
+                    hint={
+                      mouse === "waiting"
+                        ? `your mouse goes back to ${free ? "the free camera when the screen can take it" : "the player when the interface closes"}. Click to keep it free`
+                        : `gives your mouse to ${free ? "the free camera: moving it looks around" : "the player: moving it turns the camera"}. Left Ctrl+Alt takes it back`
+                    }
+                    pressed={mouse !== "free"}
+                    onClick={control}
+                  >
+                    <Icon name="game" />
+                  </Tool>
+                )}
+                {mouse === "held" && <kbd title="Left Ctrl+Alt gives the mouse back">Ctrl+Alt</kbd>}
+                {screen.fps !== undefined && (
+                  <span className="vital" title="Frames per second of this player's screen">
+                    <b>FPS</b> {screen.fps}
+                  </span>
+                )}
+                {usage?.cpu != null && (
+                  <span className="vital" data-whole="" title="CPU that the whole fxpilot uses">
+                    <b>CPU</b> {Math.round(usage.cpu)}%
+                  </span>
+                )}
+                {usage && (
+                  <span className="vital" data-whole="" title="Memory that the whole fxpilot uses">
+                    <b>RAM</b> {(usage.memory_mb / 1024).toFixed(1)} GB
+                  </span>
+                )}
+              </span>
             )}
             <span className="sim-tools">
               {expanded && players.length > 1 && (
@@ -237,7 +289,7 @@ export default function SimSlot({ player, up, entering, first, players, expanded
               )}
               {screen && (
                 <span className="seg" role="group" aria-label="View">
-                  <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, or press the Control icon on the screen to give your mouse to the player, until Ctrl+Alt. Scroll to move closer, up to first person (V also changes the camera)" pressed={follow && !free} onClick={() => choose({ follow: true })}>
+                  <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, or press Control to give your mouse to the player, until Ctrl+Alt. Scroll to move closer, up to first person (V also changes the camera)" pressed={follow && !free} onClick={() => choose({ follow: true })}>
                     <Icon name="camera" />
                   </Tool>
                   <Tool

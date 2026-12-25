@@ -1,6 +1,6 @@
 import { ReactNode } from "react";
 
-// Traço de 1.3 numa grade de 16, como os ícones por cima do game (GameActions.tsx).
+// Traço de 1.3 numa grade de 16.
 const ICONS = {
   start: <path d="M5 3.5v9l7.5-4.5z" fill="currentColor" />,
   pause: <path d="M4.5 3.5h2.4v9H4.5zM9.1 3.5h2.4v9H9.1z" fill="currentColor" />,
