@@ -1145,7 +1145,29 @@ await test('o que uma resource traz só entra no jogo com ela iniciada, e sai qu
   equal(await colors('pacote-carro', spot), ['vermelho'])
   await lua('SetVehicleCustomPrimaryColour(_G.Carrinho, 0, 0, 255) Wait(200)')
   equal(await colors('pacote-carro-azul', spot), ['azul'])
-  await lua('DeleteEntity(_G.Carrinho)')
+  // O que sai de vista sai da memória um minuto depois, mesmo que caiba; o que está à vista fica, com a tela parada também.
+  const minute = () => page.evaluate('(() => { const now = performance.now.bind(performance); performance.now = () => now() + 61000 })()')
+  const kept = async () => {
+    const models = await held()
+    return ['caixote', 'tapume', 'carrinho'].map((name) => models.some((model) => model.startsWith(`${joaat(name)}-`)))
+  }
+  const settle = async (wanted) => {
+    for (let i = 0; i < 60 && (await kept()).join() !== wanted.join(); i++) await pause(250)
+    equal(await kept(), wanted)
+  }
+  const looking = setInterval(() => api('/sim/screen?player=1'), 1000)
+  await api('/sim/screen?player=1')
+  await pause(500)
+  await lua('DeleteEntity(_G.Carrinho) Wait(500)')
+  equal(await kept(), [true, true, true])
+  await minute()
+  await settle([true, true, false])
+  // Sem ninguém olhando nada está à vista, e a próxima captura traz tudo de volta.
+  clearInterval(looking)
+  await pause(9000)
+  await minute()
+  await settle([false, false, false])
+  equal(await colors('pacote-de-volta-a-tela', ...points), ['vermelho', 'azul'])
   await call('server_command', { command: 'stop pacote' })
   await lua('Wait(500)')
   await out('pacote-parado-de-novo')

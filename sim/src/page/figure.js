@@ -247,12 +247,6 @@ function shows({ kind }, segment, slots, sleeves, topless) {
   return segment === 0 ? !chest : segment < 3 ? sleeves[0] < segment * 0.5 - 0.25 : sleeves[1] < (segment - 2) * 0.5 - 0.25
 }
 
-/** A cor, de 0 a 1, de uma peça que só empresta a forma à roupa que falta: a mesma que o boneco teria nela. */
-export function plainColor(actor, slot) {
-  const shade = slot === TROUSERS ? SHADES.trousers : slot === SHOES ? SHADES.shoes : SHADES.shirt
-  return clothColor(actor).map((n) => (n * shade) / 255)
-}
-
 /**
  * Um ped com peças de verdade, para a placa de vídeo (props.js): `bones` leva os pontos delas, uma matriz de 3 linhas por osso, e
  * `solids` é o que sobra do boneco e o que ele segura, em triângulos, por cor. De um ped que uma resource traz inteiro (`whole`) não sobra nada. `pieces` são as formas das peças que já chegaram.

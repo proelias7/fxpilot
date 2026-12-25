@@ -109,4 +109,17 @@ test('a colisão de quem chega perto é lida antes, uma vez só, e vale como a q
   rmSync(join(root, 'longe/stream/perto.ybn'))
   approach()
   assert.deepEqual([read, map.ground(0, 0, 12)], [['perto.ybn'], 10])
+  // Com alguém por perto ela fica; um minuto depois de ele ir embora, sai mesmo que caiba.
+  const now = performance.now.bind(performance)
+  try {
+    performance.now = () => now() + 61_000
+    approach()
+    map.tidy()
+    assert.equal(map.ground(0, 0, 12), 10)
+    performance.now = () => now() + 130_000
+    map.tidy()
+    assert.equal(map.ground(0, 0, 12), undefined)
+  } finally {
+    performance.now = now
+  }
 })

@@ -61,36 +61,77 @@ const BASE: Readonly<Record<number, Readonly<Record<string, Readonly<Record<numb
   3570: { mp_m_freemode_01: { 4: 225, 11: 598 }, mp_f_freemode_01: { 4: 238, 11: 642 } },
 }
 
-/** Os corpos do jogo que o usuário exportou para uma pasta do PC dele: as peças de cada um e o esqueleto. */
+/**
+ * Os pacotes do jogo na ordem em que saíram, que é a dos números das peças deles. O usuário exporta cada um para uma pasta com o nome dele,
+ * porque os arquivos se chamam igual em todos.
+ */
+const RELEASED = [
+  'mpbeach', 'mpbusiness', 'mpchristmas', 'mpvalentines', 'mpbusiness2', 'mphipster', 'mpindependence', 'mppilot', 'mplts', 'mpchristmas2', 'mpheist', 'mpluxe', 'mpluxe2', 'mplowrider',
+  'mphalloween', 'mpapartment', 'mpxmas_604490', 'mplowrider2', 'mpjanuary2016', 'mpvalentines2', 'mpexecutive', 'mpstunt', 'mpbiker', 'mpimportexport', 'mpspecialraces', 'mpgunrunning',
+  'mpairraces', 'mpsmuggler', 'mpchristmas2017', 'mpassault', 'mpbattle', 'mpchristmas2018', 'mpvinewood', 'mpheist3', 'mpsum', 'mpheist4', 'mptuner', 'mpsecurity', 'mpg9ec', 'mpsum2',
+  'mpchristmas3', 'mp2023_01', 'mp2023_02',
+]
+
+/** As peças de um pacote do jogo para um dos dois corpos: uma pasta só delas. São dezenas de milhares de arquivos: guarda-se só quantas há, e os nomes, quando alguém veste uma. */
+interface Update {
+  readonly folder: string
+  readonly name: string
+  /** Quantas de cada componente. */
+  readonly sizes: readonly number[]
+}
+
+/** Os corpos do jogo que o usuário exportou para uma pasta do PC dele: as peças de cada um, o esqueleto e os pacotes, por corpo. */
 export interface Bodies {
   readonly rack: Rack
   readonly skeletons: ReadonlyMap<number, string>
+  readonly updates: ReadonlyMap<string, readonly Update[]>
+  /** As pastas lidas, e quando cada uma mudou. */
+  readonly folders: ReadonlyMap<string, number>
+}
+
+/** Guarda o que há numa pasta só de peças, na forma `slot_000_u.ydd`, ou com o nome do ped antes. */
+function shelve(rack: Rack, folder: string, entries: readonly string[]): void {
+  for (const entry of entries) {
+    const [, name, extension] = /^(.+)\.(ydd|ytd)$/i.exec(entry) ?? []
+    if (name !== undefined) hang(rack, join(folder, entry), name.includes('^') ? name : `${basename(folder)}^${name}`, extension!.toLowerCase())
+  }
 }
 
 /**
  * Lê a pasta dos corpos. Vale o jeito de o jogo os guardar, um `mp_m_freemode_01.yft` e uma pasta `mp_m_freemode_01` com
- * `head_000_r.ydd`, e o das resources, `mp_m_freemode_01^head_000_r.ydd`, em qualquer pasta dentro dela.
+ * `head_000_r.ydd`, e o das resources, `mp_m_freemode_01^head_000_r.ydd`, em qualquer pasta dentro dela. As dos pacotes são
+ * `mpbeach/mp_m_freemode_01_mp_m_beach`.
  */
 export function bodiesIn(folder: string | undefined): Bodies {
   const rack = emptyRack()
   const skeletons = new Map<number, string>()
-  const read = (from: string) => {
+  const updates = new Map<string, { update: Update; at: number }[]>()
+  const folders = new Map<string, number>()
+  const read = (from: string, at: number) => {
+    folders.set(from, timeOf(from))
+    const files: string[] = []
     for (const entry of attempt(() => readdirSync(from, { withFileTypes: true })) ?? []) {
-      const file = join(from, entry.name)
-      if (entry.isDirectory()) {
-        read(file)
-        continue
-      }
-      const [, name, extension] = /^(.+)\.(ydd|ytd|yft)$/i.exec(entry.name) ?? []
-      if (name === undefined) continue
-      if (extension!.toLowerCase() === 'yft') skeletons.set(joaat(name), file)
-      else hang(rack, file, name.includes('^') ? name : `${basename(from)}^${name}`, extension!.toLowerCase())
+      const release = RELEASED.indexOf(entry.name.toLowerCase().replace(/_(fe)?male(\.rpf)?$/, ''))
+      if (entry.isDirectory()) read(join(from, entry.name), release === -1 ? at : release)
+      else if (/\.yft$/i.test(entry.name)) skeletons.set(joaat(entry.name.slice(0, -4)), join(from, entry.name))
+      else files.push(entry.name)
     }
+    const name = basename(from).toLowerCase()
+    const ped = [...FREEMODE.values()].find((ped) => name.startsWith(`${ped}_`))
+    if (ped === undefined) return shelve(rack, from, files)
+    const packed = emptyRack()
+    shelve(packed, from, files)
+    const pack = packed.packs.get(name)
+    // Os chapéus e óculos ficam numa pasta à parte, sem nenhuma peça destas.
+    if (pack === undefined) return
+    const update = { folder: from, name, sizes: SLOTS.map((_, slot) => lastOf(pack.get(slot)?.keys() ?? [])) }
+    updates.set(ped, [...(updates.get(ped) ?? []), { update, at }])
   }
-  if (folder !== undefined) read(folder)
+  if (folder !== undefined) read(folder, RELEASED.length)
   // Só os dois corpos: o que mais houver na pasta não é de nenhuma resource iniciada.
   for (const pack of rack.packs.keys()) if (!FREEMODE.has(joaat(pack))) rack.packs.delete(pack)
-  return { rack, skeletons }
+  const sorted = [...updates].map(([ped, all]) => [ped, all.sort((a, b) => a.at - b.at || (a.update.name < b.update.name ? -1 : 1)).map(({ update }) => update)] as const)
+  return { rack, skeletons, updates: new Map(sorted), folders }
 }
 
 /** A cabeça de quem tem duas ou mais misturadas: a que pesa mais dá a forma, e a que pesa mais na pele, a cor. */
@@ -103,15 +144,20 @@ function headOf({ headBlend }: PedAppearance): { shape: number; skin: number } |
 const three = (number: number) => String(number).padStart(3, '0')
 const lastOf = (numbers: Iterable<number>) => Math.max(-1, ...numbers) + 1
 
-/**
- * As peças mais simples dos dois corpos do jogo. Tomam o lugar da roupa que está em cena e não em arquivo, como a das atualizações do
- * jogo: a tela as pinta de uma cor só, para ninguém as tomar pela roupa. Os braços são os de quem está de camiseta.
- */
+/** As peças com que os dois corpos do jogo começam, quando a que o script pôs não está em arquivo e antes dela não houve outra. */
 const [ARMS, SHIRT, TOP] = [3, 8, 11]
-const PLAIN: Readonly<Record<number, number>> = { [ARMS]: 0, 4: 0, 6: 1, [TOP]: 0 }
+const FIRST: Readonly<Record<number, number>> = { [ARMS]: 0, 4: 0, 6: 1, [TOP]: 0 }
 
-/** Um número de peça que nenhum ped tem. */
-const NOWHERE = -1
+/** O que um ped vestiu por último de cada componente, só das peças que há em arquivo: o número e a textura. */
+export type Kept = Map<number, readonly [drawable: number, texture: number]>
+/** Uma peça de um ped: o nome dela para a tela pedir (`order`) ou, em `lacking`, o número da que não está em arquivo. */
+export interface Dressed {
+  readonly worn: { slot: number; shape: string }[]
+  readonly lacking: { slot: number; drawable: number }[]
+}
+
+/** De quantos pacotes do jogo os nomes dos arquivos ficam na memória: os de quem está em cena, com folga. */
+const OPEN = 12
 
 /** Onde está uma peça que um ped veste. */
 type Found = { readonly piece: Piece; readonly id: string; readonly name: string }
@@ -137,6 +183,10 @@ export class Clothes {
   #fileOf: FileOf = () => undefined
   /** Os corpos do jogo, que valem sem nenhuma resource. */
   #bodies = bodiesIn(undefined)
+  readonly #open = new Map<string, Pack>()
+  /** Um ped veste uma peça que não está em arquivo; uma vez por peça. */
+  onLacking = (_ped: string, _slot: number, _drawable: number) => {}
+  readonly #told = new Set<string>()
   build = 0
 
   learn(racks: readonly Rack[], fileOf: FileOf): void {
@@ -147,7 +197,11 @@ export class Clothes {
 
   /** Passa a valer o que há na pasta dos corpos do jogo. */
   learnBodies(folder: string | undefined): void {
+    // Uma pasta muda de data quando um arquivo entra nela ou sai.
+    const { folders } = this.#bodies
+    if (folder !== undefined && folders.has(folder) && [...folders].every(([path, time]) => timeOf(path) === time)) return
     this.#bodies = bodiesIn(folder)
+    this.#open.clear()
     for (const kept of [this.#orders, this.#keys]) kept.clear()
   }
 
@@ -161,41 +215,69 @@ export class Clothes {
     return this.#pedOf(model) !== undefined
   }
 
-  /** O corpo do jogo que a pasta trouxer, com as roupas simples: o de quem não tem o modelo em arquivo, como o Michael de antes de um script escolher o player. */
-  lent(): { slot: number; shape: string; plain?: true }[] {
-    const nobody = { components: new Map(Object.keys(PLAIN).map((slot) => [Number(slot), [NOWHERE, 0, 0]])), headBlend: undefined } as unknown as PedAppearance
+  /** O corpo do jogo que a pasta trouxer, com as peças de número 0: o de quem não tem o modelo em arquivo, como o Michael de antes de um script escolher o player. */
+  lent(): Dressed['worn'] {
     for (const model of FREEMODE.keys()) {
-      const worn = this.wornBy(model, nobody)
+      const { worn } = this.wornBy(model, { components: new Map(), headBlend: undefined } as unknown as PedAppearance)
       if (worn.some(({ slot }) => slot === 0)) return worn
     }
     return []
   }
 
-  /** O que um ped veste, por componente, para a tela pedir (`order`): o que as resources e a pasta dos corpos trazem. `plain` é a forma de outra peça (PLAIN). */
-  wornBy(model: number, appearance: PedAppearance): { slot: number; shape: string; plain?: true }[] {
+  /**
+   * O que um ped veste, por componente: o que as resources e a pasta dos corpos trazem. Com o corpo exportado, a peça que não está em
+   * arquivo não troca a de antes (`kept`, que esta conta atualiza); sem ele, o lugar dela fica com o boneco.
+   */
+  wornBy(model: number, appearance: PedAppearance, kept: Kept = new Map()): Dressed {
     const ped = this.#pedOf(model)
-    if (ped === undefined) return []
-    const worn: { slot: number; shape: string; plain?: true }[] = []
+    if (ped === undefined) return { worn: [], lacking: [] }
     const head = ped.startsWith('mp_') ? headOf(appearance) : undefined
     // O tom do corpo é o da cabeça de onde vem a cor da pele.
     const skin = ped.startsWith('mp_') ? this.#find(ped, 0, head?.skin ?? appearance.components.get(0)?.[0] ?? 0)?.piece : undefined
-    const wearing = (slot: number) => appearance.components.get(slot) ?? [0, 0]
-    const plainOf = (slot: number) => (FREEMODE.has(model >>> 0) && PLAIN[slot] !== undefined ? this.#shapeOf(ped, model >>> 0, slot, PLAIN[slot], 0, skin) : undefined)
-    // A camiseta só combina com os braços dela, e tapa o que está por baixo.
-    const tee = this.#find(ped, TOP, wearing(TOP)[0]) === undefined && plainOf(TOP) !== undefined
-    for (let slot = 0; slot < SLOTS.length; slot++) {
-      if (tee && slot === SHIRT) continue
-      const [drawable, texture] = tee && slot === ARMS ? [PLAIN[ARMS]!, 0] : wearing(slot)
-      const shape =
-        slot === 0 && head !== undefined
-          ? this.#shapeOf(ped, model >>> 0, 0, head.shape, 0, skin)
-          : this.#shapeOf(ped, model >>> 0, slot, drawable, texture, skin)
-      const plain = shape === undefined ? plainOf(slot) : undefined
-      if (shape !== undefined) worn.push({ slot, shape })
-      // Os braços são de pele, e não de roupa.
-      else if (plain !== undefined) worn.push(slot === ARMS ? { slot, shape: plain } : { slot, shape: plain, plain: true })
+    const asked = (slot: number): readonly [number, number] => {
+      if (slot === 0 && head !== undefined) return [head.shape, 0]
+      const [drawable, texture] = appearance.components.get(slot) ?? [0, 0]
+      return [drawable, texture]
     }
-    return worn
+    const has = (slot: number, drawable: number) => ped !== '' && this.#find(ped, slot, drawable) !== undefined
+    const whole = has(TOP, FIRST[TOP]!) && this.#bodies.rack.packs.has(ped)
+    const still = (slot: number) => {
+      const before = kept.get(slot)
+      return before !== undefined && (before[0] < 0 || has(slot, before[0])) ? before : undefined
+    }
+    // Os braços e a camisa de baixo são os da jaqueta: sem a dela, ficam os da anterior.
+    const jacket = !whole || asked(TOP)[0] < 0 || has(TOP, asked(TOP)[0])
+    const former = still(TOP) !== undefined
+    const worn: Dressed['worn'] = []
+    const lacking: Dressed['lacking'] = []
+    for (let slot = 0; slot < SLOTS.length; slot++) {
+      let piece: readonly [number, number] | undefined = asked(slot)
+      if (whole) {
+        const under = slot === ARMS || slot === SHIRT
+        // Um número negativo tira a peça.
+        const there = piece[0] < 0 || has(slot, piece[0])
+        if (!there) {
+          lacking.push({ slot, drawable: piece[0] })
+          this.#tell(ped, slot, piece[0])
+        }
+        if (there && (jacket || !under)) kept.set(slot, piece)
+        else {
+          const first = FIRST[slot]
+          piece = (jacket || !under || former ? still(slot) : undefined) ?? (first === undefined ? undefined : [first, 0])
+        }
+      }
+      const shape = piece === undefined ? undefined : this.#shapeOf(ped, model >>> 0, slot, piece[0], piece[1], skin)
+      if (shape !== undefined) worn.push({ slot, shape })
+    }
+    return { worn, lacking }
+  }
+
+  #tell(ped: string, slot: number, drawable: number): void {
+    const name = `${ped} ${slot} ${drawable}`
+    // A peça 0 é a de quem ainda não vestiu nada.
+    if (drawable === 0 || this.#told.has(name)) return
+    this.#told.add(name)
+    this.onLacking(ped, slot, drawable)
   }
 
   /** Quantas peças um componente do ped tem, com as do jogo base; undefined se não dá para saber. */
@@ -281,7 +363,7 @@ export class Clothes {
     const own = this.#bodies.rack.packs.get(ped)?.get(slot)?.get(drawable)
     if (own?.model !== undefined) return { piece: own, id: `${ped}^${name}`, name }
     const base = this.#baseOf(ped, slot)
-    if (base === undefined || drawable < base) return undefined
+    if (base === undefined || drawable < base) return this.#released(ped, slot, drawable)
     let number = drawable - base
     for (const [i, pack] of this.#addedTo(ped).entries()) {
       const size = lastOf(pack.get(slot)?.keys() ?? [])
@@ -292,6 +374,36 @@ export class Clothes {
       number -= size
     }
     return undefined
+  }
+
+  /** Uma peça dos pacotes do jogo que o usuário exportou: as deles vêm depois das do corpo. */
+  #released(ped: string, slot: number, drawable: number): Found | undefined {
+    let number = drawable - lastOf(this.#bodies.rack.packs.get(ped)?.get(slot)?.keys() ?? [])
+    if (number < 0) return undefined
+    for (const update of this.#bodies.updates.get(ped) ?? []) {
+      if (number >= update.sizes[slot]!) {
+        number -= update.sizes[slot]!
+        continue
+      }
+      const piece = this.#opened(update).get(slot)?.get(number)
+      const name = `${SLOTS[slot]}_${three(number)}`
+      return piece?.model === undefined ? undefined : { piece, id: `${update.name}^${name}`, name }
+    }
+    return undefined
+  }
+
+  /** Os arquivos de um pacote do jogo: ficam na memória só os dos últimos usados. */
+  #opened({ folder, name }: Update): Pack {
+    let pack = this.#open.get(folder)
+    this.#open.delete(folder)
+    if (pack === undefined) {
+      const rack = emptyRack()
+      shelve(rack, folder, attempt(() => readdirSync(folder)) ?? [])
+      pack = rack.packs.get(name) ?? new Map()
+      for (const old of [...this.#open.keys()].slice(0, Math.max(0, this.#open.size - OPEN + 1))) this.#open.delete(old)
+    }
+    this.#open.set(folder, pack)
+    return pack
   }
 
   #shapeOf(ped: string, model: number, slot: number, drawable: number, texture: number, face?: Piece): string | undefined {
