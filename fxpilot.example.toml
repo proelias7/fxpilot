@@ -60,6 +60,7 @@ listen = "127.0.0.1:30125"
 # identifiers = ["license:...", "steam:..."]   # quem é o player 1; sem isso, quem entrou por último no servidor de verdade. Os players 2 a 4 são sempre contas novas
 # http = false                    # true deixa os scripts fazerem pedidos HTTP de verdade (webhooks, APIs)
 # map = true                      # lê a colisão dos mapas das resources
+# peds = "C:/Users/voce/.fxpilot/peds"   # os corpos mp_m_freemode_01 e mp_f_freemode_01 exportados do seu GTA V; sem isso, ~/.fxpilot/peds
 # node = "node"                   # Node 22 ou mais novo
 # browser = "C:/Program Files/Google/Chrome/Application/chrome.exe"   # sem janela, só se o fxpilot-ui.exe não abrir; sem isso, dá erro em vez de abrir o seu Edge
 

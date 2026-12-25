@@ -93,6 +93,8 @@ export interface SimulatorOptions {
   /** Os do player de verdade, para o simulado achar os personagens dele no banco. Vazio: um player novo. */
   readonly identifiers: readonly string[]
   readonly map: boolean
+  /** A pasta com os corpos freemode que o usuário exportou do jogo dele. */
+  readonly peds: string
   /** Arquivos da resource agent_bridge, por nome. */
   readonly bridge: Readonly<Record<string, string>>
   readonly token: string
@@ -574,6 +576,7 @@ export class Simulator {
     this.#models = undefined
     learnWeapons(now)
     props.learn(now, learnVehicles(now))
+    clothes.learnBodies(this.#options.peds)
     clothes.learn(props.racks, (extension, name) => props.fileOf(extension, name))
     clothes.build = parseGameBuild(this.engine.server.console.variables.find('sv_enforceGameBuild')?.value ?? '') ?? 0
     clips.forget()

@@ -199,13 +199,13 @@ function bodyOf(actor, swing, { parents, turns, places }) {
 /** Do que é o corpo do boneco, o que as peças de verdade tomam o lugar: por componente (SLOTS, em sim/src/clothes.ts). */
 const [HEAD, ARMS, TROUSERS, SHOES, SHIRT, TOP] = [0, 3, 4, 6, 8, 11]
 
-/** Se um trecho do boneco ainda aparece. `sleeves` é até onde as peças cobrem o braço e o antebraço. */
-function shows({ kind }, segment, slots, sleeves) {
+/** Se um trecho do boneco ainda aparece. `sleeves` é até onde as peças cobrem o braço e o antebraço, e `topless`, se o script tirou a camisa do ped: aí o peito é o das outras peças. */
+function shows({ kind }, segment, slots, sleeves, topless) {
   if (kind === 'head') return !slots.has(HEAD)
   if (kind === 'leg') return !slots.has(TROUSERS)
   if (kind === 'foot') return !slots.has(SHOES)
-  const chest = slots.has(TOP) || slots.has(SHIRT)
-  if (kind === 'torso') return !chest && !slots.has(ARMS)
+  const chest = slots.has(TOP) || (topless && (slots.has(SHIRT) || slots.has(ARMS)))
+  if (kind === 'torso') return !chest
   if (slots.has(ARMS)) return false
   if (kind === 'hand') return true
   // O primeiro trecho do braço é o ombro, dois são de cima e dois do antebraço.
@@ -247,7 +247,7 @@ export function wornFigure(actor, pieces) {
     const rings = corners(part, (point) => point).map((ring, i) => ring.map((point) => carry(point, part.bones[i])))
     // O que aparece por baixo de uma peça de verdade é pele.
     const bare = part.kind === 'arm' && (slots.has(TOP) || slots.has(SHIRT))
-    const shown = rings.slice(1).map((_, i) => shows(part, i, slots, sleeves))
+    const shown = rings.slice(1).map((_, i) => shows(part, i, slots, sleeves, actor.topless))
     shown.forEach((seen, i) => {
       if (!seen) return
       const color = bare ? SKIN : part.colors[Math.min(i, part.colors.length - 1)]

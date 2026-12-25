@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 
 import type { PedAppearance } from '../engine/src/core/engine/world/appearance.ts'
 import { joaat } from './geometry/meta.ts'
@@ -12,6 +13,8 @@ export const SLOTS = ['head', 'berd', 'hair', 'uppr', 'lowr', 'hand', 'feet', 't
 interface Piece {
   model: string | undefined
   readonly textures: Map<number, string>
+  /** As mesmas, por cor de pele: a letra e o tom, como em `a_bla`. */
+  readonly skins: Map<string, string>
 }
 /** As peças de um pacote, por componente e pelo número delas nele. */
 type Pack = Map<number, Map<number, Piece>>
@@ -23,7 +26,7 @@ export interface Rack {
 }
 export const emptyRack = (): Rack => ({ packs: new Map(), added: new Set() })
 
-const FILE = new RegExp(`^(.+)\\^(${SLOTS.join('|')})_(?:(\\d{3})_[a-z]|diff_(\\d{3})_([a-z])_[a-z]+)$`)
+const FILE = new RegExp(`^(.+)\\^(${SLOTS.join('|')})_(?:(\\d{3})_[a-z]|diff_(\\d{3})_([a-z])_([a-z]+))$`)
 
 /** Guarda um arquivo no cabide, se ele é de roupa. */
 export function hang({ packs, added }: Rack, file: string, name: string, extension: string): void {
@@ -31,16 +34,17 @@ export function hang({ packs, added }: Rack, file: string, name: string, extensi
   if (extension === 'ymt') return void added.add(lower)
   const match = FILE.exec(lower)
   if (match === null || (extension === 'ydd') === (match[3] === undefined) || !['ydd', 'ytd'].includes(extension)) return
-  const [, pack, slot, model, painted, letter] = match as unknown as [string, string, (typeof SLOTS)[number], string | undefined, string | undefined, string | undefined]
+  const [, pack, slot, model, painted, letter, skin] = match as unknown as [string, string, (typeof SLOTS)[number], string | undefined, string | undefined, string | undefined, string | undefined]
   const slots = packs.get(pack) ?? packs.set(pack, new Map()).get(pack)!
   const pieces = slots.get(SLOTS.indexOf(slot)) ?? slots.set(SLOTS.indexOf(slot), new Map()).get(SLOTS.indexOf(slot))!
   const number = Number(model ?? painted)
-  const piece = pieces.get(number) ?? pieces.set(number, { model: undefined, textures: new Map() }).get(number)!
+  const piece = pieces.get(number) ?? pieces.set(number, { model: undefined, textures: new Map(), skins: new Map() }).get(number)!
   // De dois com o mesmo nome, ou da mesma pele em outra cor, vale o primeiro.
   if (model !== undefined) piece.model ??= file
   else {
     const at = letter!.charCodeAt(0) - 97
     if (!piece.textures.has(at)) piece.textures.set(at, file)
+    if (!piece.skins.has(`${letter}_${skin}`)) piece.skins.set(`${letter}_${skin}`, file)
   }
 }
 
@@ -55,6 +59,45 @@ const BASE: Readonly<Record<number, Readonly<Record<string, Readonly<Record<numb
   3258: { mp_m_freemode_01: { 4: 205, 7: 192, 11: 553 }, mp_f_freemode_01: { 4: 220, 7: 162, 11: 598 } },
   3407: { mp_m_freemode_01: { 4: 219, 11: 584 }, mp_f_freemode_01: { 4: 232, 11: 628 } },
   3570: { mp_m_freemode_01: { 4: 225, 11: 598 }, mp_f_freemode_01: { 4: 238, 11: 642 } },
+}
+
+/** Os corpos do jogo que o usuário exportou para uma pasta do PC dele: as peças de cada um e o esqueleto. */
+export interface Bodies {
+  readonly rack: Rack
+  readonly skeletons: ReadonlyMap<number, string>
+}
+
+/**
+ * Lê a pasta dos corpos. Vale o jeito de o jogo os guardar, um `mp_m_freemode_01.yft` e uma pasta `mp_m_freemode_01` com
+ * `head_000_r.ydd`, e o das resources, `mp_m_freemode_01^head_000_r.ydd`, em qualquer pasta dentro dela.
+ */
+export function bodiesIn(folder: string | undefined): Bodies {
+  const rack = emptyRack()
+  const skeletons = new Map<number, string>()
+  const read = (from: string) => {
+    for (const entry of attempt(() => readdirSync(from, { withFileTypes: true })) ?? []) {
+      const file = join(from, entry.name)
+      if (entry.isDirectory()) {
+        read(file)
+        continue
+      }
+      const [, name, extension] = /^(.+)\.(ydd|ytd|yft)$/i.exec(entry.name) ?? []
+      if (name === undefined) continue
+      if (extension!.toLowerCase() === 'yft') skeletons.set(joaat(name), file)
+      else hang(rack, file, name.includes('^') ? name : `${basename(from)}^${name}`, extension!.toLowerCase())
+    }
+  }
+  if (folder !== undefined) read(folder)
+  // Só os dois corpos: o que mais houver na pasta não é de nenhuma resource iniciada.
+  for (const pack of rack.packs.keys()) if (!FREEMODE.has(joaat(pack))) rack.packs.delete(pack)
+  return { rack, skeletons }
+}
+
+/** A cabeça de quem tem duas ou mais misturadas: a que pesa mais dá a forma, e a que pesa mais na pele, a cor. */
+function headOf({ headBlend }: PedAppearance): { shape: number; skin: number } | undefined {
+  if (headBlend === undefined || headBlend.every((value) => value === 0)) return undefined
+  const [shapeFirst, shapeSecond, , skinFirst, skinSecond, , shapeMix, skinMix] = headBlend
+  return { shape: shapeMix > 0.5 ? shapeSecond : shapeFirst, skin: skinMix > 0.5 ? skinSecond : skinFirst }
 }
 
 const three = (number: number) => String(number).padStart(3, '0')
@@ -82,6 +125,8 @@ export class Clothes {
   /** O nome que cada peça, com a textura dela, tem para a tela. */
   readonly #keys = new Map<string, string>()
   #fileOf: FileOf = () => undefined
+  /** Os corpos do jogo, que valem sem nenhuma resource. */
+  #bodies = bodiesIn(undefined)
   build = 0
 
   learn(racks: readonly Rack[], fileOf: FileOf): void {
@@ -90,19 +135,31 @@ export class Clothes {
     for (const kept of [this.#added, this.#inside, this.#peds, this.#orders, this.#keys]) kept.clear()
   }
 
+  /** Passa a valer o que há na pasta dos corpos do jogo. */
+  learnBodies(folder: string | undefined): void {
+    this.#bodies = bodiesIn(folder)
+    for (const kept of [this.#orders, this.#keys]) kept.clear()
+  }
+
   /** Se é o ped que os players vestem peça por peça: os outros vêm inteiros nos arquivos deles. */
   isFreemode(model: number): boolean {
     return FREEMODE.has(model >>> 0)
   }
 
   /** O que um ped veste, por componente, para a tela pedir (`order`): só o que as resources trazem. */
-  wornBy(model: number, { components }: PedAppearance): { slot: number; shape: string }[] {
+  wornBy(model: number, appearance: PedAppearance): { slot: number; shape: string }[] {
     const ped = this.#pedOf(model)
     if (ped === undefined) return []
     const worn: { slot: number; shape: string }[] = []
+    const head = ped.startsWith('mp_') ? headOf(appearance) : undefined
+    // O tom do corpo é o da cabeça de onde vem a cor da pele.
+    const tone = ped.startsWith('mp_') ? [...(this.#find(ped, 0, head?.skin ?? appearance.components.get(0)?.[0] ?? 0)?.piece.skins.keys() ?? [])][0]?.slice(2) : undefined
     for (let slot = 0; slot < SLOTS.length; slot++) {
-      const [drawable, texture] = components.get(slot) ?? [0, 0]
-      const shape = this.#shapeOf(ped, model >>> 0, slot, drawable, texture)
+      const [drawable, texture] = appearance.components.get(slot) ?? [0, 0]
+      const shape =
+        slot === 0 && head !== undefined
+          ? this.#shapeOf(ped, model >>> 0, 0, head.shape, 0, tone, this.#find(ped, 0, head.skin)?.piece)
+          : this.#shapeOf(ped, model >>> 0, slot, drawable, texture, tone)
       if (shape !== undefined) worn.push({ slot, shape })
     }
     return worn
@@ -174,6 +231,8 @@ export class Clothes {
       const piece = packs.get(ped)?.get(slot)?.get(drawable)
       if (piece?.model !== undefined) return { piece, id: `${ped}^${name}`, name }
     }
+    const own = this.#bodies.rack.packs.get(ped)?.get(slot)?.get(drawable)
+    if (own?.model !== undefined) return { piece: own, id: `${ped}^${name}`, name }
     const base = this.#baseOf(ped, slot)
     if (base === undefined || drawable < base) return undefined
     let number = drawable - base
@@ -188,13 +247,15 @@ export class Clothes {
     return undefined
   }
 
-  #shapeOf(ped: string, model: number, slot: number, drawable: number, texture: number): string | undefined {
+  #shapeOf(ped: string, model: number, slot: number, drawable: number, texture: number, tone?: string, skin?: Piece): string | undefined {
     if (ped === '') return this.#single(model, slot, drawable, texture)
     const found = this.#find(ped, slot, drawable)
     if (found === undefined) return undefined
     const { piece, id } = found
-    const ytd = piece.textures.get(texture) ?? piece.textures.get(0)
-    return this.#kept(id, texture, { file: piece.model!, name: 0, slot, ytd, texture: undefined, skeleton: this.#fileOf('yft', model) })
+    const painted = skin ?? piece
+    const ytd = painted.skins.get(`${String.fromCharCode(97 + texture)}_${tone}`) ?? painted.textures.get(texture) ?? painted.textures.get(0)
+    const skeleton = this.#fileOf('yft', model) ?? this.#bodies.skeletons.get(model)
+    return this.#kept(ytd === undefined ? id : `${id}:${basename(ytd)}`, texture, { file: piece.model!, name: 0, slot, ytd, texture: undefined, skeleton })
   }
 
   /** A peça de um ped que tem todas no mesmo arquivo. */
