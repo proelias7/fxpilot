@@ -170,6 +170,8 @@ const FIXES = {
 `,
     ],
   ],
+  // Quem tem rodas anda com a física de sim/src/game/driving.ts: aqui só se confere que o player pode dirigir agora.
+  'core/engine/world/movement.ts': [[`else if (ped.seat === -1) drive(`, `else if (ped.seat === -1 && !input.rolls?.(vehicle)) drive(`]],
   // As teclas dos controles vêm de sim/src/controls.ts: o motor só conhece parte delas.
   'core/engine/world/input.ts': [
     [`return CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`, `return this.keys?.get(control) ?? this.axes?.get(control) ?? CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`],

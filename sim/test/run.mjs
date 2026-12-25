@@ -51,7 +51,9 @@ writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/parede.ydr'), box
 const pack = join(dir, 'server/resources/[demo]/pacote')
 mkdirSync(join(pack, 'stream'), { recursive: true })
 writeFileSync(join(pack, 'fxmanifest.lua'), "fx_version 'cerulean'\ngame 'gta5'\n")
-writeFileSync(join(pack, 'vehicles.meta'), '<CVehicleModelInfo__InitDataList><InitDatas><Item><modelName>carrinho</modelName><gameName>CARRINHO</gameName><type>VEHICLE_TYPE_CAR</type><vehicleClass>VC_SUPER</vehicleClass></Item></InitDatas></CVehicleModelInfo__InitDataList>')
+writeFileSync(join(pack, 'vehicles.meta'), '<CVehicleModelInfo__InitDataList><InitDatas><Item><modelName>carrinho</modelName><gameName>CARRINHO</gameName><handlingId>CARRINHO_H</handlingId><type>VEHICLE_TYPE_CAR</type><vehicleClass>VC_SUPER</vehicleClass></Item></InitDatas></CVehicleModelInfo__InitDataList>')
+// O mesmo carro com dois handlings: o leve e fraco de fábrica, e o que um script põe nele.
+writeFileSync(join(pack, 'handling.meta'), '<CHandlingDataMgr><HandlingData><Item type="CHandlingData"><handlingName>CARRINHO_H</handlingName><fMass value="700.0" /><fInitialDriveForce value="0.12" /><fInitialDriveMaxFlatVel value="90.0" /><fInitialDragCoeff value="3.0" /><nInitialDriveGears value="3" /><vecInertiaMultiplier x="1.0" y="1.1" z="1.2" /></Item></HandlingData></CHandlingDataMgr>')
 writeFileSync(join(pack, 'weapons.meta'), '<Item type="CWeaponInfo"><Name>WEAPON_PACOTE</Name><Group>GROUP_PISTOL</Group><ClipSize value="7" /></Item>')
 writeFileSync(join(pack, 'stream/caixote.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
 writeFileSync(join(pack, 'stream/carrinho.yft'), carYft([-1, -2, -0.5], [1, 2, 1], 0xffff, 0.4, { wheel_lf: [-1, 1.4, -0.5], wheel_rf: [1, 1.4, -0.5], wheel_lr: [-1, -1.4, -0.5], wheel_rr: [1, -1.4, -0.5] }))
@@ -1475,10 +1477,71 @@ await test('um script empurra o ped e o carro dele: velocidade e forças', async
       SetPedIntoVehicle(ped, car, -1) Wait(100)
       ApplyForceToEntityCenterOfMass(car, 1, 0.0, 5.0, 0.0, false, true, true, false) Wait(100)
       local driven = GetEntitySpeed(car)
+      local moved = far(car, vector3(606.0, 600.0, p.z)) > 0.5
       DeleteEntity(car)
-      return { up, landed, slid > 0.0 and slid <= 1.01, forced, ahead, empty, driven > 4.0 and driven <= 5.0 }`),
-    [[true, false, 4, true, true], [false, true, true, true], true, [true, false], true, 0, true],
+      return { up, landed, slid > 0.0 and slid <= 1.01, forced, ahead, empty > 4.0 and empty <= 5.0, driven > empty + 3.0 and moved }`),
+    [[true, false, 4, true, true], [false, true, true, true], true, [true, false], true, true, true],
   )
+})
+await test('cada veículo anda com a própria física: arranca, freia, vira, bate e empurra', async () => {
+  const drive = `
+    local function drive(name, x, controls, ms, setup)
+      local car = CreateVehicle(model(name), x, 640.0, p.z, 0.0, false, false)
+      SetPedIntoVehicle(ped, car, -1) Wait(300)
+      if setup then setup(car) end
+      local till = GetGameTimer() + ms
+      while GetGameTimer() < till do for control, value in pairs(controls) do SetControlNormal(0, control, value) end Wait(0) end
+      return car
+    end
+    local function gone(car) DeleteEntity(car) Wait(50) end`
+  const result = await aside(`${drive}
+      local adder = drive('adder', 600.0, { [71] = 1.0 }, 4000)
+      local quick, gear, rpm = GetEntitySpeed(adder), GetVehicleCurrentGear(adder), GetVehicleCurrentRpm(adder)
+      gone(adder)
+      local truck = drive('rubble', 600.0, { [71] = 1.0 }, 4000)
+      local slow = GetEntitySpeed(truck) gone(truck)
+      local tuned = drive('rubble', 600.0, { [71] = 1.0 }, 4000, function(car) SetVehicleHandlingFloat(car, 'CHandlingData', 'fInitialDriveForce', 0.5) end)
+      local read = GetVehicleHandlingFloat(tuned, 'CHandlingData', 'fInitialDriveForce')
+      local strong = GetEntitySpeed(tuned) gone(tuned)
+      local turning = drive('sultan', 600.0, { [71] = 0.8, [59] = 1.0 }, 1500)
+      local spin, heading = GetEntityRotationVelocity(turning).z, GetEntityHeading(turning) gone(turning)
+      local parked = CreateVehicle(model('blista'), 600.0, 665.0, p.z, 0.0, false, false) Wait(300)
+      local was = GetEntityCoords(parked)
+      local rammer = drive('sultan', 600.0, { [71] = 1.0 }, 3500)
+      local pushed, body = far(parked, was), GetVehicleBodyHealth(rammer)
+      gone(rammer) gone(parked)
+      return { quick, gear, rpm, slow, strong, read, spin, heading, pushed, body }`)
+  const [quick, gear, rpm, slow, strong, read, spin, heading, pushed, body] = result
+  const fine = [quick > 24, gear >= 2, rpm > 0.2, slow < 14, strong > slow * 1.5, Math.abs(read - 0.5) < 1e-6, spin < -0.3, heading > 180 && heading < 350, pushed > 2, body < 1000]
+  if (process.env.SIM_SHOTS) {
+    await lua('_G.antes2 = GetEntityCoords(PlayerPedId()) SetEntityCoords(PlayerPedId(), 600.0, 600.0, 30.0) Wait(200)')
+    for (const [name, car, pedals, side] of [['curva', 'baller', '{ [71] = 1.0, [59] = 1.0 }', 0], ['freada', 'baller', '{ [72] = 1.0 }', 90], ['moto', 'bati', '{ [71] = 1.0, [59] = 1.0 }', 0]]) {
+      await lua(`local ped, p = PlayerPedId(), GetEntityCoords(PlayerPedId()) local function model(n) RequestModel(n) while not HasModelLoaded(n) do Wait(0) end return n end
+        _G.shot = CreateVehicle(model('${car}'), 600.0, 640.0, 30.5, 0.0, false, false) SetPedIntoVehicle(ped, _G.shot, -1) Wait(300)
+        for i = 1, 180 do SetControlNormal(0, 71, 1.0) Wait(0) end
+        for i = 1, 25 do for c, v in pairs(${pedals}) do SetControlNormal(0, c, v) end Wait(0) end
+        SetGameplayCamRelativeHeading(${side}.0) SetGameplayCamRelativePitch(0.0, 1.0) FreezeEntityPosition(_G.shot, true)`)
+      await pause(400)
+      writeFileSync(join(process.env.SIM_SHOTS, `fisica-${name}.jpg`), Buffer.from((await call('game_screenshot')).data, 'base64'))
+      await lua('DeleteEntity(_G.shot) Wait(100)')
+    }
+    await lua('SetEntityCoords(PlayerPedId(), antes2.x, antes2.y, antes2.z) Wait(300)')
+  }
+  if (fine.includes(false)) throw new Error(`${JSON.stringify(fine)} em ${JSON.stringify(result)}`)
+})
+await test('o handling.meta de uma resource vale para o veículo dela, só com ela iniciada', async () => {
+  const read = () => aside(`
+      local car = CreateVehicle(model('carrinho'), 600.0, 640.0, p.z, 0.0, false, false) Wait(100)
+      local get = function(field) return GetVehicleHandlingFloat(car, 'CHandlingData', field) end
+      local inertia = GetVehicleHandlingVector(car, 'CHandlingData', 'vecInertiaMultiplier')
+      local out = { get('fMass'), get('fInitialDriveForce') < 0.13, GetVehicleHandlingInt(car, 'CHandlingData', 'nInitialDriveGears'), inertia.z < 1.21, GetVehicleModelAcceleration('carrinho') < 0.13, GetVehicleModelEstimatedMaxSpeed('carrinho') }
+      DeleteEntity(car)
+      return out`)
+  await call('server_command', { command: 'ensure pacote' })
+  await lua('Wait(500)')
+  const [mass, weak, gears, inertia, model, top] = await read()
+  await call('server_command', { command: 'stop pacote' })
+  equal([mass, weak, gears, inertia, model, top > 25 && top < 33.4], [700, true, 3, true, true, true])
 })
 await test('o multiplicador de corrida e o ritmo forçado mudam a velocidade, sem uma corrida virar disparo', async () => {
   equal(

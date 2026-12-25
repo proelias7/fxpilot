@@ -4,7 +4,7 @@ import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf } from '../../engine/src/core/engine/world/entity.ts'
 import { toEuler } from '../../engine/src/core/engine/world/rotation.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
-import { type Box, coatsOf, type VehicleKind, vehicleBox, vehicleModel, vehicleModels, vehicleTitle } from '../models.ts'
+import { type Box, coatsOf, specOf, type VehicleKind, vehicleBox, vehicleModel, vehicleModels, vehicleTitle } from '../models.ts'
 import { kept, quiet, setterOf, vector } from '../natives.ts'
 import { hash } from './arsenal.ts'
 
@@ -127,13 +127,14 @@ export function vehicles(client: ResourceManager): void {
   set('GetAllVehicleModels', 'object', '', () => pack(vehicleModels()))
   set('GetVehicleClass', 'int', 'Vehicle vehicle', (vehicle: number) => modelOf(vehicle)?.type ?? 0)
   set('GetVehicleClassFromName', 'int', 'Hash model', (model: number) => vehicleModel(model)?.type ?? 0)
-  const spec = (name: string, key: 'speed' | 'acceleration' | 'braking') => {
-    set(`GetVehicleModel${name}`, 'float', 'Hash model', (model: number) => vehicleModel(model)?.[key] ?? 0)
-    set(`GetVehicle${name}`, 'float', 'Vehicle vehicle', (vehicle: number) => modelOf(vehicle)?.[key] ?? 0)
+  const spec = (name: string, key: 'speed' | 'acceleration' | 'braking' | 'traction') => {
+    set(`GetVehicleModel${name}`, 'float', 'Hash model', (model: number) => specOf(model)?.[key] ?? 0)
+    set(`GetVehicle${name}`, 'float', 'Vehicle vehicle', (vehicle: number) => specOf(vehicleOf(vehicle)?.model ?? 0)?.[key] ?? 0)
   }
   spec('EstimatedMaxSpeed', 'speed')
   spec('Acceleration', 'acceleration')
   spec('MaxBraking', 'braking')
+  spec('MaxTraction', 'traction')
   set('GetVehicleModelNumberOfSeats', 'int', 'Hash model', (model: number) => vehicleModel(model)?.seats ?? 0)
   const passengers = (vehicle: number) => Math.max(0, (modelOf(vehicle)?.seats ?? (vehicleOf(vehicle) ? 4 : 0)) - 1)
   set('GetVehicleMaxNumberOfPassengers', 'int', 'Vehicle vehicle', passengers)
@@ -244,8 +245,8 @@ export function vehicles(client: ResourceManager): void {
   })
 
   quiet(client, `
-    SetVehicleCanBeVisiblyDamaged SetVehicleEngineCanDegrade SetVehicleEnginePowerMultiplier SetVehicleEngineTorqueMultiplier SetVehicleCanBreak SetVehicleWheelsCanBreak
-    SetVehicleReduceGrip SetVehicleRocketBoostActive SetVehicleExclusiveDriver SetVehicleExclusiveDriver_2 SetVehicleHasMutedSirens SetVehicleLightMultiplier SetVehicleCanBeTargetted
+    SetVehicleCanBeVisiblyDamaged SetVehicleEngineCanDegrade SetVehicleCanBreak SetVehicleWheelsCanBreak
+    SetVehicleRocketBoostActive SetVehicleExclusiveDriver SetVehicleExclusiveDriver_2 SetVehicleHasMutedSirens SetVehicleLightMultiplier SetVehicleCanBeTargetted
     SetVehicleExplodesOnHighExplosionDamage EnableVehicleExhaustPops SetHeliBladesSpeed SetGlobalPassengerMassMultiplier
   `)
 }
