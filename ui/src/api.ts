@@ -94,10 +94,10 @@ export type SimScreen = { x: number; y: number; z: number; heading: number; map:
 /** null = o jogador ainda não entrou. Enquanto alguém pergunta, a tela desenha o mundo ao vivo. */
 export const getSimScreen = (player: Player) => call<SimScreen | null>(`/sim/screen?player=${player}`);
 /** Os limites de quadros por segundo da tela em que se joga. */
-export const FPS = [60, 100, 200] as const;
+export const FPS = [30, 60] as const;
 export type Fps = (typeof FPS)[number];
-/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8; `fps` é o limite da tela com o teclado; `textures`, se os mapas das resources vêm com elas. */
-export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true; fps?: Fps; textures?: boolean }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
+/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8; `fps` é o limite da tela; `textures`, se os mapas das resources vêm com elas; `muted` cala a tela. */
+export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true; fps?: Fps; textures?: boolean; muted?: boolean }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
 
 /** O que o fxpilot inteiro gasta: ele, o emulador e os navegadores das janelas. `cpu` é da máquina toda, em %. */
 export type Usage = { cpu: number | null; memory_mb: number };
@@ -169,6 +169,10 @@ export const endDrawing = (ended: DrawingEnded) => invoke<void>("end_drawing", e
 export const chatWindows = () => (inTauri ? invoke<{ id: number; title: string }[]>("chat_windows") : Promise.resolve([]));
 /** Conversas do Claude Code nesta máquina que podem receber (plugin do fxpilot), e o servidor deste daemon. */
 export const getConversations = () => call<{ server_dir: string; conversations: { session: string; title: string }[] }>("/agents");
+/** `asks_to`: a conversa que atende o /ai do jogo; falta em daemon antigo. `outdated`: as que têm um plugin antigo demais para atendê-lo. */
+export type Asks = { conversations: { session: string; title: string }[]; outdated?: string[]; asks_to?: { session: string; title: string; open: boolean } | null };
+export const getAsks = () => call<Asks>("/agents");
+export const askTo = (session: string | null) => call<unknown>("/asks/to", "POST", { session });
 /** Cola as partes do texto, antes delas a imagem copiada se `image`, na janela escolhida do app do Claude e envia. Devolve o título dela. */
 export const pasteInChat = (id: number, title: string, parts: string[], image: boolean) => invoke<string>("paste_in_chat", { id, title, parts, image });
 /** Marca o desenho ou o trecho de log como entregue, para nenhum agente recebê-lo no resultado de uma tool, ou de volta como pendente. */

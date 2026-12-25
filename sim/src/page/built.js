@@ -92,6 +92,11 @@ function choose(at, arrived) {
   keepShapes(kept)
 }
 
+/** Espera as peças pedidas chegarem e serem escolhidas, para uma foto. */
+export async function builtSettled() {
+  while (asking || choosing) await new Promise((done) => setTimeout(done, 20))
+}
+
 /** Com `on`, as peças ficam só com a forma: carregam mais rápido e ocupam menos memória. */
 export function plainPieces(on) {
   if (plain === on) return

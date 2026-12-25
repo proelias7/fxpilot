@@ -20,6 +20,8 @@ import { LuaFatalError } from '../engine/src/core/lua/index.ts'
 import { LineOutput, type OutputLine } from '../engine/src/runner/output.ts'
 import { aside, type Portable, reader } from './aside.ts'
 import { Database } from './database.ts'
+import type { DatabaseClient } from '../engine/src/core/db/client.ts'
+import { Keeper } from './keep.ts'
 import { ignoreCase, ServerFiles } from './files.ts'
 import { GameMap, hasMaps } from './geometry/map.ts'
 import { findMask } from './geometry/textures.ts'
@@ -28,7 +30,9 @@ import { clips } from './clips.ts'
 import { parseGameBuild } from '../engine/src/core/engine/constraints.ts'
 import { ENFORCED, gameBuildOf } from './build.ts'
 import { clothes, props } from './props.ts'
+import { Skip } from './skip.ts'
 import { Tables } from './tables.ts'
+import { Trace } from './trace.ts'
 import { Loading } from './game/loading.ts'
 import { Field } from './game/field.ts'
 import { ServerNatives } from './game/server.ts'
@@ -38,9 +42,16 @@ import { before } from './natives.ts'
 import { Outfits } from './outfits.ts'
 import { performanceReport, type Source } from './performance.ts'
 import { Profile } from './profile.ts'
+import { watchFocus } from './look.ts'
+import type { Scene } from './scene.ts'
 import { Body, describeWorld } from './world.ts'
 
 const FRAME = 1000 / 60
+/** O quadro dos clients enquanto o relógio é adiantado. */
+const SKIP_FRAME = 100
+/** O quadro mais longo de um pulo que não cabe no prazo, em ms, e quanto tempo real ele tenta levar. */
+const SKIP_SLOWEST = 1000
+const SKIP_TARGET = 40_000
 /**
  * Limpeza completa da memória do Node. A de um client está quase toda fora do que ele conta, e sem pedir ela ficaria
  * muito tempo ocupada; subir as resources também deixa a dele com o dobro do tamanho. Leva uns 100 ms.
@@ -58,6 +69,8 @@ const SCOUT = 200
 const BURST = 8
 /** Sem movimento da NUI, da rede ou do banco por este tempo real, o relógio pode acelerar. */
 const QUIET = { walk: 0, wait: 400 } as const
+/** Por quanto tempo real se espera uma ação antes de o relógio acelerar: a que responde no mesmo frame não o adianta. */
+const PROMPT = 50
 /** Tempo do servidor antes de o primeiro player entrar: os scripts usam os primeiros frames para se registrar. */
 const STARTUP = 1000
 /** Quanto tempo real um `refresh` espera pelos mapas lidos de novo antes de responder. */
@@ -65,6 +78,8 @@ const MAPS = 8000
 
 /** Quanto tempo do servidor um player espera na fila antes de a conexão ser dada como presa. */
 const MAX_JOIN = 180_000
+/** Quantos ticks do servidor, ao fechar, para os scripts gravarem quem saiu. */
+const FAREWELL = 10
 /** Quanto as resources de um player esperam, no máximo, a loading screen aparecer, em ms. */
 const COVER = 8000
 
@@ -93,6 +108,10 @@ export interface SimulatorOptions {
   readonly createTables: boolean
   /** Os do player de verdade, para o simulado achar os personagens dele no banco. Vazio: um player novo. */
   readonly identifiers: readonly string[]
+  /** Quantos players cabem. */
+  readonly players: number
+  /** Onde ficam guardados as contas e os personagens dos players de teste, entre um início e outro. */
+  readonly keep: string
   readonly map: boolean
   /** A pasta com os corpos freemode que o usuário exportou do jogo dele. */
   readonly peds: string
@@ -110,6 +129,8 @@ export interface Client {
   readonly body: Body
   readonly loading: Loading
   readonly profile: Profile
+  /** As resources com o foco da NUI, a de cima primeiro. */
+  readonly focus: () => readonly string[]
 }
 
 /** O que build.mjs acrescenta ao motor. */
@@ -141,14 +162,16 @@ function cardText(json: string | undefined): string | undefined {
   return said.length === 0 ? undefined : `o servidor mostrou um cartão e parou nele: ${said.join(' | ')}`
 }
 
+const nameOf = (number: number) => (number === 1 ? 'Agente' : `Agente ${number}`)
+
 /**
  * O player 1 é a pessoa da config, com um inventado de cada tipo que falte. Os outros são sempre contas novas, com os mesmos
  * tipos: com a do 1, ele veria os personagens dele, e o mesmo personagem nos dois derruba um.
  */
-function identifiersOf(name: string, number: number, real: readonly string[]): string[] {
+function identifiersOf(number: number, real: readonly string[]): string[] {
   const kind = (identifier: string) => identifier.split(':')[0]!
   const kinds = new Set(real.map(kind))
-  const license = licenseOf(name)
+  const license = licenseOf(nameOf(number))
   const always = [license, `steam:11000010000000${number}`, `discord:10000000000000000${number}`]
   const others = [license.replace('license', 'license2'), `fivem:${90000000 + number}`]
   if (number === 1) return [...real.filter((identifier) => kind(identifier) !== 'ip'), ...always.filter((identifier) => !kinds.has(kind(identifier))), 'ip:127.0.0.1']
@@ -166,6 +189,7 @@ export class Simulator {
   /** Os mapas das resources já foram lidos. */
   mapped: Promise<void> = Promise.resolve()
   readonly database: Database
+  readonly keeper: Keeper
   readonly tables: Tables
   readonly serverLog: Log
   /** O que o simulador finge: natives que não fazem nada aqui e o que elas devolvem. */
@@ -184,9 +208,9 @@ export class Simulator {
   readonly #sources = new Map<string, { at: number; found: ReturnType<Source> }>()
   /** O que o servidor espera de fora: respostas HTTP e o banco abrindo. */
   readonly #pending: Set<Promise<unknown>>
-  readonly #waits = new Map<symbol, Pace>()
-  /** Quem joga a mais de 60 quadros por segundo: quanto dura cada um dele, em ms. */
-  readonly #frames = new WeakMap<Client, number>()
+  readonly #waits = new Map<symbol, { pace: Pace; since: number }>()
+  /** Quem entrou como conta nova: não ganha personagem pronto até o próximo início. */
+  readonly #renewed = new Set<number>()
   #touched = 0
   #real = 0
   #scouted = 0
@@ -196,6 +220,11 @@ export class Simulator {
   #running: ReadonlySet<unknown> = new Set()
   #timer: NodeJS.Timeout | NodeJS.Immediate | undefined
   #stopped = false
+  readonly #skip: Skip
+  /** O banco como os scripts o veem, e a conexão dele sem a gravação. */
+  readonly #scripts: Scripts
+  /** Só existe enquanto se grava (ou há o que ler). */
+  #trace: Trace | undefined
   /** Tempo simulado que passou além do real. */
   skipped = 0
   crash: string | undefined
@@ -203,6 +232,7 @@ export class Simulator {
   private constructor(engine: Engine, parts: Parts, options: SimulatorOptions) {
     this.engine = engine
     this.database = parts.database
+    this.keeper = parts.keeper
     const tables = parts.tables
     this.tables = tables
     this.started = {
@@ -220,6 +250,8 @@ export class Simulator {
     this.#pending = parts.pending
     this.#files = parts.files
     this.#options = options
+    this.#skip = parts.skip
+    this.#scripts = parts.scripts
     this.#profile = this.#watch(engine.server)
     this.#field = new Field(engine.server, () => [...this.#clients.values()].map(({ manager, player, body }) => ({ manager, netId: player.netId, combat: body.combat })), () => engine.clock.now)
     this.#natives = new ServerNatives(engine.server, () => [...this.#clients.values()].map(({ manager, player }) => ({ manager, netId: player.netId })))
@@ -243,7 +275,15 @@ export class Simulator {
       return promise
     }
     const database = new Database()
+    const testers = new Map(Array.from({ length: options.players }, (_, i) => [i + 1, identifiersOf(i + 1, options.identifiers)]))
+    // Sem a cópia do banco, as tabelas são criadas pelos scripts depois: não há para onde devolver nada.
+    const keeper = new Keeper(database, options.seed === undefined ? undefined : options.keep, testers, (text) => {
+      serverLog.push({ channel: 'fxpilot', text })
+      notes.push({ channel: 'server oxmysql', text })
+    })
     let running: Simulator | undefined
+    const skip = new Skip(() => running?.engine.clock.now ?? 0)
+    const scripts: Scripts = {}
     const tables = new Tables(
       database,
       options.createTables,
@@ -292,6 +332,7 @@ export class Simulator {
         return carryColors(output.of(name))
       },
       server: {
+        wallClock: skip.now,
         files: disk,
         http,
         watchdog: { timeoutMs: 15_000 },
@@ -303,7 +344,12 @@ export class Simulator {
           return track(
             Promise.all([open(connection), ready]).then(([client, copy]) => {
               database.opened(client)
-              if (copy === undefined) return tables.wrap(client)
+              const ready = (wrapped: DatabaseClient) => {
+                Object.assign(scripts, { client: wrapped, connection: wrapped.connection })
+                if (running !== undefined) running.#trace?.database(wrapped)
+                return wrapped
+              }
+              if (copy === undefined) return ready(tables.wrap(client))
               ;(client as typeof client & Portable).adopt(copy)
               seedErrors.push(...copy.errors)
               notes.push({
@@ -313,7 +359,8 @@ export class Simulator {
                   : "the database is a copy of the real one, so the .sql files of the resources did not run: a table or column missing here is missing there too. To try one of those files, run it with db_query.",
               })
               Object.assign(client, { seeded: true })
-              return tables.wrap(client)
+              keeper.open()
+              return ready(tables.wrap(keeper.watch(client)))
             }),
           )
         },
@@ -322,7 +369,7 @@ export class Simulator {
     const { server } = engine
     const simulator = new Simulator(
       engine,
-      { database, tables, serverLog, notes, clientLogs, pending, files },
+      { database, keeper, tables, serverLog, notes, clientLogs, pending, files, skip, scripts },
       options,
     )
     running = simulator
@@ -357,6 +404,19 @@ export class Simulator {
     return this.#clients
   }
 
+  /** A pasta do servidor no disco, os comandos que o cfg dele roda e o nome que os scripts dão a um modelo. */
+  get dir(): string {
+    return this.#options.dir
+  }
+
+  get commandLines(): string[] {
+    return commands(this.#options)
+  }
+
+  nameOf(model: number): string | undefined {
+    return this.#names.of(model)
+  }
+
   /** Resources no ar (e, com `starting`, as que estão subindo), com a pasta delas no disco. */
   #started(starting = false): { name: string; path: string }[] {
     return this.#placed([...this.engine.server.resources].filter(({ state }) => state === 'started' || (starting && state === 'starting')))
@@ -376,10 +436,10 @@ export class Simulator {
     if (existing?.player.state === 'joined') return existing
     // Expulso pelo servidor, ele volta como outro client.
     if (existing !== undefined) this.#forget(existing.manager)
-    const name = number === 1 ? 'Agente' : `Agente ${number}`
+    if (!this.#renewed.has(number) && this.keeper.equip(number)) this.notes.push({ channel: 'server oxmysql', text: `player ${number} had no character, so it got a copy of the most complete one of player 1, only here` })
     const { client: manager, player } = await this.engine.connect(
-      { name, identifiers: identifiersOf(name, number, this.#options.identifiers) },
-      { watchdog: { timeoutMs: 15_000 } },
+      { name: nameOf(number), identifiers: identifiersOf(number, this.#options.identifiers) },
+      { watchdog: { timeoutMs: 15_000 }, wallClock: this.#skip.now },
     )
     const added = manager as unknown as Added
     const log = this.#clientLogs.get(added.process) ?? new Log()
@@ -390,9 +450,10 @@ export class Simulator {
     const body = new Body(manager, this.map, (model) => this.#names.of(model), playerOf, this.#outfits, (dict, name) => findMask(this.#started().map(({ path }) => path), dict, name), this.#field, (text) =>
       this.notes.push({ channel: `${added.process} game`, text }),
     )
-    const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server) }
+    const client: Client = { number, manager, player, log, body, profile: this.#watch(manager), loading: new Loading(manager, this.engine.server), focus: watchFocus(manager) }
     this.#clients.set(number, client)
     this.#natives.join(manager)
+    this.#trace?.join(manager, number)
     // Esperando a entrada, o relógio pode correr; esperando a tela, não: quem já está no jogo o veria acelerar.
     const done = this.expect('wait')
     let started = false
@@ -449,6 +510,7 @@ export class Simulator {
   #forget(manager: ResourceManager): void {
     const added = manager as unknown as Added
     this.#clientLogs.delete(added.process)
+    this.#trace?.leave(manager)
     try {
       added.leave()
     } catch (error) {
@@ -524,17 +586,108 @@ export class Simulator {
   async request(client: Client, host: string, request: NuiRequest): Promise<NuiResponse> {
     // As ações da bridge esperam o jogo: é nelas que o relógio pode correr.
     if (host.toLowerCase() === 'agent_bridge') {
-      const done = this.expect(paceOf(request.body))
+      const pace = paceOf(request.body)
+      if (pace === undefined) return client.manager.nui!.request(host, request)
+      const done = this.expect(pace)
       return client.manager.nui!.request(host, request).finally(done)
     }
     this.#touch()
-    return client.manager.nui!.request(host, request).finally(() => this.#touch())
+    const answer = client.manager.nui!.request(host, request)
+    if (this.#trace !== undefined) this.#trace.nui(client.number, host, request, answer)
+    return answer.finally(() => this.#touch())
+  }
+
+  /** game_trace, e o `trace` do game_run (`mark` antes dos passos, `since` depois). */
+  async record({ action, mark, ...given }: Record<string, unknown>): Promise<unknown> {
+    // O fxpilot manda null no que não veio.
+    const options = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== null))
+    if (action === 'status') return this.#hooked()
+    if ((action === 'read' || action === 'stop') && this.#trace === undefined) throw new Error('nada gravado: chame game_trace com action "start" antes')
+    const trace = (this.#trace ??= new Trace({
+      server: this.engine.server,
+      now: () => this.engine.clock.now,
+      clients: () => this.#clients.values(),
+      database: () => this.#scripts.client,
+    }))
+    switch (action) {
+      case 'start':
+        return trace.start(options)
+      case 'read':
+        return trace.read(options)
+      case 'stop': {
+        const result = trace.stop(options)
+        this.#trace = undefined
+        return result
+      }
+      case 'mark':
+        return trace.mark()
+      case 'since': {
+        // O que o último passo causou ainda pode estar a caminho: um tick do servidor, a query e a resposta.
+        const until = this.engine.clock.now + 250
+        while (this.engine.clock.now < until && this.crash === undefined && !this.#stopped) await sleep(5)
+        const result = trace.since(mark as Parameters<Trace['since']>[0])
+        if (!trace.on) this.#trace = undefined
+        return result
+      }
+      default:
+        throw new Error(`game_trace não conhece a ação ${String(action)}`)
+    }
+  }
+
+  /** O que a gravação tem ligado nos processos agora: desligada, nada. */
+  #hooked(): { recording: boolean; hooks: string[] } {
+    const managers = [this.engine.server, ...[...this.#clients.values()].map(({ manager }) => manager)]
+    const { oxmysql } = this.engine.server
+    const { client, connection } = this.#scripts
+    const hooks = {
+      events: managers.some(({ events }) => events.onTrigger.connected),
+      statebags: managers.some(({ states }) => states.onChange.connected),
+      commands: managers.some(({ console }) => Object.hasOwn(console.commands, 'invokeDirect')),
+      queries: oxmysql !== undefined && Object.hasOwn(oxmysql, 'query'),
+      database: client !== undefined && client.connection !== connection,
+    }
+    return { recording: this.#trace?.on === true, hooks: Object.entries(hooks).flatMap(([name, on]) => (on ? [name] : [])) }
+  }
+
+  /** Adianta o relógio do jogo e o de parede dos scripts. */
+  async skip(seconds: number) {
+    const before = this.engine.clock.now
+    // Num pulo longo os clients rodam a 10 quadros: uma hora a 60 são 216 mil, e os Wait vencem do mesmo jeito.
+    const clients = seconds > 60 && !this.#skip.active ? [...this.#clients.values()] : []
+    let frame = SKIP_FRAME
+    const pace = () => {
+      for (const { manager } of clients) (manager as unknown as Added).pace(frame)
+    }
+    pace()
+    // Num servidor pesado nem assim cabe no prazo: os quadros ficam mais raros, até 1 por segundo de jogo.
+    const [start, end] = [performance.now(), before + seconds * 1000]
+    let [last, at] = [start, before]
+    const hurry = setInterval(() => {
+      const [real, now] = [performance.now(), this.engine.clock.now]
+      const needed = ((end - now) * (real - last)) / Math.max(1, now - at)
+      const left = Math.max(1000, SKIP_TARGET - (real - start))
+      if (clients.length > 0 && needed > left && frame < SKIP_SLOWEST) {
+        frame = Math.min(SKIP_SLOWEST, Math.ceil((frame * needed) / left))
+        pace()
+      }
+      ;[last, at] = [real, now]
+    }, 1000)
+    let result
+    try {
+      result = await this.#skip.run(seconds, () => this.#schedule())
+    } finally {
+      clearInterval(hurry)
+      for (const client of clients) if (this.#clients.get(client.number) === client) (client.manager as unknown as Added).pace(client.profile.frame)
+    }
+    this.skipped += this.engine.clock.now - before
+    if (this.crash !== undefined) throw new Error(this.crash)
+    return result
   }
 
   /** Alguém espera o jogo andar: enquanto isso, e com tudo quieto, o relógio acelera. */
   expect(pace: Pace): () => void {
     const id = Symbol(pace)
-    this.#waits.set(id, pace)
+    this.#waits.set(id, { pace, since: performance.now() })
     // Já: o laço pode estar dormindo até o próximo frame.
     this.#schedule()
     return () => void this.#waits.delete(id)
@@ -603,24 +756,24 @@ export class Simulator {
     return this.map.around(x, y, z, margin).map(({ model, ...piece }) => ({ shape: props.nameOf(model), ...piece }))
   }
 
-  /** O mundo de um client agora, para a tela dele. */
-  world(client: Client) {
+  /** O mundo de um client agora, para a tela dele; `shot`, pela câmera de uma foto. */
+  world(client: Client, shot?: Scene['forced']) {
     // O timer do Node no Windows só acorda a cada 16 ou 31 ms: sem isto o player andaria aos trancos na tela.
-    if (!this.#stopped && this.crash === undefined && performance.now() - this.#real > this.#frame * 0.8) this.#turn()
+    if (!this.#stopped && this.crash === undefined && performance.now() - this.#real > FRAME * 0.8) this.#turn()
     const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
-    return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names)
+    client.body.scene.forced = shot
+    try {
+      return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names)
+    } finally {
+      client.body.scene.forced = undefined
+    }
   }
 
-  /** Quantos quadros por segundo o jogo de um client roda: o de quem joga pode ir além dos 60 de sempre. */
+  /** Quantos quadros por segundo o jogo de um client roda: 30 ou 60. */
   pace(client: Client, fps: number): void {
     if (this.#clients.get(client.number) !== client) return
-    this.#frames.set(client, 1000 / fps)
+    client.profile.frame = 1000 / fps
     ;(client.manager as unknown as Added).pace(1000 / fps)
-  }
-
-  /** O quadro mais curto entre os clients. */
-  get #frame(): number {
-    return Math.min(FRAME, ...[...this.#clients.values()].map((client) => this.#frames.get(client) ?? FRAME))
   }
 
   /** Uma tecla do teclado de um client, pelo nome dela no FiveM: aperta os controles e roda os comandos do RegisterKeyMapping. */
@@ -638,7 +791,12 @@ export class Simulator {
     const profile = new Profile(manager, () => this.#clients.size)
     const names = manager.side === 'server' ? { client: ['TriggerClientEventInternal', 'TriggerLatentClientEventInternal'] } : { server: ['TriggerServerEventInternal', 'TriggerLatentServerEventInternal'] }
     for (const [way, natives] of Object.entries({ ...names, local: ['TriggerEventInternal'] })) {
-      for (const native of natives) before(manager, native, (event: string) => profile.event(way as 'client' | 'server' | 'local', String(event)))
+      for (const native of natives) {
+        before(manager, native, (...args: unknown[]) => {
+          profile.event(way as 'client' | 'server' | 'local', String(args[0]))
+          if (this.#trace !== undefined) this.#trace.sent(manager, native, args)
+        })
+      }
     }
     return profile
   }
@@ -653,6 +811,16 @@ export class Simulator {
     )
     if (reset) for (const profile of [this.#profile, ...clients.map((client) => client.profile)]) profile.reset()
     return report
+  }
+
+  /** Confere os arquivos de uma resource, iniciada ou não, noutra thread (sim/src/assets.ts). */
+  checkAssets(name: string, file: string | undefined, all: boolean) {
+    const found = this.engine.server.getResource(name, false)
+    if (found === undefined) throw new Error(`não há a resource ${name} no emulador (nova na pasta? rode server_command "refresh")`)
+    const started = found.state === 'started'
+    const folders = [...this.#started(), ...(started ? [] : this.#placed([found]))]
+    const build = parseGameBuild(this.engine.server.console.variables.find('sv_enforceGameBuild')?.value ?? '') ?? 0
+    return aside('assets', { resource: found.name, started, folders, metadata: found.metadata, build, file, all })
   }
 
   /** Um arquivo `resource/caminho`, como os scripts o chamam, no disco. */
@@ -676,28 +844,61 @@ export class Simulator {
 
   stop(): void {
     this.#stopped = true
+    this.#skip.stop()
     clearTimeout(this.#timer as NodeJS.Timeout)
     clearImmediate(this.#timer as NodeJS.Immediate)
+    // Como no jogo: é na saída do player que os scripts gravam onde ele estava e o que ele tinha.
+    try {
+      if (this.crash === undefined && this.#clients.size > 0) {
+        for (const { player } of this.#clients.values()) this.#survive(() => player.quit('Exiting'))
+        for (let i = 0; i < FAREWELL; i++) this.#survive(() => this.engine.advance(50))
+      }
+    } catch {
+      // O script que falhou na saída já está fora; o que foi gravado até aqui vale.
+    }
+    this.keeper.save()
+  }
+
+  /** Na próxima entrada o player é uma conta nova, sem o personagem que tinha. */
+  async renew(number: number): Promise<void> {
+    if (number === 1) throw new Error('o player 1 é a pessoa da config: conta nova só para os players 2 em diante')
+    if (this.disconnect(number)) {
+      // O que os scripts gravam na saída dele chega antes de tudo ser apagado.
+      const until = this.engine.clock.now + 1000
+      while (this.engine.clock.now < until && this.crash === undefined && !this.#stopped) await sleep(5)
+    }
+    this.keeper.forget(number)
+    this.#renewed.add(number)
   }
 
   #hurry(): boolean {
     if (this.#waits.size === 0 || this.#pending.size > 0) return false
-    const quiet = performance.now() - this.#touched
-    for (const pace of this.#waits.values()) if (quiet < QUIET[pace]) return false
-    return true
+    const now = performance.now()
+    let long = false
+    for (const { pace, since } of this.#waits.values()) {
+      if (now - this.#touched < QUIET[pace]) return false
+      long ||= now - since >= PROMPT
+    }
+    return long
   }
 
   #schedule(): void {
     if (this.#stopped || this.crash !== undefined) return
     clearTimeout(this.#timer as NodeJS.Timeout)
     clearImmediate(this.#timer as NodeJS.Immediate)
-    this.#timer = this.#hurry() ? setImmediate(this.#turn) : setTimeout(this.#turn, Math.max(1, this.#frame - (performance.now() - this.#real)))
+    // Adiantando, um turno atrás do outro; esperando a rede ou o banco, sem girar à toa.
+    const now = this.#skip.active ? this.#pending.size === 0 : this.#hurry()
+    this.#timer = now ? setImmediate(this.#turn) : setTimeout(this.#turn, this.#skip.active ? 1 : Math.max(1, FRAME - (performance.now() - this.#real)))
   }
 
   readonly #turn = (): void => {
     const now = performance.now()
     const lag = now - this.#real
-    if (this.#hurry()) {
+    if (this.#skip.active) {
+      this.#skip.burst(BURST, () => this.crash === undefined && this.#pending.size === 0, (ms) => this.#survive(() => this.engine.advance(ms)))
+      // Um script que derruba o servidor também encerra o pedido.
+      if (this.crash !== undefined) this.#skip.stop()
+    } else if (this.#hurry()) {
       const before = this.engine.clock.now
       while (performance.now() - now < BURST && this.crash === undefined && this.#hurry()) {
         this.#survive(() => this.engine.advance(FRAME))
@@ -731,19 +932,30 @@ export class Simulator {
 
 interface Parts {
   readonly database: Database
+  readonly keeper: Keeper
   readonly tables: Tables
   readonly serverLog: Log
   readonly notes: Log
   readonly clientLogs: Map<string, Log>
   readonly pending: Set<Promise<unknown>>
   readonly files: ServerFiles
+  readonly skip: Skip
+  readonly scripts: Scripts
+}
+
+interface Scripts {
+  client?: DatabaseClient
+  connection?: DatabaseClient['connection']
 }
 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-/** Andar e segurar controle não dependem de nada fora do jogo; o resto pode estar esperando a NUI. */
-function paceOf(body: Uint8Array): Pace {
-  return /^\{"action":"(go_to|controls)"/.test(Buffer.from(body.subarray(0, 40)).toString('latin1')) ? 'walk' : 'wait'
+/** Andar e segurar controle não dependem de nada fora do jogo; o resto pode estar esperando a NUI. Mostrar um texto não
+ *  espera nada: com o relógio correndo até a resposta voltar, o aviso venceria antes de alguém o ler. */
+function paceOf(body: Uint8Array): Pace | undefined {
+  const action = /^\{"action":"(\w+)"/.exec(Buffer.from(body.subarray(0, 40)).toString('latin1'))?.[1]
+  if (action === 'say') return undefined
+  return action === 'go_to' || action === 'controls' ? 'walk' : 'wait'
 }
 
 function entryOf({ kind, channel, text }: OutputLine): Entry {

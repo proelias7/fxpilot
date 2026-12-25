@@ -34,6 +34,20 @@ const [CLOSEST, FARTHEST] = [0.4, 4]
 const [HOLD, CATCH_UP] = [0.7, 0.1]
 /** Para onde ela pode olhar, em graus, e a inclinação dela ao entrar. */
 const [LOWEST, HIGHEST, TILT] = [-70, 40, -9]
+/** O modo de câmera do jogo que é a primeira pessoa, os outros com a distância de cada um, e a ordem em que a tecla V passa por eles. */
+const EYES = 4
+const DISTANCES: Record<number, number> = { 0: 0.6, 1: 1, 2: 1.7 }
+const NEXT_VIEW = 0
+/** Os contextos de câmera que têm modo próprio: a pé e dirigindo. */
+export const VIEW = { ped: 0, vehicle: 1 }
+/** O campo de visão da primeira pessoa, em graus, mais aberto que o da outra câmera. */
+const EYES_FOV = 65
+/** A altura dos olhos, a de quem está sentado acima do banco, e até onde se olha para cima com eles, em graus. */
+const [EYE, SEATED, SKYWARD] = [0.68, 0.62, 75]
+/** A menos disto do player, em metros, a câmera já está dentro do corpo dele, que some; ele volta a aparecer um pouco mais longe. */
+const [INSIDE, OUTSIDE] = [0.75, 0.95]
+/** Quanto a câmera leva para voltar ao lugar depois de uma parede, e para subir ou descer um degrau, em segundos, e o maior degrau. */
+const [EASE_OUT, CLIMB, RUNG] = [0.12, 0.08, 0.6]
 /** Com a arma apontada, a câmera chega por cima do ombro direito: metros atrás, ao lado e acima, e quanto leva até lá, em segundos. */
 const [CLOSE, SHOULDER, ABOVE, DRAW] = [1.7, 0.48, 0.5, 0.09]
 /** Um salto maior que este num frame é um teleporte: a câmera recomeça atrás do player. */
@@ -69,6 +83,8 @@ interface Link {
  * jogo, que segue o player em terceira pessoa.
  */
 export class Scene {
+  /** A câmera de uma foto do agente (look.ts): vale durante uma leitura do mundo, em que nenhum script roda. */
+  forced: { readonly camera: Camera; readonly floor: number } | undefined
   /** Se quem olha trocou a câmera pelo mapa visto de cima, com o norte para cima. */
   above = false
   /** O campo de visão da arma que o player aponta, em graus; sem valor, ele não aponta nenhuma. */
@@ -99,6 +115,18 @@ export class Scene {
   /** Quantos metros a câmera do jogo está abaixo de onde o player a levaria: os do pulo, e os que sobraram de um que acabou mais alto. */
   #below = 0
   #left = 0
+  /** Quanto da distância até o player as paredes deixam livre, de 0 a 1: encolhe na hora e volta aos poucos. */
+  #free = 1
+  /** Quanto a câmera ainda está abaixo ou acima de onde os degraus já levaram o player, e a altura dele no último frame. */
+  #rung = 0
+  #stood = 0
+  #rising = false
+  /** Quanto os olhos já desceram com quem agachou, em metros. */
+  #crouch = 0
+  /** Se a câmera está dentro do corpo do player, e se um script não quer a primeira pessoa neste frame. */
+  #inside = false
+  #barred = false
+  readonly #modes = new Map<number, number>()
 
   constructor(client: ResourceManager, map: GameMap, motion: Motion, playerOf: PlayerOf, outfits: Outfits) {
     this.#client = client
@@ -113,7 +141,7 @@ export class Scene {
 
   /** A câmera por onde se vê o mundo. */
   get camera(): Camera {
-    return this.#world.cameras.rendered ?? this.#game
+    return this.forced?.camera ?? this.#world.cameras.rendered ?? this.#game
   }
 
   /** Para onde a câmera do jogo olha: "frente", para quem anda com o teclado. */
@@ -128,15 +156,48 @@ export class Scene {
 
   /** Com a arma apontada o mesmo tanto de mouse gira menos, conforme o que a câmera aproxima. */
   private get fine(): number {
-    return this.#game.fov / DEFAULT_FOV
+    return this.#game.fov / (this.#eyes ? EYES_FOV : DEFAULT_FOV)
   }
 
-  /** O mouse de quem testa gira a câmera do jogo, e a roda a aproxima. */
+  /** O contexto de agora: a pé ou num veículo. */
+  get context(): number {
+    return this.#world.playerPed.vehicle === undefined ? VIEW.ped : VIEW.vehicle
+  }
+
+  /** O modo de câmera de um contexto, como o jogo o numera. */
+  modeOf(context: number): number {
+    return this.#modes.get(context) ?? 1
+  }
+
+  setMode(context: number, mode: number): void {
+    // Muitos scripts repetem o mesmo modo a cada frame: a distância que a roda deu continua.
+    if (mode === this.modeOf(context)) return
+    this.#modes.set(context, mode)
+    if (context === this.context && DISTANCES[mode] !== undefined) this.#zoom = DISTANCES[mode]
+  }
+
+  /** Um script não quer a primeira pessoa neste frame. */
+  barEyes(): void {
+    this.#barred = true
+  }
+
+  /** Se a câmera do jogo está nos olhos do player. */
+  get #eyes(): boolean {
+    return !this.#barred && this.modeOf(this.context) === EYES && !fallen(this.#world.playerPed, this.#client.time())
+  }
+
+  /** O mouse de quem testa gira a câmera do jogo, e a roda a aproxima, até os olhos do player. */
   look(right: number, down: number, zoom: number): void {
     this.#heading = this.heading - right * this.fine
-    this.#pitch = Math.max(LOWEST, Math.min(HIGHEST, this.#pitch - down * this.fine))
+    this.#pitch = Math.max(LOWEST, Math.min(this.#eyes ? SKYWARD : HIGHEST, this.#pitch - down * this.fine))
     // Voando, a roda é do script, que muda a velocidade com ela.
-    if (!this.#flying) this.#zoom = Math.max(CLOSEST, Math.min(FARTHEST, this.#zoom * zoom))
+    if (zoom !== 1 && !this.#flying) {
+      if (this.modeOf(this.context) === EYES) {
+        if (zoom > 1) this.setMode(this.context, 0)
+        this.#zoom = CLOSEST
+      } else if (zoom < 1 && this.#zoom === CLOSEST) this.setMode(this.context, EYES)
+      else this.#zoom = Math.max(CLOSEST, Math.min(FARTHEST, this.#zoom * zoom))
+    }
     this.#orbit()
   }
 
@@ -145,11 +206,30 @@ export class Scene {
     const below = rise * HOLD
     this.#left = rise === 0 && this.#below > 0.1 ? this.#below : this.#left * Math.exp(-seconds / CATCH_UP)
     this.#below = below
+    this.#steady(rise, seconds)
+  }
+
+  /** O que a câmera não copia do player no mesmo frame: um degrau, o agachar e a volta de uma parede. */
+  #steady(rise: number, seconds: number): void {
+    const ped = this.#world.playerPed
+    const climbed = ped.z - this.#stood
+    this.#stood = ped.z
+    // No ar ela sobe e desce com ele, sem atraso.
+    const stepped = rise === 0 && !this.#rising && ped.vehicle === undefined && !this.#flying && Math.abs(climbed) < RUNG
+    this.#rising = rise !== 0
+    this.#rung = Math.max(-RUNG, Math.min(RUNG, this.#rung + (stepped ? climbed : 0))) * Math.exp(-seconds / CLIMB)
+    if (Math.abs(this.#rung) < 1e-4 || ped.vehicle !== undefined) this.#rung = 0
+    const low = crouched(ped) ? 0.33 : 0
+    this.#crouch += (low - this.#crouch) * (1 - Math.exp(-seconds / CLIMB))
+    if (Math.abs(low - this.#crouch) < 1e-3) this.#crouch = low
+    this.#orbit(seconds)
   }
 
   /** Um frame de `seconds`: a câmera do jogo vai atrás do player, e as presas a alguém, atrás dele. */
   turn(seconds: number): void {
     this.#attachments.turn()
+    this.#barred = false
+    if (this.#world.input.justPressed(NEXT_VIEW, false)) this.setMode(this.context, ({ 0: 1, 1: 2, 2: EYES } as Record<number, number>)[this.modeOf(this.context)] ?? 0)
     const { x, y, z, vehicle } = this.#world.playerPed
     const [sx, sy, sz] = this.#seen
     this.#seen = [x, y, z]
@@ -177,27 +257,45 @@ export class Scene {
     return !(ped.vehicle ?? ped).collision
   }
 
-  /** Põe a câmera do jogo atrás de quem ela segue, ou mais perto dele se houver uma parede no meio. */
-  #orbit(): void {
+  /** Põe a câmera do jogo atrás de quem ela segue, ou mais perto dele se houver uma parede no meio. `seconds` é o tempo que passou desde a última vez. */
+  #orbit(seconds = 0): void {
     const ped = this.#world.playerPed
     const { vehicle } = ped
+    if (this.#eyes) return this.#see(ped)
     const box = vehicle && (vehicleBox(vehicle.model) ?? [-1, -2.3, -0.6, 1, 2.3, 0.9])
     const { x, y } = vehicle ?? ped
-    const z = (vehicle ?? ped).z - (vehicle === undefined ? Math.max(this.#below, this.#left) : 0)
+    const z = (vehicle ?? ped).z - (vehicle === undefined ? Math.max(this.#below, this.#left) + this.#rung : 0)
     const near = box ? 0 : this.#drawn
-    const target: Vec = [x, y, z + (box ? box[5] : 0.35 + (ABOVE - 0.35 - (crouched(ped) ? 0.33 : 0)) * near)]
+    const target: Vec = [x, y, z + (box ? box[5] : 0.35 + (ABOVE - 0.35 - this.#crouch) * near)]
     const usual = this.#zoom * (box ? 2.5 + (box[4] - box[1]) : BACK)
     const back = usual + (Math.min(usual, CLOSE) - usual) * near
-    const rotation = fromEuler(this.#pitch, 0, this.heading, 2)
+    const rotation = fromEuler(Math.min(HIGHEST, this.#pitch), 0, this.heading, 2)
     const [bx, by, bz] = apply(rotation, SHOULDER * near, -back, 0)
     // Voando, ela atravessa as paredes e o chão com ele.
     const flying = this.#flying
     const free = flying || this.#map.empty ? undefined : this.#map.ray([...target], [x + bx, y + by, target[2] + bz])
-    const k = free === undefined ? 1 : Math.max(0.1, (free.distance - 0.2) / Math.hypot(bx, by, bz))
+    const open = free === undefined ? 1 : Math.max(0.1, Math.min(1, (free.distance - 0.2) / Math.hypot(bx, by, bz)))
+    const k = open < this.#free ? open : this.#free + (open - this.#free) * (1 - Math.exp(-seconds / EASE_OUT))
+    this.#free = k > 0.999 ? 1 : k
     const feet = z + (vehicle ? (vehicleBase(vehicle.model) ?? -0.6) : -PED_HEIGHT)
     const up = target[2] + bz * k
     const fov = DEFAULT_FOV + (this.#scope - DEFAULT_FOV) * near
-    Object.assign(this.#game, { x: x + bx * k, y: y + by * k, z: flying ? up : Math.max(feet + 0.15, up), rotation, fov })
+    const at = { x: x + bx * k, y: y + by * k, z: flying ? up : Math.max(feet + 0.15, up) }
+    // Encostada numa parede ela entraria no boneco: os braços e as costas dele passariam por dentro dela a cada passo.
+    this.#inside = box === undefined && Math.hypot(at.x - x, at.y - y, at.z - target[2]) < (this.#inside ? OUTSIDE : INSIDE)
+    Object.assign(this.#game, at, { rotation, fov })
+  }
+
+  /** Põe a câmera do jogo nos olhos do player. Ela não balança com o passo, como a cabeça do boneco. */
+  #see(ped: ClientEntity): void {
+    const { vehicle } = ped
+    this.#free = 1
+    this.#inside = true
+    const seat = vehicle && placeOfSeat(vehicle, ped.seat)
+    const [x, y, z] = seat ? apply(vehicle!.rotation, seat[0], seat[1], seat[2] + SEATED) : [0, 0, EYE - this.#crouch - this.#rung]
+    const from = vehicle ?? ped
+    const fov = EYES_FOV + (Math.min(EYES_FOV, this.#scope) - EYES_FOV) * (vehicle ? 0 : this.#drawn)
+    Object.assign(this.#game, { x: from.x + x, y: from.y + y, z: from.z + z, rotation: fromEuler(this.#pitch, 0, this.heading, 2), fov })
   }
 
   #follow(camera: Camera, { at, on }: Link): void {
@@ -257,6 +355,8 @@ export class Scene {
         const reach = REACH[type]
         if (reach === undefined || entity.vehicle !== undefined || far(entity) > reach) return false
         if (this.hides(entity) && (type !== EntityType.ped || camera === this.#game)) return false
+        // Os próprios braços se veem na mão, não onde o corpo está.
+        if (this.#inside && camera === this.#game && entity === this.#world.playerPed) return true
         // De perto só um pedaço cabe na tela: vale qualquer altura do corpo. Um carro é maior que o ponto do meio dele.
         return type === EntityType.vehicle || [-0.9, -0.45, 0, 0.4, 0.66].some((up) => this.project(entity.x, entity.y, entity.z + up).visible)
       })
@@ -265,19 +365,20 @@ export class Scene {
   }
 
   describe() {
-    if (this.#world.cameras.rendered === undefined) this.#orbit()
+    if (this.#world.cameras.rendered === undefined && this.forced === undefined) this.#orbit()
     const { camera } = this
     const actors = this.#actors(camera)
     return {
       camera: { x: camera.x, y: camera.y, z: camera.z, m: camera.rotation, fov: camera.fov },
       /** Se é a câmera do jogo, que o mouse de quem testa gira. */
       game: camera === this.#game,
-      floor: this.#floor(camera, camera === this.#game ? undefined : actors[0]),
+      floor: this.forced?.floor ?? this.#floor(camera, camera === this.#game ? undefined : actors[0]),
       actors: actors.map((entity) => (entityTypeOf(entity.type) === EntityType.vehicle ? this.#vehicle(entity) : this.#ped(entity))),
     }
   }
 
   #place(entity: ClientEntity) {
+    const ped = this.#world.playerPed
     const [x, y, z] = this.#motion.place(entity)
     return {
       x,
@@ -287,7 +388,9 @@ export class Scene {
       model: entity.model >>> 0,
       alpha: Math.round((entity.alpha / 255) * 100) / 100,
       hidden: this.hides(entity),
-      self: entity === this.#world.playerPed,
+      self: entity === ped,
+      /** Se a câmera está dentro dele: do player só se veem a arma e os braços que a seguram, e do carro dele, nada. */
+      ...(this.#inside && this.camera === this.#game && (entity === ped || entity === ped.vehicle) ? { inside: true } : {}),
     }
   }
 
@@ -380,8 +483,9 @@ export class Scene {
 
   /** A altura do chão que a câmera vê: a embaixo de quem está em cena, ou do player se ele está por perto. */
   #floor(camera: Camera, first: ClientEntity | undefined): number {
+    // O chão sobe um degrau junto com a câmera.
     const under = (entity: ClientEntity) =>
-      entityTypeOf(entity.type) === EntityType.ped ? this.#motion.place(entity)[2] - PED_HEIGHT - this.#motion.air(entity) : entity.z + (vehicleBase(entity.model) ?? -0.6)
+      entityTypeOf(entity.type) === EntityType.ped ? this.#motion.place(entity)[2] - PED_HEIGHT - this.#motion.air(entity) - (entity === this.#world.playerPed && camera === this.#game ? this.#rung : 0) : entity.z + (vehicleBase(entity.model) ?? -0.6)
     if (first !== undefined) return under(first)
     const ped = this.#world.playerPed
     if (Math.hypot(ped.x - camera.x, ped.y - camera.y) < 400) return this.plane ?? under(ped.vehicle ?? ped)

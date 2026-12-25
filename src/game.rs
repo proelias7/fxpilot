@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::logbuf::clean;
 use crate::players::Player;
 use crate::supervisor::port_open;
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
 
-#[derive(Deserialize, JsonSchema, Default, Clone, Copy)]
+#[derive(Deserialize, Serialize, JsonSchema, Default, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     #[default]
@@ -71,6 +71,15 @@ pub enum Step {
         /// Padrão 15000.
         timeout_ms: Option<u32>,
     },
+    /// Só no emulador: aperta uma tecla como o jogador (nome do FiveM: "E", "F6", "LMENU", "MOUSE_LEFT"), o que dispara controles
+    /// e RegisterKeyMapping. Segura por `ms` (padrão 80). Com a NUI com o foco, a tecla vai para a página, como no teclado.
+    Key { key: String, ms: Option<u32> },
+    /// Gira a câmera do jogador até a mira passar pelo ponto (x, y, z) ou pela entidade (`entity`: handle no client), para
+    /// raycast e alvo (ox_target). Devolve o erro que sobrou em graus e falha acima de 3. Padrão do timeout: 3000.
+    LookAt { x: Option<f64>, y: Option<f64>, z: Option<f64>, entity: Option<i64>, timeout_ms: Option<u32> },
+    /// Só no emulador: adianta o relógio em `seconds` (até 7200) com todos os Wait/SetTimeout rodando, e junto os.time e NOW()
+    /// (salário, fome, cooldown, prisão). Vale para todos os players. Leva no máximo 60 s reais.
+    Skip { seconds: f64 },
     /// Espera uma expressão Lua do client ficar verdadeira (conferida a cada frame). Falha no timeout (padrão 5000).
     WaitUntil { code: String, timeout_ms: Option<u32> },
     /// Pausa fixa. Prefira wait_until ou nui_wait.
@@ -94,6 +103,9 @@ impl Step {
             Step::Command { .. } => "command",
             Step::Controls { .. } => "controls",
             Step::GoTo { .. } => "go_to",
+            Step::Key { .. } => "key",
+            Step::LookAt { .. } => "look_at",
+            Step::Skip { .. } => "skip",
             Step::WaitUntil { .. } => "wait_until",
             Step::Sleep { .. } => "sleep",
             Step::NuiClick { .. } => "nui_click",
@@ -131,9 +143,8 @@ const LOCATE: &str = r#"
   const r = el.getBoundingClientRect();
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), tag: el.tagName.toLowerCase(), text: (el.innerText || el.placeholder || '').trim().slice(0, 80) };"#;
 
-/// Quanto a página raiz encolhe as NUIs.
-const FIT: &str =
-    "(() => { const f = document.querySelector('iframe'); return f?.offsetWidth ? f.getBoundingClientRect().width / f.offsetWidth : 1 })()";
+/// Quanto a página raiz encolhe a NUI da resource. Outros iframes não servem: as telas no mundo (CreateDui) não encolhem.
+const FIT: &str = "const f = [...document.querySelectorAll('iframe')].find((f) => f.name === args.resource); return f?.offsetWidth ? f.getBoundingClientRect().width / f.offsetWidth : 1;";
 
 const SNAPSHOT: &str = r#"
   const elements = [];
@@ -159,6 +170,33 @@ const TYPE: &str = r#"
   el.dispatchEvent(new InputEvent('input', { bubbles: true, data: args.text, inputType: 'insertText' }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return { ok: true, value: el.isContentEditable ? el.textContent : el.value };"#;
+
+/// A câmera anda ao girar (ela orbita o ped): o ângulo é corrigido em alguns frames.
+const LOOK_AT: &str = r#"
+if a.entity then
+    local exists = DoesEntityExist(a.entity)
+    if not exists or exists == 0 then error('no entity ' .. a.entity .. ' on this client', 0) end
+end
+local deadline, off = GetGameTimer() + a.timeout, 180.0
+repeat
+    local at = a.entity and GetEntityCoords(a.entity) or vector3(a.x, a.y, a.z)
+    local from, rot = GetGameplayCamCoord(), GetGameplayCamRot(2)
+    local dx, dy, dz = at.x - from.x, at.y - from.y, at.z - from.z
+    local flat, far = math.sqrt(dx * dx + dy * dy), math.sqrt(dx * dx + dy * dy + dz * dz)
+    local pitch, yaw = math.rad(rot.x), math.rad(rot.z)
+    local dot = (-math.sin(yaw) * math.cos(pitch) * dx + math.cos(yaw) * math.cos(pitch) * dy + math.sin(pitch) * dz) / far
+    off = math.deg(math.acos(math.max(-1.0, math.min(1.0, dot))))
+    if off <= 0.5 then break end
+    local turn = (math.deg(math.atan(-dx, dy)) - rot.z + 180.0) % 360.0 - 180.0
+    SetGameplayCamRelativeHeading(GetGameplayCamRelativeHeading() + turn)
+    SetGameplayCamRelativePitch(GetGameplayCamRelativePitch() + math.deg(math.atan(dz, flat)) - rot.x, 1.0)
+    Wait(0)
+    Wait(0)
+until GetGameTimer() > deadline
+local out = { ok = off <= 3.0, errorDeg = math.floor(off * 10 + 0.5) / 10 }
+if not out.ok then out.error = 'the camera could not point there (too high, too low, too close, or a script camera is rendering)' end
+return out
+"#;
 
 const VISIBLE_TEXT: &str = r#"
   if (!document.body) return null;
@@ -297,12 +335,26 @@ impl Game {
                 sleep(Duration::from_millis(100)).await;
             }
         }
+        self.peek(action, args).await
+    }
+
+    /// Como `client`, sem instalar nem atualizar a bridge: falha se o client não a tem carregada.
+    pub async fn peek(&self, action: &str, args: Value) -> Result<Value> {
         let body = json!({ "action": action, "args": args }).to_string();
         let expr =
             format!("fetch('https://agent_bridge/run', {{ method: 'POST', body: {} }}).then(r => r.json())", serde_json::to_string(&body)?);
         timeout(Duration::from_secs(120), self.cdp.eval("agent_bridge", &expr))
             .await
             .map_err(|_| anyhow!("a ação '{action}' não respondeu em 120 s"))?
+    }
+
+    /// O id deste player no servidor; None se ele não está nele. Não instala nada nem espera um client fechado.
+    pub async fn server_id(&self) -> Result<Option<i64>> {
+        if !self.cdp.has_context("agent_bridge").await? {
+            return Ok(None);
+        }
+        let answer = self.peek("eval", json!({ "code": "GetPlayerServerId(PlayerId())" })).await?;
+        Ok(answer["result"].as_i64())
     }
 
     /// Comando no console do servidor (RCON local), com a saída sem códigos de cor.
@@ -441,7 +493,10 @@ impl Game {
         let el = self.nui_locate(resource, text, selector, timeout_ms).await?;
         let before = if settle_ms > 0 { self.watch(resource).await.ok().map(|(n, _)| n) } else { None };
         // O clique é na página raiz. A tela do simulador encaixada na janela do fxpilot mostra as NUIs menores.
-        let fit = self.cdp.call("Runtime.evaluate", json!({ "expression": FIT, "returnByValue": true })).await?;
+        let fit = self
+            .cdp
+            .call("Runtime.evaluate", json!({ "expression": js(FIT, &json!({ "resource": resource })), "returnByValue": true }))
+            .await?;
         let fit = fit["result"]["value"].as_f64().unwrap_or(1.0);
         let [x, y] = ["x", "y"].map(|side| el[side].as_f64().unwrap_or_default() * fit);
         self.cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
@@ -563,10 +618,10 @@ impl Game {
         Ok(())
     }
 
-    /// Leva o client para dentro do servidor configurado e espera a bridge responder.
-    pub async fn connect(&self) -> Result<Value> {
+    /// Leva o client para dentro do servidor configurado e espera a bridge responder. `new_account`: só no simulador.
+    pub async fn connect(&self, new_account: bool) -> Result<Value> {
         if self.cfg.simulated {
-            let joined = self.bridge.sim("connect", &json!({ "player": self.player.number() })).await?;
+            let joined = self.bridge.sim("connect", &json!({ "player": self.player.number(), "new_account": new_account })).await?;
             let state = self.client("state", Value::Null).await?;
             let how = if joined["already"] == true { "já estava no servidor emulado" } else { "entrou no servidor emulado" };
             return Ok(json!({ "ok": true, "how": how, "state": state }));
@@ -728,6 +783,22 @@ impl Game {
         self.client("state", json!({})).await.unwrap_or_else(|e| json!({ "error": format!("{e:#}") }))
     }
 
+    /// A tecla no emulador; com a NUI com o foco, quem a recebe é a página.
+    async fn key(&self, key: &str, ms: Option<u32>, settle_ms: u64) -> Result<Value> {
+        ensure!(self.cfg.simulated, "key só existe no emulador (env \"sim\"); no game use command (o do RegisterKeyMapping) ou controls");
+        let before = if settle_ms > 0 { Some(self.visible_names().await) } else { None };
+        let mut result = self.bridge.sim("key", &json!({ "player": self.player.number(), "key": key, "ms": ms })).await?;
+        if let Some(page) = result["nui"].as_str() {
+            return self.nui_key(page, settle_ms).await;
+        }
+        if let Some(before) = before
+            && result["ok"] == true
+        {
+            result["screen"] = self.settle_any(&before, settle_ms).await;
+        }
+        Ok(result)
+    }
+
     /// Executa um passo. `settle_ms` > 0 (só no último passo do game_run) faz cliques, teclas e
     /// comandos esperarem a NUI reagir e devolverem a tela nova em `screen`.
     pub async fn step(&self, step: &Step, settle_ms: u64) -> Result<Value> {
@@ -746,6 +817,21 @@ impl Game {
             Step::Controls { controls, ms } => self.client("controls", json!({ "controls": controls, "ms": ms })).await,
             Step::GoTo { x, y, z, dx, dy, speed, timeout_ms } => {
                 self.client("go_to", json!({ "x": x, "y": y, "z": z, "dx": dx, "dy": dy, "speed": speed, "timeoutMs": timeout_ms })).await
+            }
+            Step::Key { key, ms } => self.key(key, *ms, settle_ms).await,
+            Step::LookAt { x, y, z, entity, timeout_ms } => {
+                let target = match (entity, x, y, z) {
+                    (Some(entity), None, None, None) => format!("entity = {entity}"),
+                    (None, Some(x), Some(y), Some(z)) => format!("x = {x:?}, y = {y:?}, z = {z:?}"),
+                    _ => bail!("look_at: informe x, y e z, ou só entity (handle no client)"),
+                };
+                let timeout = timeout_ms.unwrap_or(3000).min(20_000);
+                let mut answer = self.lua(Side::Client, &format!("local a = {{ {target}, timeout = {timeout} }}\n{LOOK_AT}")).await?;
+                Ok(if answer["ok"] == false { answer } else { answer["result"].take() })
+            }
+            Step::Skip { seconds } => {
+                ensure!(self.cfg.simulated, "skip só existe no emulador (env \"sim\"); no game, espere com sleep ou mude o dado no banco");
+                self.bridge.sim("skip", &json!({ "seconds": seconds })).await
             }
             Step::WaitUntil { code, timeout_ms } => self.client("wait_until", json!({ "code": code, "timeoutMs": timeout_ms })).await,
             Step::Sleep { ms } => {

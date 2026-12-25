@@ -1,0 +1,7 @@
+<!doctype html>
+<script>
+  const post = (name, body) => fetch(`https://rastro/${name}`, { method: 'POST', body: JSON.stringify(body) })
+  addEventListener('message', ({ data }) => {
+    if (data.action === 'resposta') post('visto', { saldo: data.saldo })
+  })
+</script>

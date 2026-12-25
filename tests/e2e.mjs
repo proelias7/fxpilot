@@ -40,9 +40,9 @@ function check(cond, message) { if (!cond) throw new Error(message); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isJpeg = (img) => img?.mimeType === 'image/jpeg' && Buffer.from(img.data, 'base64').subarray(0, 2).equals(Buffer.from([0xff, 0xd8]));
 
-await test('lista as 25 tools', async () => {
+await test('lista as 32 tools', async () => {
   const names = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
-  check(names.length === 25, `esperava 25, vieram ${names.length}: ${names}`);
+  check(names.length === 32, `esperava 32, vieram ${names.length}: ${names}`);
 });
 
 await test('env_status: banco, servidor e client rodando', async () => {

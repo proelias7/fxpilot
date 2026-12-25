@@ -77,7 +77,8 @@ async fn wake(conn: &Conn, resource: &str) -> Result<Option<i64>> {
     let expression = format!("window.__wake?.({}) ?? false", json!(resource));
     let r = conn.call("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true })).await?;
     if r["result"]["value"] != true {
-        return Ok(None);
+        // Ela pode ter acabado de carregar entre a procura do contexto e esta resposta.
+        return Ok(conn.context(resource));
     }
     for _ in 0..100 {
         if let Some(ctx) = conn.context(resource) {

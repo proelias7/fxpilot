@@ -1,6 +1,7 @@
 import type { ResourceManager } from '../engine/src/core/engine/index.ts'
 import type { ClientWorld } from '../engine/src/core/engine/world/client.ts'
 import { LuaVector } from '../engine/src/core/lua/index.ts'
+import { hashString } from '../engine/src/core/natives/index.ts'
 import type { NativePointer, ResultType } from '../engine/src/core/natives/types.ts'
 import { Pictures } from './game/pictures.ts'
 import { vehicleBox } from './models.ts'
@@ -294,6 +295,8 @@ export class Drawn {
     set('SetTextProportional', 'BOOL on', () => {})
     set('SetTextLeading', 'int lines', () => {})
 
+    // O rótulo do jogo para um aviso longo, em pedaços; o motor não o conhece.
+    text.addLabel(hashString('CELL_EMAIL_BCON'), '~a~'.repeat(10))
     for (const name of ['BeginTextCommandDisplayText', 'BeginTextCommandDisplayHelp', 'BeginTextCommandThefeedPost']) {
       set(name, 'char* label', (label: string | null) => text.begin(label ?? ''))
     }

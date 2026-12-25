@@ -4,10 +4,10 @@ import { join, relative } from 'node:path'
 import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
 import type { PedWeapon } from '../../engine/src/core/engine/world/weapons.ts'
 import { hashString } from '../../engine/src/core/natives/index.ts'
-import clips from '../clips.json'
+import clips from '../clips.json' with { type: 'json' }
 import { PerFolder } from '../folders.ts'
 import { walk } from '../models.ts'
-import table from '../weapons.json'
+import table from '../weapons.json' with { type: 'json' }
 
 export const hash = (name: string) => (name === '' ? 0 : hashString(name) >>> 0)
 

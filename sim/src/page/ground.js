@@ -10,13 +10,7 @@ const [REACH, HIGHER] = [150, 4]
 const CLEAR = 0.2
 
 /** Até quantos metros da câmera há o que ver, com ela a `height` metros do chão. Dali em diante é tudo neblina. */
-export const reachOf = (height) => REACH + HIGHER * Math.max(0, height)
-
-/** Quanto da cor do horizonte cobre o que está a `far` metros da câmera, de 0 a 1. A conta é a mesma do chão, em FRAGMENT. */
-export function hazeAt(far, reach) {
-  const k = Math.max(0, Math.min(1, (far / reach - CLEAR) / (1 - CLEAR)))
-  return k * k * (3 - 2 * k)
-}
+const reachOf = (height) => REACH + HIGHER * Math.max(0, height)
 
 /** Quantas linhas a tela teria para escolher o nível de cada quadro: mais que isto só traria mais quadros, sem mais detalhe. */
 const LINES = 540

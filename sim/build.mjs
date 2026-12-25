@@ -28,6 +28,13 @@ if (!existsSync(here('engine/node_modules/vite'))) run('npm', ['ci', '--no-audit
  * mais derruba o build: é o aviso para conferir se o motor já corrigiu.
  */
 const FIXES = {
+  // O client que passa a sincronizar uma entidade criada pelo servidor não sabe de que resource ela é, e apagava isso.
+  'core/engine/world/server.ts': [
+    [
+      `    entity.state = state\n    entity.hasSynced = true`,
+      `    entity.state = state.scriptHash || entity.firstOwner !== undefined ? state : { ...state, scriptHash: entity.state.scriptHash }\n    entity.hasSynced = true`,
+    ],
+  ],
   // O dump é importado noutra thread (aside.ts), e o banco pronto passa para cá inteiro.
   'core/db/client.ts': [
     [
@@ -127,7 +134,76 @@ const FIXES = {
   ],
   // O hook de contagem parava a VM antes de cada instrução, e um campo que o motor não zera ligava junto o de linhas: uma
   // ida ao JavaScript por linha de Lua. Quem o liga agora é o próprio módulo (watchdog.mjs).
-  'core/lua/state.ts': [[`    this.runtime.exports.fr_sethook(this.L, interval)\n`, ``]],
+  'core/lua/state.ts': [
+    [`    this.runtime.exports.fr_sethook(this.L, interval)\n`, ``],
+    [`    this.#entries++\n`, `    this.#entries++\n    this.entered = (this.entered ?? 0) + 1\n`],
+  ],
+  // A cada tick o motor entrava duas vezes no Lua de cada resource, mesmo sem nenhuma thread na hora: num servidor de 147,
+  // de cada player. Agora o Lua diz quando a próxima thread acorda, e até lá, se ninguém mais entrou nele, não há o que fazer.
+  'core/scripting/lua/scheduler.lua': [
+    [
+      `    local count, kept = #queue, 0
+    for i = 1, count do
+        local thread = queue[i]
+        if thread.deadline <= now then
+            due[#due + 1] = thread
+        else
+            kept = kept + 1
+            queue[kept] = thread
+        end
+    end
+    for i = kept + 1, count do
+        queue[i] = nil
+    end
+`,
+      `    local count, kept = #queue, 0
+    local wake = math.huge
+    for i = 1, count do
+        local thread = queue[i]
+        local deadline = thread.deadline
+        if deadline <= now then
+            due[#due + 1] = thread
+        else
+            kept = kept + 1
+            queue[kept] = thread
+            if deadline < wake then
+                wake = deadline
+            end
+        end
+    end
+    for i = kept + 1, count do
+        queue[i] = nil
+    end
+    if #due == 0 and #pending == 0 then
+        return wake
+    end
+`,
+    ],
+  ],
+  'core/scripting/runtime.ts': [
+    [
+      `    this.state.call(this.#collect!)
+  }
+`,
+      `    if (this.idle && this.host.clock() < this.wake) return
+    const [wake] = this.state.call(this.#collect!)
+    this.wake = wake === undefined ? undefined : Number(wake)
+    this.left = this.state.entered
+  }
+
+  /** Se não há thread para acordar até \`wake\`: ninguém entrou no Lua desde que ele disse isso. */
+  get idle() {
+    return this.wake !== undefined && this.left === this.state.entered && this.state.dead === undefined
+  }
+`,
+    ],
+  ],
+  'core/engine/manager.ts': [
+    [
+      `      if (resource.runtimes.includes(runtime)) resource.enter(() => runtime.resume(), runtime)`,
+      `      if (!runtime.idle && resource.runtimes.includes(runtime)) resource.enter(() => runtime.resume(), runtime)`,
+    ],
+  ],
   // Quem saía continuava rodando escondido, com os scripts e a memória dele (uns 200 MB), e cada volta somava outro.
   'core/engine/engine.ts': [
     [`const name = \`client \${this.#clients.length + 1}\``, `const name = \`client \${(this.connected = (this.connected ?? 0) + 1)}\``],
