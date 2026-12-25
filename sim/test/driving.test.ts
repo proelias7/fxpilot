@@ -183,6 +183,28 @@ test('uma escada baixa e inclinada é rampa, não parede', () => {
   assert.ok(car.at[1] > 30 && Math.abs(car.at[2] - 6.6) < 0.3 && car.rotation[8]! > 0.95, `parou em ${car.at}`)
 })
 
+test('com a direção solta, o bico não prende na mureta de uma subida estreita e torta', () => {
+  // O alto da rampa de um mapa de verdade: o piso cai para o lado da mureta, de 0,42 m, e leva o carro para ela.
+  const [a, b, c, d, e, f, g, h] = [[-4.4, -5.61, 15.65], [2.41, -5.32, 17.68], [2.89, -8.69, 16.88], [-3.86, -9.99, 15.65], [3.48, -5.01, 17.68], [3.94, -8.66, 16.92], [21.92, -7.82, 17.72], [21.64, 0.31, 17.75]] as const satisfies readonly P[]
+  const wall = (from: P, to: P) => {
+    const [top, end] = [[from[0], from[1], from[2] + 0.42], [to[0], to[1], to[2] + 0.42]] as const
+    return [...quad(from, to, end, top), ...quad(top, end, [end[0], end[1] - 0.18, end[2] - 0.04], [top[0], top[1] - 0.18, top[2] - 0.04])]
+  }
+  const climb = new GameMap()
+  climb.add(Float32Array.from([
+    ...quad(a, d, c, b), ...quad(b, c, f, e), ...quad(e, f, g, h), ...wall(d, c), ...wall(c, f), ...wall(f, g),
+    ...quad([-22, -6.4, 10.35], [-22, -13.4, 10.35], d, a),
+  ]))
+  for (const y of [-7.3, -7.73]) {
+    const turned = (110 * Math.PI) / 180
+    const [cos, sin] = [Math.cos(turned), Math.sin(turned)]
+    const car = new Driving([-6, y, 16.1], [cos, sin, 0, -sin, cos, 0, 0, 0, 1], [-0.97, -2.3, -0.4, 0.97, 2.2, 0.95], { front: 1.35, rear: -1.35, side: 0.78, base: -0.4 }, completed(undefined, { ...KNOWN, type: 4, speed: 45, acceleration: 0.26, braking: 0.6, traction: 2.2, heavy: 0.4, side: 0.8 }), false)
+    let slow = 0
+    run(car, 9, { gas: 1 }, { terrain: climb, until: () => ((slow += Math.hypot(...car.velocity) < 1.4 ? FRAME : 0), car.at[0] > 18) })
+    assert.ok(car.at[0] > 18 && slow < 1.8, `de ${y}: parou em ${car.at}, ${slow} s devagar`)
+  }
+})
+
 test('de uma queda alta ele para em cima do chão, não no que há embaixo dele', () => {
   const yard = new GameMap()
   yard.add(Float32Array.from([...quad([-20, -20, 5], [20, -20, 5], [20, 20, 5], [-20, 20, 5]), ...quad([-20, -20, 4.35], [20, -20, 4.35], [20, 20, 4.35], [-20, 20, 4.35])]))

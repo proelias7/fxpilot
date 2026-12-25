@@ -140,6 +140,8 @@ export class Driving {
   #still = 0
   #shifting = 0
   #lean = 0
+  /** Quanto girar para seguir a parede em que o bico encostou no último frame, em radianos; positivo para a esquerda. */
+  #follow = 0
 
   constructor(at: Vec, rotation: Matrix, box: Box, { front, rear, side, base }: Axles, handling: Handling, bike: boolean) {
     this.at = [...at]
@@ -255,6 +257,7 @@ export class Driving {
     this.#look(terrain)
     const steps = Math.ceil(seconds / STEP - 1e-6)
     for (let i = 0; i < steps; i++) this.#step(seconds / steps, pedals, tune)
+    this.#follow = 0
     this.#walls(terrain, seconds)
     for (const obstacle of near) this.#against(obstacle)
     const speed = Math.hypot(...this.velocity)
@@ -470,7 +473,8 @@ export class Driving {
   #turnWheels(dt: number, steer: number, forward: number, com: Vec): void {
     const lock = (this.#number('fSteeringLock', 1, 80) * Math.PI) / 180
     const peak = (this.#number('fTractionCurveLateral', 2, 60) * Math.PI) / 180
-    let target = -steer * lock
+    // Com a direção solta, a parede em que o bico encosta vira as rodas para o lado dela: sem isso ele prenderia ali.
+    let target = steer === 0 ? clamp(this.#follow, -lock, lock) : -steer * lock
     if (forward > 4 && steer !== 0) {
       const m = this.rotation
       const sideways = dot(this.velocity, [m[0]!, m[3]!, m[6]!])
@@ -629,6 +633,9 @@ export class Driving {
     arm[2] = 0
     const { speed, impulse } = this.#bounce(arm, n, 0.15, 0.3, inertia, other, otherMass)
     this.touching = true
+    const [aheadX, aheadY] = [this.rotation[1]!, this.rotation[4]!]
+    const facing = n[0] * aheadX + n[1] * aheadY
+    if (this.forward >= 0 && facing < -0.03 && facing > -0.7) this.#follow = Math.sign(aheadX * n[1] - aheadY * n[0]) * Math.asin(-facing)
     if (speed > this.impact) {
       this.impact = speed
       this.frontal = n[0] * this.rotation[1]! + n[1] * this.rotation[4]! < -0.5
