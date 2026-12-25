@@ -202,8 +202,9 @@ export class Wire {
 
   /** Um pedido para o SetHttpHandler de uma resource. */
   #resource(request: IncomingMessage, response: ServerResponse, body: Buffer): void {
-    // A chamada espera o jogo: o relógio pode correr até a resposta. Menos a `asks`, que espera a pessoa digitar, e a `say`, que só mostra um texto.
-    if (request.url !== '/agent_bridge/asks' && request.url !== '/agent_bridge/say') response.once('close', this.#simulator.expect('wait'))
+    // A chamada espera o jogo: o relógio pode correr até a resposta.
+    const done = this.#simulator.expect('wait')
+    response.once('close', done)
     const headers = Object.entries(request.headers).flatMap(([name, value]) =>
       (Array.isArray(value) ? value : [value ?? '']).map((each) => [name, each] as const),
     )

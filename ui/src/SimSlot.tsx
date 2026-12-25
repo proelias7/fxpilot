@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FPS, Fps, Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, getUsage, inTauri, joinSim, setMeter, setSimView, undockScreen } from "./api";
+import AskBar from "./Ask";
 import { Icon, Tool } from "./Icon";
 import { latest } from "./latest";
 
@@ -191,80 +192,97 @@ export default function SimSlot({ player, up, entering, first, players, expanded
   const choose = (view: Partial<SimView> & { city?: true }) => void setSimView(player, view).catch((e) => onNotice(String(e.message ?? e), true));
   const { interfaces = true, follow = true } = screen?.view ?? {};
 
+  const [asking, setAsking] = useState(false);
+  const [note, setNote] = useState("");
+  // Fechado o campo, o teclado volta para a tela: quem pediu continua jogando.
+  const endAsk = () => {
+    setAsking(false);
+    if (inTauri && hosted !== null) void dockScreen(player, hosted, rectOf(areaRef.current!), true).catch(() => {});
+  };
+
   return (
     <section className="slot sim-slot" aria-label={`Player ${player}`} data-player={player} data-docked={screen ? "" : undefined} data-playing={playing || undefined} onPointerDown={() => onSelect(player)}>
-      <header className="bar" onDoubleClick={(e) => players.length > 1 && !(e.target as Element).closest("button") && onExpand(expanded ? null : player)}>
+      <header className="bar" onDoubleClick={(e) => players.length > 1 && !(e.target as Element).closest("button, input, label") && onExpand(expanded ? null : player)}>
         <span className="slot-name" title={`Player ${player}`}>
           <Icon name="player" />
           {player}
         </span>
-        {screen?.loading && (
-          <span className="sim-loading">
-            <span className="spinner" />
-            Loading…
-          </span>
-        )}
-        {screen && !screen.loading && (
+        {asking && screen ? (
+          <AskBar player={player} env="sim" note={note} onNote={setNote} onClose={endAsk} onNotice={onNotice} />
+        ) : (
           <>
-            <Coords screen={screen} onNotice={onNotice} />
-            {playing && (
-              <span className="sim-keys" role="img" aria-label="Keyboard on" title="Keyboard on: what you type goes to this player. F8 opens the console">
-                <Icon name="keyboard" />
+            {screen?.loading && (
+              <span className="sim-loading">
+                <span className="spinner" />
+                Loading…
               </span>
             )}
-          </>
-        )}
-        <span className="sim-tools">
-          {expanded && players.length > 1 && (
-            <span className="seg" role="group" aria-label="Player on screen">
-              {players.map((n) => (
-                <Tool key={n} label={`Player ${n}`} pressed={n === player} onClick={() => onExpand(n)}>
-                  {n}
-                </Tool>
-              ))}
-            </span>
-          )}
-          {screen && (
-            <span className="seg" role="group" aria-label="View">
-              <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, or press the Control icon on the screen to give your mouse to the player, until Ctrl+Alt. Scroll to move closer, up to first person (V also changes the camera)" pressed={follow} onClick={() => choose({ follow: true })}>
-                <Icon name="camera" />
-              </Tool>
-              <Tool label="Map" hint="the player from above. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too" pressed={!follow} onClick={() => choose({ follow: false })}>
-                <Icon name="map" />
-              </Tool>
-            </span>
-          )}
-          <span className="tools">
-            {screen && (
+            {screen && !screen.loading && (
               <>
-                <Tool
-                  label={`FPS limit: ${fps}`}
-                  hint="click to switch between 30 and 60. It applies to every player and to their scripts, as in the game. 30 uses less CPU"
-                  onClick={() => onFps(FPS[(FPS.indexOf(fps) + 1) % FPS.length])}
-                >
-                  <span className="sim-fps">{fps}</span>
-                </Tool>
-                <Tool label="Map textures" hint="turn them off to load the maps of your resources faster, with the shapes only. It applies to every player" pressed={textures} onClick={() => onTextures(!textures)}>
-                  <Icon name="image" />
-                </Tool>
-                <Tool label={`Mute player ${player}`} hint="silences only this screen. The scripts keep playing their sounds as if it were on" pressed={muted} onClick={() => onMute(!muted)}>
-                  <Icon name={muted ? "muted" : "sound"} />
-                </Tool>
-                <Tool label="City" hint="the whole map" onClick={() => choose({ city: true })}>
-                  <Icon name="globe" />
-                </Tool>
-                <Tool label="Interfaces" hint="show the script interfaces over the view" pressed={interfaces} onClick={() => choose({ interfaces: !interfaces })}>
-                  <Icon name="layers" />
-                </Tool>
+                <Coords screen={screen} onNotice={onNotice} />
+                {playing && (
+                  <span className="sim-keys" role="img" aria-label="Keyboard on" title="Keyboard on: what you type goes to this player. F8 opens the console">
+                    <Icon name="keyboard" />
+                  </span>
+                )}
               </>
             )}
-            {players.length > 1 && (
-              <Tool label={expanded ? "Show all players" : `Expand player ${player}`} onClick={() => onExpand(expanded ? null : player)}>
-                <Icon name={expanded ? "shrink" : "expand"} />
-              </Tool>
-            )}
-          </span>
-        </span>
+            <span className="sim-tools">
+              {expanded && players.length > 1 && (
+                <span className="seg" role="group" aria-label="Player on screen">
+                  {players.map((n) => (
+                    <Tool key={n} label={`Player ${n}`} pressed={n === player} onClick={() => onExpand(n)}>
+                      {n}
+                    </Tool>
+                  ))}
+                </span>
+              )}
+              {screen && (
+                <span className="seg" role="group" aria-label="View">
+                  <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, or press the Control icon on the screen to give your mouse to the player, until Ctrl+Alt. Scroll to move closer, up to first person (V also changes the camera)" pressed={follow} onClick={() => choose({ follow: true })}>
+                    <Icon name="camera" />
+                  </Tool>
+                  <Tool label="Map" hint="the player from above. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too" pressed={!follow} onClick={() => choose({ follow: false })}>
+                    <Icon name="map" />
+                  </Tool>
+                </span>
+              )}
+              <span className="tools">
+                {screen && (
+                  <>
+                    <Tool label="Ask Claude" hint="say what you need in the game, like a weapon, money or a car. It goes with this player and where they are" onClick={() => setAsking(true)}>
+                      <Icon name="chat" />
+                    </Tool>
+                    <Tool
+                      label={`FPS limit: ${fps}`}
+                      hint="click to switch between 30 and 60. It applies to every player and to their scripts, as in the game. 30 uses less CPU"
+                      onClick={() => onFps(FPS[(FPS.indexOf(fps) + 1) % FPS.length])}
+                    >
+                      <span className="sim-fps">{fps}</span>
+                    </Tool>
+                    <Tool label="Map textures" hint="turn them off to load the maps of your resources faster, with the shapes only. It applies to every player" pressed={textures} onClick={() => onTextures(!textures)}>
+                      <Icon name="image" />
+                    </Tool>
+                    <Tool label={`Mute player ${player}`} hint="silences only this screen. The scripts keep playing their sounds as if it were on" pressed={muted} onClick={() => onMute(!muted)}>
+                      <Icon name={muted ? "muted" : "sound"} />
+                    </Tool>
+                    <Tool label="City" hint="the whole map" onClick={() => choose({ city: true })}>
+                      <Icon name="globe" />
+                    </Tool>
+                    <Tool label="Interfaces" hint="show the script interfaces over the view" pressed={interfaces} onClick={() => choose({ interfaces: !interfaces })}>
+                      <Icon name="layers" />
+                    </Tool>
+                  </>
+                )}
+                {players.length > 1 && (
+                  <Tool label={expanded ? "Show all players" : `Expand player ${player}`} onClick={() => onExpand(expanded ? null : player)}>
+                    <Icon name={expanded ? "shrink" : "expand"} />
+                  </Tool>
+                )}
+              </span>
+            </span>
+          </>
+        )}
       </header>
       <div ref={areaRef} className="slot-area">
         {!screen && entering && (
