@@ -30,8 +30,8 @@ export interface Part {
   readonly places?: readonly (readonly number[])[] | undefined
 }
 
-/** De um osso do esqueleto do arquivo para o que leva os pontos dele na tela. */
-export type Skin = (bone: number) => number
+/** De um osso do esqueleto do arquivo para o que leva os pontos dele na tela, e para quem os leva meio a meio com ele. */
+export type Skin = (bone: number) => readonly [bone: number, sharer?: number | undefined]
 
 /** Uma textura no formato em que a placa de vídeo já a lê. */
 export interface Texture {
@@ -295,16 +295,31 @@ function bonesOf(rsc: Rsc, geometry: number, from: { data: number; stride: numbe
   for (let i = 0; i < from.count; i++) {
     const [at, to] = [from.data + i * from.stride, i * 8]
     if (from.weights === undefined || from.indices === undefined) {
-      out.set([boneOf(0), 0, 0, 0, 255], to)
+      out.set([boneOf(0)[0], 0, 0, 0, 255], to)
       continue
     }
     const weights = [0, 1, 2, 3].map((k) => rsc.u8(at + from.weights! + k))
     const total = weights.reduce((sum, weight) => sum + weight, 0)
     if (total === 0) weights[0] = 1
-    for (let k = 0; k < 4; k++) {
-      out[to + k] = weights[k] === 0 ? 0 : boneOf(rsc.u8(at + from.indices + k))
-      out[to + 4 + k] = Math.round((weights[k]! * 255) / (total || 1))
+    const led: [bone: number, weight: number][] = []
+    const lead = (bone: number, weight: number) => {
+      const same = led.find(([other]) => other === bone)
+      if (same) same[1] += weight
+      else led.push([bone, weight])
     }
+    for (let k = 0; k < 4; k++) {
+      if (weights[k] === 0) continue
+      const [bone, sharer] = boneOf(rsc.u8(at + from.indices + k))
+      lead(bone, sharer === undefined ? weights[k]! : weights[k]! / 2)
+      if (sharer !== undefined) lead(sharer, weights[k]! / 2)
+    }
+    // Repartidos, eles podem passar dos 4 que a tela lê: saem os menores.
+    if (led.length > 4) led.sort(([, a], [, b]) => b - a).length = 4
+    const whole = led.reduce((sum, [, weight]) => sum + weight, 0)
+    led.forEach(([bone, weight], k) => {
+      out[to + k] = bone
+      out[to + 4 + k] = Math.round((weight * 255) / whole)
+    })
   }
   return out
 }

@@ -722,7 +722,8 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
     await page.press(key, code, keyCode, ['keyDown'])
     await pause(500)
     await page.press(key, code, keyCode, ['keyUp'])
-    await pause(100)
+    // Quem solta a tecla ainda desliza um instante.
+    await pause(400)
     const stop = await place()
     await pause(200)
     equal((await place()).y, stop.y)

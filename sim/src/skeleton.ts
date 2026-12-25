@@ -195,6 +195,11 @@ const ABOVE = '-1 0 1 2 3 4 4 4 4 8 3 2 2 2 1 14 15 16 16 16 16 20 15 14 14 14 1
 /** Os que o jogo mexe por conta própria, e que aqui vão com a coxa: sem isso a calça ficaria para trás na virilha. */
 const THIGHS: Readonly<Record<number, number>> = { 23639: 58271, 16562: 58271, 39785: 58271, 6442: 51826, 49473: 51826, 34545: 51826 }
 
+/** Destes, os que dobram só metade do que a coxa dobra: levam a barra das camisas. */
+const HALVES = new Set([16562, 39785, 49473, 34545])
+/** De cada osso de um esqueleto, quem mais o leva, meio a meio com o de `carriersOf`: o quadril, nos que dobram metade. */
+export const sharersOf = (bones?: readonly Pick<Bone, 'tag'>[]): (number | undefined)[] => (bones?.map(({ tag }) => tag) ?? NUMBERED).map((tag) => (HALVES.has(tag) ? 0 : undefined))
+
 /** De cada osso de um esqueleto, qual de `moved` o leva: o rosto vai com a cabeça, e os dedos, com a mão se não estão entre eles. */
 export function carriersOf(bones: readonly Pick<Bone, 'tag' | 'parent'>[] = NUMBERED.map((tag, i) => ({ tag, parent: ABOVE[i]! })), moved: readonly number[] = POSED): number[] {
   const carriers: number[] = []

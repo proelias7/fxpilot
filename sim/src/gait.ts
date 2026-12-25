@@ -1,6 +1,6 @@
 import { type Clip, TURN } from './geometry/clips.ts'
 import { joaat } from './geometry/meta.ts'
-import type { Playing } from './skeleton.ts'
+import { type Playing, poseOf } from './skeleton.ts'
 
 /** Um .ycd, pelo nome ou pelo hash dele. */
 type Dict = string | number
@@ -16,9 +16,8 @@ export interface Doing {
   /** Onde ele está e para onde olha, em graus. */
   readonly at: readonly [x: number, y: number]
   readonly heading: number
-  /** A velocidade, em m/s, e quanto do passo aparece, de 0 a 1. */
+  /** A velocidade, em m/s. */
   readonly speed: number
-  readonly sway: number
   /** Quantos metros os pés estão acima do chão. */
   readonly air: number
   readonly crouched: boolean
@@ -40,7 +39,11 @@ export interface Doing {
 /** Os passos do mais lento para o mais rápido, e quantos metros por segundo cada um cobre num clipe que não o diz. */
 const PACES = [['walk', 1.6], ['run', 4], ['sprint', 7]] as const
 /** Quanto o corpo leva para passar de um jeito de estar a outro, em ms. */
-const SHIFT = 120
+const SHIFT = 180
+/** Quanto o passo leva para aparecer e para sumir, em ms, e a velocidade a partir da qual ele anda. */
+const [STARTS, STOPS, MOVES] = [260, 300, 0.2]
+/** Quanto o último passo de quem para leva para entrar e para dar lugar ao corpo parado, e quanto dele se vê, em ms. */
+const [SETTLES, SETTLED, LASTS] = [220, 450, 1100]
 const CROUCHES: readonly Dict[] = ['move_ped_crouched', 'move_crouch_proto']
 const STANDS = {
   male: ['move_m@multiplayer', 'move_m@generic'],
@@ -141,16 +144,36 @@ interface State {
   aim: number
   /** Desde quando ele está no ar, se saiu do chão num pulo, e o mais alto que foi. */
   flight: { readonly since: number; readonly jumped: boolean; peak: number } | undefined
+  /** Quanto do voo já passou quando ele pousou, em segundos, para o corpo sair dele aos poucos. */
+  flown: { readonly at: number; readonly jumped: boolean } | undefined
   landed: { readonly at: number; readonly strength: number; readonly high: boolean } | undefined
   /** Desde quando ele faz o que só começa: recarregar, golpear, atirar, entrar. */
   readonly since: Map<string, number>
   blow: Blow | undefined
+  going: boolean
+  /** A maior velocidade de há pouco: diz se quem parou vinha correndo. */
+  peak: number
+  /** O último passo de quem parou, e em que segundo do clipe ele entrou. */
+  stop: { readonly clip: Clip; readonly from: number; readonly at: number } | undefined
+  /** O que o corpo mostrou por último. */
+  shown: readonly Playing[]
+  warmed: number
 }
 
 const looped = (seconds: number, length: number) => (length > 0 ? seconds % length : 0)
 /** Um giro em graus, de -180 a 180. */
 const around = (degrees: number) => ((((degrees + 180) % 360) + 360) % 360) - 180
 const within = (value: number) => Math.max(0, Math.min(1, value))
+/** Começa e acaba devagar. */
+const eased = (value: number) => value * value * (3 - 2 * value)
+/** O quanto duas misturas de clipes deixam o corpo diferente. */
+function apart(a: readonly Playing[], b: readonly Playing[]): number {
+  const [one, other] = [poseOf(a)?.parts, poseOf(b)?.parts]
+  if (one === undefined || other === undefined) return Infinity
+  let sum = 0
+  for (let i = 0; i < one.length; i += 7) sum += 1 - Math.abs(one[i]! * other[i]! + one[i + 1]! * other[i + 1]! + one[i + 2]! * other[i + 2]! + one[i + 3]! * other[i + 3]!)
+  return sum
+}
 
 /**
  * Os clipes do jogo para um ped parado, andando, no ar, agachado ou armado, a camada de baixo da pose dele. Vêm dos .ycd que o
@@ -191,14 +214,16 @@ export class Gait {
     const level = (name: string, on: boolean, lasts = SHIFT, from = 0) => {
       const to = within((state.levels.get(name) ?? from) + (on ? passed : -passed) / lasts)
       state.levels.set(name, to)
-      return to
+      return eased(to)
     }
     const since = (name: string, on: boolean) => {
       if (!on) state.since.delete(name)
       else if (!state.since.has(name)) state.since.set(name, now)
       return (now - (state.since.get(name) ?? now)) / 1000
     }
-    const { sway } = doing
+    const moving = doing.speed > MOVES
+    const sway = level('go', moving, moving ? STARTS : STOPS)
+    this.#warm(state, now, stands, arms, doing)
     const gone = Math.hypot(doing.at[0] - state.at[0], doing.at[1] - state.at[1])
     const beat = now / 1000
 
@@ -223,7 +248,8 @@ export class Gait {
         if (clip !== undefined) add(clip, secondsAt(clip, state.phase), weight * sway * steady)
       }
     }
-    this.#air(state, now, doing, level, add)
+    this.#settle(state, now, moving && doing.air <= 0.05, doing.crouched ? CROUCHES : stands, steady > 0 || doing.air > 0.05, level, add)
+    this.#air(state, now, doing, sway, level, add)
 
     if (doing.entering !== undefined) add(this.#find([doing.entering], 'd_open_out'), since('enter', true), level('enter', true))
     else {
@@ -267,7 +293,7 @@ export class Gait {
       if (at > to) state.blow = undefined
       else add(this.#find([dict], name), at, Math.min(1, (at - from) / 0.1, (to - at) / 0.25))
     }
-    Object.assign(state, { now, at: doing.at })
+    Object.assign(state, { now, at: doing.at, shown: playing })
     return playing
   }
 
@@ -275,24 +301,62 @@ export class Gait {
   #follow(ped: object, now: number, doing: Doing): State {
     let state = this.#states.get(ped)
     if (state === undefined || now < state.now) {
-      state = { now, phase: 0, speed: doing.speed, at: doing.at, way: 0, levels: new Map(), arms: undefined, aim: 0, flight: undefined, landed: undefined, since: new Map(), blow: undefined }
+      state = { now, phase: 0, speed: doing.speed, at: doing.at, way: 0, levels: new Map(), arms: undefined, aim: 0, flight: undefined, flown: undefined, landed: undefined, since: new Map(), blow: undefined, going: false, peak: 0, stop: undefined, shown: [], warmed: -Infinity }
       // Quem se vê pela primeira vez já está como está.
-      for (const [name, on] of [['crouch', doing.crouched], ['aim', doing.aim !== undefined], ['held', doing.weapon !== undefined]] as const) state.levels.set(name, on ? 1 : 0)
+      for (const [name, on] of [['crouch', doing.crouched], ['aim', doing.aim !== undefined], ['held', doing.weapon !== undefined], ['go', doing.speed > MOVES]] as const) state.levels.set(name, on ? 1 : 0)
       this.#states.set(ped, state)
     }
     const k = 1 - Math.exp((state.now - now) / SHIFT)
-    state.speed = doing.sway === 0 || state.speed === 0 ? doing.speed : state.speed + (doing.speed - state.speed) * k
+    state.speed = state.speed < MOVES ? doing.speed : state.speed + (doing.speed - state.speed) * k
     const [dx, dy] = [doing.at[0] - state.at[0], doing.at[1] - state.at[1]]
     const flat = Math.hypot(dx, dy)
     // Quem vai mais longe que isto num frame não andou: um script o pôs lá.
     if (flat > 2) state.at = doing.at
     else if (flat > 1e-3) {
       const way = around((Math.atan2(dx, dy) * 180) / Math.PI + doing.heading)
-      state.way = doing.sway < 0.2 ? way : around(state.way + around(way - state.way) * k)
+      state.way = (state.levels.get('go') ?? 0) < 0.2 ? way : around(state.way + around(way - state.way) * k)
     }
     if (doing.weapon !== undefined) state.arms = armsWith(doing.weapon)
     if (doing.aim !== undefined) state.aim = doing.aim
     return state
+  }
+
+  /** Quem para põe o pé no chão e se ajeita, com o fim do clipe de parar que mais se parece com o corpo de agora. */
+  #settle(state: State, now: number, moving: boolean, dicts: readonly Dict[], busy: boolean, level: (name: string, on: boolean, lasts?: number) => number, add: (clip: Clip, seconds: number, weight: number) => void): void {
+    if (moving) state.peak = Math.max(state.speed, state.peak * 0.97)
+    else if (state.going && !busy && state.stop === undefined) {
+      const kind = state.peak > 3 && !dicts.includes(CROUCHES[1]!) ? ['rstop_quick_l', 'rstop_quick_r'] : ['wstop_l_0', 'wstop_r_0']
+      let least = Infinity
+      for (const clip of kind.map((name) => this.#find(dicts, name))) {
+        if (clip === undefined) continue
+        for (let from = clip.rest; from < Math.min(clip.rest + 0.7, clip.seconds); from += 0.1) {
+          const far = apart(state.shown, [{ clip, seconds: from, upper: false, weight: 1 }])
+          if (far < least) [least, state.stop] = [far, { clip, from, at: now }]
+        }
+      }
+    }
+    if (!moving) state.peak = 0
+    state.going = moving
+    if (state.stop === undefined) return
+    const { clip, from, at } = state.stop
+    const on = !moving && !busy && now - at < LASTS
+    const shown = level('settle', on, on ? SETTLES : now - at < LASTS ? SETTLES : SETTLED)
+    if (shown > 0 || on) add(clip, from + (now - at) / 1000, shown)
+    else state.stop = undefined
+  }
+
+  /** Pede antes os clipes do que ele pode fazer a seguir: um que chega no meio do movimento entra de uma vez. */
+  #warm(state: State, now: number, stands: readonly Dict[], arms: Arms | undefined, { female }: Doing): void {
+    if (now - state.warmed < 1000) return
+    state.warmed = now
+    for (const name of ['walk', 'run', 'sprint', 'wstop_l_0', 'wstop_r_0', 'rstop_quick_l', 'rstop_quick_r']) this.#find(stands, name)
+    for (const name of ['idle', 'walk', 'wstop_l_0', 'wstop_r_0']) this.#find(CROUCHES, name)
+    this.#find([JUMP], 'jump_launch_l')
+    for (const name of ['fall_high', 'low_land_stand', 'low_land_run']) this.#find([FALL], name)
+    if (arms === undefined) return
+    for (const name of ['idle', 'walk', 'run']) this.#find(female ? arms.carry : arms.carry.filter((dict) => !dict.endsWith('@f')), name)
+    this.#find([STRAFE], 'idle')
+    if (arms.aim !== undefined) for (const way of [0, 1, 2] as const) this.#aims(arms.aim, way)
   }
 
   /** O clipe de quem aponta para baixo (0), em frente (1) ou para cima (2). */
@@ -321,7 +385,7 @@ export class Gait {
   }
 
   /** Quem pula, cai e pousa. */
-  #air(state: State, now: number, { air, sway }: Doing, level: (name: string, on: boolean, lasts?: number) => number, add: (clip: Clip | undefined, seconds: number, weight: number) => void): void {
+  #air(state: State, now: number, { air }: Doing, sway: number, level: (name: string, on: boolean, lasts?: number) => number, add: (clip: Clip | undefined, seconds: number, weight: number) => void): void {
     if (air > 0.05) {
       // Quem sai da beira de um lugar alto já aparece longe do chão.
       state.flight ??= { since: now, jumped: air < 0.5, peak: 0 }
@@ -332,10 +396,10 @@ export class Gait {
       if (peak > 0.15) state.landed = { at: now, strength: within(peak / 0.6), high: peak > 3 }
       state.flight = undefined
     }
-    const flying = level('air', state.flight !== undefined, 90)
-    if (state.flight !== undefined) {
-      const { since, jumped } = state.flight
-      const at = (now - since) / 1000 + (jumped ? TAKEOFF : FALLING)
+    const flying = level('air', state.flight !== undefined, 130)
+    if (state.flight !== undefined) state.flown = { at: (now - state.flight.since) / 1000 + (state.flight.jumped ? TAKEOFF : FALLING), jumped: state.flight.jumped }
+    if (state.flown !== undefined && flying > 0) {
+      const { at, jumped } = state.flown
       if (jumped) add(this.#find([JUMP], 'jump_launch_l'), at, flying)
       const fall = this.#find([FALL], 'fall_high')
       add(fall, looped(at, fall?.seconds ?? 0), flying * within(jumped ? (at - FALLING) / 0.3 : 1))
@@ -345,7 +409,7 @@ export class Gait {
       const [passed, moving] = [now - at, sway > 0.3]
       const left = 1 - Math.max(0, passed - (moving ? 120 : 250)) / (moving ? 250 : 450)
       if (left <= 0) state.landed = undefined
-      else add(this.#find([FALL], `${high ? 'high' : 'low'}_land_${moving ? 'run' : 'stand'}`), passed / 1000, strength * left)
+      else add(this.#find([FALL], `${high ? 'high' : 'low'}_land_${moving ? 'run' : 'stand'}`), passed / 1000, strength * left * within(passed / 110))
     }
   }
 }

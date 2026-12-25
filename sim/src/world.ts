@@ -47,6 +47,8 @@ const AIMING = 0.4
 /** A maior velocidade que um script dá ao ped, de lado ou para cima, em m/s. */
 const FASTEST = 60
 
+/** Quanto quem anda pelo teclado leva para pegar embalo ou parar, e para se virar, em segundos. */
+const [GATHERS, VEERS] = [0.22, 0.07]
 /** A velocidade que os scripts leem de quem tem o passo multiplicado: uma corrida não passa a ser um disparo. */
 const paced = (speed: number, by: number) => (speed < SPRINT_SPEED ? Math.min(speed * by, SPRINT_SPEED - 0.01) : speed * by)
 /** Metros por segundo de cada ritmo das tasks: 1 anda, 2 corre, 3 dispara. */
@@ -147,6 +149,11 @@ export class Body {
   #push: readonly [number, number] | undefined
   /** O que SetRunSprintMultiplierForPlayer pôs. */
   #sprint = 1
+  /** Por quanto o player anda agora: quem agacha ou levanta andando muda de ritmo aos poucos. */
+  #stoop = 1
+  /** O embalo de quem anda pelo teclado, de 0 a 1, para onde e a quantos m/s ele ia, e para onde ele ainda se vira. */
+  #pace = 0
+  #course: { readonly x: number; readonly y: number; readonly speed: number; readonly heading: number } | undefined
   #frame = 0
   /** Um voo sem colisão: onde e de que chão saiu, e em quantos frames andou. */
   #flight: { readonly x: number; readonly y: number; readonly floor: number; moved: number } | undefined
@@ -322,11 +329,18 @@ export class Body {
     }
     const walking = mover.x !== from[0] || mover.y !== from[1]
     let [toX, toY] = [mover.x, mover.y]
+    const pace = crouched(ped) ? CROUCHED : 1
+    const change = (seconds / 0.3) * (1 - CROUCHED)
+    this.#stoop = walking ? this.#stoop + Math.max(-change, Math.min(change, pace - this.#stoop)) : pace
+    const strides = keyed && turned && mover === ped && loose(ped)
+    if (!strides && (still || mover !== ped || !loose(ped) || this.#push !== undefined || this.#tasks.has(ped))) this.#pace = 0
     if (mover === ped && walking) {
-      const by = this.#sprint * this.#rate(ped) * (this.combat.aiming ? AIMING : 1)
+      let by = this.#sprint * this.#rate(ped) * (this.combat.aiming ? AIMING : 1)
+      if (strides) by *= this.#embark(ped, headingOf(rotation), [toX - from[0], toY - from[1]], ped.speed * by, seconds)
       ;[toX, toY] = [from[0] + (toX - from[0]) * by, from[1] + (toY - from[1]) * by]
       ped.speed = paced(ped.speed, by)
     }
+    if (!walking && !turned && this.#pace > 0 && this.#course !== undefined) this.#glide(ped, from, seconds)
     const fastest = kept.get(mover, 'fastest', 0)
     if (fastest > 0) mover.speed = Math.max(-fastest, Math.min(fastest, mover.speed))
     if (mover === ped && !ped.collision) {
@@ -386,11 +400,45 @@ export class Body {
     this.scene.plane = flying ? this.#plane : undefined
   }
 
+  /** Quem começa a andar pega embalo e se vira aos poucos, como no jogo; devolve quanto da velocidade ele já tem. */
+  #embark(ped: ClientEntity, from: number, [dx, dy]: readonly [number, number], speed: number, seconds: number): number {
+    const heading = headingOf(ped.rotation)
+    let left = 0
+    if (!this.combat.aiming) {
+      left = this.#veer(ped, from, heading, seconds)
+    }
+    this.#pace = Math.min(1, this.#pace + seconds / GATHERS)
+    const by = Math.max(0.3, this.#pace) * Math.max(0.3, Math.cos((left * Math.PI) / 180))
+    const far = Math.hypot(dx, dy) || 1
+    this.#course = { x: dx / far, y: dy / far, speed: speed * by, heading }
+    return by
+  }
+
+  /** Vira o ped de `from` para `to`, em graus; devolve quanto ainda falta. */
+  #veer(ped: ClientEntity, from: number, to: number, seconds: number): number {
+    const gap = ((((to - from + 180) % 360) + 360) % 360) - 180
+    const left = gap * Math.exp(-seconds / VEERS)
+    ped.rotation = fromHeading(Math.abs(left) < 0.5 ? to : to - left)
+    return Math.abs(left) < 0.5 ? 0 : left
+  }
+
+  /** Quem solta as teclas ainda desliza um instante. */
+  #glide(ped: ClientEntity, from: Vec3, seconds: number): void {
+    const { x, y, speed, heading } = this.#course!
+    this.#pace = Math.max(0, this.#pace - seconds / GATHERS)
+    if (this.#pace === 0) return
+    if (!this.combat.aiming) this.#veer(ped, headingOf(ped.rotation), heading, seconds)
+    const far = speed * this.#pace * seconds
+    ped.speed = speed * this.#pace
+    this.#walk(ped, from, from[0] + x * far, from[1] + y * far)
+  }
+
   /** Leva o ped de `from` a (x, y) com colisão. */
   #walk(ped: ClientEntity, from: Vec3, x: number, y: number): void {
-    if (crouched(ped)) {
-      ped.speed *= CROUCHED
-      ;[x, y] = [from[0] + (x - from[0]) * CROUCHED, from[1] + (y - from[1]) * CROUCHED]
+    const by = ped === this.#world.playerPed ? this.#stoop : crouched(ped) ? CROUCHED : 1
+    if (by < 1) {
+      ped.speed *= by
+      ;[x, y] = [from[0] + (x - from[0]) * by, from[1] + (y - from[1]) * by]
     }
     const feet: Vec3 = [from[0], from[1], from[2] - PED_HEIGHT]
     if (this.#map.empty || !ped.collision) return ped.moveTo(Math.fround(x), Math.fround(y), Math.fround(from[2]))
