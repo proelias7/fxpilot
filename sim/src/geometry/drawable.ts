@@ -73,7 +73,8 @@ export function partsOf(rsc: Rsc, at: number, shaders = shadersOf(rsc, at), skin
   return best
 }
 
-type Shader = Pick<Part, 'texture' | 'blend' | 'tint' | 'coat' | 'bare' | 'gloss'>
+/** `fins` é a camada dos fios da beirada do cabelo, que o jogo só mostra de lado para a câmera. */
+type Shader = Pick<Part, 'texture' | 'blend' | 'tint' | 'coat' | 'bare' | 'gloss'> & { readonly fins?: boolean }
 
 export function shadersOf(rsc: Rsc, at: number): Shader[] {
   const group = rsc.pointer(at + 0x10)
@@ -86,11 +87,13 @@ export function shadersOf(rsc: Rsc, at: number): Shader[] {
     const bucket = rsc.u8(shader! + 0x11)
     const count = rsc.u8(shader! + 0x10)
     const texture = diffuseOf(rsc, parameters, count)
+    const order = rsc.u32(shader! + 8) === SPIKED ? valueOf(rsc, parameters, count, ORDER) : undefined
+    if (order !== undefined && rsc.f32(order) > 0) return { texture, blend: 'cutout', fins: true }
     return { texture, blend: bucket === 1 || bucket === 2 ? 'glass' : bucket === 3 ? 'cutout' : 'opaque', ...paintOf(rsc, parameters, count, rsc.u32(shader! + 8), texture) }
   })
 }
 
-const MATERIAL = joaat('matDiffuseColor')
+const [MATERIAL, ORDER, SPIKED] = [joaat('matDiffuseColor'), joaat('orderNumber'), joaat('ped_hair_spiked')]
 /** Os shaders de veículo cuja cor sem textura se sabe, e se eles brilham. */
 const BARE = new Map<number, readonly [bare: NonNullable<Part['bare']>, gloss: boolean]>()
 const bare = (names: string, color: NonNullable<Part['bare']>, gloss = false) => {
@@ -110,17 +113,23 @@ const PLASTIC = [0.13, 0.13, 0.14, 1] as const
 
 /** Como um shader de veículo, que se conhece por este parâmetro, pinta uma parte; nada para os outros. */
 function paintOf(rsc: Rsc, at: number, count: number, name: number, texture = ''): Pick<Part, 'tint' | 'coat' | 'bare' | 'gloss'> {
+  const value = valueOf(rsc, at, count, MATERIAL)
+  if (value === undefined) return {}
+  const [x, y, z] = rsc.vec3(value)
+  const [color, gloss] = BARE.get(name) ?? [/chrome/.test(texture) ? ([0.62, 0.63, 0.65, 1] as const) : PLASTIC]
+  // Com 2 na frente, o segundo número diz de que lugar do veículo vem a cor; 5 é nenhum.
+  return { bare: color, gloss, ...(x === 2 ? (y === 5 ? {} : { coat: y }) : { tint: [x, y, z] }) }
+}
+
+/** Onde está o valor de um parâmetro de um shader, pelo hash do nome (a ordem deles está em diffuseOf). */
+function valueOf(rsc: Rsc, at: number, count: number, name: number): number | undefined {
   let names = at + count * 16
   for (let i = 0; i < count; i++) names += rsc.u8(at + i * 16) * 16
   for (let i = 0; i < count; i++) {
-    const value = rsc.u32(names + i * 4) === MATERIAL ? rsc.pointer(at + i * 16 + 8) : undefined
-    if (value === undefined) continue
-    const [x, y, z] = rsc.vec3(value)
-    const [color, gloss] = BARE.get(name) ?? [/chrome/.test(texture) ? ([0.62, 0.63, 0.65, 1] as const) : PLASTIC]
-    // Com 2 na frente, o segundo número diz de que lugar do veículo vem a cor; 5 é nenhum.
-    return { bare: color, gloss, ...(x === 2 ? (y === 5 ? {} : { coat: y }) : { tint: [x, y, z] }) }
+    const value = rsc.u32(names + i * 4) === name ? rsc.pointer(at + i * 16 + 8) : undefined
+    if (value !== undefined) return value
   }
-  return {}
+  return undefined
 }
 
 const DIFFUSE = joaat('DiffuseSampler')
@@ -155,8 +164,8 @@ function levelOf(rsc: Rsc, drawable: number, list: number | undefined, shaders: 
     const transform = skinned ? IDENTITY : boneOf(rsc, rsc.pointer(drawable + 0x18), rsc.u8(model! + 0x2b))
     for (let k = 0; k < rsc.u16(model! + 0x10); k++) {
       const geometry = rsc.pointer(geometries + k * 8)
-      const shader = shaders[mapping === undefined ? 0 : rsc.u16(mapping + k * 2)] ?? { texture: undefined, blend: 'opaque' }
-      const part = geometry === undefined ? undefined : partOf(rsc, geometry, transform, shader, skin)
+      const shader = shaders[mapping === undefined ? 0 : rsc.u16(mapping + k * 2)] ?? { texture: undefined, blend: 'opaque' as const }
+      const part = geometry === undefined || shader.fins ? undefined : partOf(rsc, geometry, transform, shader, skin)
       if (part !== undefined) parts.push(part)
     }
   }
