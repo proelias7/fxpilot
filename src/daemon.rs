@@ -719,10 +719,13 @@ impl DaemonClient {
             }
             // Daemon residente de uma versão anterior (ex.: sem o perfil leve) seguiria atendendo o MCP novo.
             match self.remote_version().await {
-                RemoteVersion::Unreachable => return Ok(()),
+                RemoteVersion::Unreachable if self.running().await => anyhow::bail!(self.port_taken().await),
+                // Saiu entre uma pergunta e outra.
+                RemoteVersion::Unreachable => return self.spawn_daemon().await,
                 // De outra config: derrubá-lo mataria o dono do servidor que está rodando.
                 RemoteVersion::Forbidden => anyhow::bail!(self.forbidden()),
                 RemoteVersion::Reported(v) if version_matches(Some(&v)) => return Ok(()),
+                _ if !self.proven_ours().await => anyhow::bail!(self.port_taken().await),
                 _ => {}
             }
             eprintln!("fxpilot: daemon em execução é de outra versão, reiniciando");
@@ -733,13 +736,44 @@ impl DaemonClient {
 
     /// Pergunta a versão ao daemon. Daemon antigo não tem `/version` (404) ou não responde com o campo.
     async fn remote_version(&self) -> RemoteVersion {
-        let res =
-            match self.http.get(format!("http://{}/version", self.cfg.daemon.listen)).header("x-fxpilot-token", &self.token).send().await {
-                Ok(r) => r,
-                Err(_) => return RemoteVersion::Unreachable,
-            };
+        let Some(res) = self.probe("version", &self.token).await else { return RemoteVersion::Unreachable };
         let status = res.status();
         classify_version(status, res.json::<Value>().await.ok().as_ref())
+    }
+
+    /// GET numa porta em que pode estar qualquer programa. None = não falou HTTP a tempo.
+    async fn probe(&self, path: &str, token: &str) -> Option<reqwest::Response> {
+        let url = format!("http://{}/{path}", self.cfg.daemon.listen);
+        self.http.get(url).header("x-fxpilot-token", token).timeout(Duration::from_secs(20)).send().await.ok()
+    }
+
+    /// Se quem escuta na porta é mesmo um daemon do fxpilot deste servidor. Um 404 ou um `version` qualquer programa responde:
+    /// o daemon, em todas as versões, recusa um token errado, aceita o desta config e conta do servidor, do banco e do client.
+    async fn proven_ours(&self) -> bool {
+        let refused = self.probe("status", "outro").await.is_some_and(|r| r.status() == reqwest::StatusCode::FORBIDDEN);
+        if !refused {
+            return false;
+        }
+        let Some(res) = self.probe("status", &self.token).await.filter(|r| r.status().is_success()) else { return false };
+        let status = res.json::<Value>().await.unwrap_or_default();
+        if !["server", "db", "client"].iter().all(|part| status[part].is_object()) {
+            return false;
+        }
+        // Uma cópia da pasta da config leva o token junto, com outro servidor.
+        let announced = self.home.as_deref().and_then(|home| agents::announced_server(home, &self.cfg.daemon.listen, &self.token));
+        announced.is_none_or(|dir| agents::same_folder(&dir, &self.cfg.server.dir))
+    }
+
+    async fn port_taken(&self) -> String {
+        let listen = &self.cfg.daemon.listen;
+        let who = match listen_port(listen) {
+            Some(port) => listener_of(port).await.map_or("outro programa".into(), |(pid, name)| format!("{name} (PID {pid})")),
+            None => "outro programa".into(),
+        };
+        format!(
+            "a porta de {listen} está ocupada por {who}, que não respondeu como um daemon do fxpilot deste servidor. Nada foi \
+             encerrado. Feche esse programa ou use outro daemon.listen no fxpilot.toml."
+        )
     }
 
     fn forbidden(&self) -> String {
@@ -750,28 +784,26 @@ impl DaemonClient {
         )
     }
 
-    /// Derruba o daemon velho: pede `/shutdown` e, se ele não suporta (versões antigas), mata quem escuta na porta.
+    /// Derruba o daemon velho, já conferido por `proven_ours`: pede `/shutdown` e, se ele não suporta (versões antigas), encerra
+    /// o processo, desde que seja mesmo o fxpilot.
     /// Os filhos dele (FXServer, banco) podem continuar de pé sem dono; o daemon novo os detecta pela porta.
     async fn stop_daemon(&self) -> Result<()> {
         let _ = self.send(self.http.post(format!("http://{}/shutdown", self.cfg.daemon.listen))).await;
         if self.wait_port_free(Duration::from_secs(5)).await {
             return Ok(());
         }
-        if let Some(port) = listen_port(&self.cfg.daemon.listen) {
-            let out = tokio::process::Command::new("netstat")
-                .args(["-ano", "-p", "tcp"])
+        if let Some(port) = listen_port(&self.cfg.daemon.listen)
+            && let Some((pid, name)) = listener_of(port).await
+        {
+            if pid == std::process::id() || !is_fxpilot(&name) {
+                anyhow::bail!(self.port_taken().await);
+            }
+            tokio::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F"])
                 .no_window()
                 .output()
                 .await
-                .context("não rodei o netstat")?;
-            if let Some(pid) = parse_netstat_pid(&String::from_utf8_lossy(&out.stdout), port).filter(|p| *p != std::process::id()) {
-                tokio::process::Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/F"])
-                    .no_window()
-                    .output()
-                    .await
-                    .context("não rodei o taskkill")?;
-            }
+                .context("não rodei o taskkill")?;
         }
         if !self.wait_port_free(Duration::from_secs(10)).await {
             anyhow::bail!("não consegui encerrar o daemon antigo do fxpilot em {}", self.cfg.daemon.listen);
@@ -955,6 +987,30 @@ fn listen_port(listen: &str) -> Option<u16> {
     listen.rsplit_once(':')?.1.parse().ok()
 }
 
+/// Quem escuta na porta: PID e nome do executável. None se não deu para saber.
+async fn listener_of(port: u16) -> Option<(u32, String)> {
+    let run = async |program: &str, args: &[&str]| {
+        let out = tokio::process::Command::new(program).args(args).no_window().output().await.ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let pid = parse_netstat_pid(&run("netstat", &["-ano", "-p", "tcp"]).await?, port)?;
+    let list = run("tasklist", &["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).await?;
+    Some((pid, parse_tasklist_name(&list, pid)?))
+}
+
+/// O executável do PID, a partir da saída de `tasklist /FO CSV /NH`: "node.exe","1234","Console",...
+fn parse_tasklist_name(out: &str, pid: u32) -> Option<String> {
+    out.lines().find_map(|l| {
+        let mut cols = l.trim().trim_matches('"').split("\",\"");
+        let name = cols.next()?;
+        (cols.next()? == pid.to_string()).then(|| name.to_string())
+    })
+}
+
+fn is_fxpilot(name: &str) -> bool {
+    name.to_lowercase().starts_with("fxpilot")
+}
+
 /// PID que escuta (LISTENING) na porta, a partir da saída de `netstat -ano`.
 fn parse_netstat_pid(out: &str, port: u16) -> Option<u32> {
     let suffix = format!(":{port}");
@@ -1120,6 +1176,87 @@ mod tests {
         let client = DaemonClient::with_home(b, Some(root.join("home"))).unwrap();
         assert!(client.status().await.unwrap()["server"].is_object());
         assert_eq!(stops.load(Ordering::SeqCst), 0);
+    }
+
+    /// Um programa que responde `answer` a tudo, e conta os pedidos de `/shutdown`.
+    async fn program(answer: impl Fn(&Request) -> Response + Clone + Send + Sync + 'static) -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listen = listener.local_addr().unwrap().to_string();
+        let stops = Arc::new(AtomicUsize::new(0));
+        let counter = stops.clone();
+        let router = Router::new().fallback(move |req: Request| {
+            if req.uri().path() == "/shutdown" {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            let response = answer(&req);
+            async move { response }
+        });
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        (listen, stops)
+    }
+
+    /// O que um daemon antigo responde, para o token dele.
+    fn old_daemon(token: String) -> impl Fn(&Request) -> Response + Clone + Send + Sync + 'static {
+        move |req| match req.uri().path() {
+            _ if req.headers().get("x-fxpilot-token").is_none_or(|t| t.as_bytes() != token.as_bytes()) => {
+                StatusCode::FORBIDDEN.into_response()
+            }
+            "/status" => Json(json!({ "server": {}, "db": {}, "client": {} })).into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    #[tokio::test]
+    async fn outro_programa_na_porta_nao_e_encerrado() {
+        let root = temp("porta");
+        // Um servidor qualquer, um que tem versão e um que aceita qualquer token com a cara do nosso status.
+        let nothing = program(|_| StatusCode::NOT_FOUND.into_response()).await;
+        let versioned = program(|_| Json(json!({ "version": "0.0.1" })).into_response()).await;
+        let open = program(|_| Json(json!({ "server": {}, "db": {}, "client": {} })).into_response()).await;
+        for (i, (listen, stops)) in [nothing, versioned, open].into_iter().enumerate() {
+            let cfg = testing::config(&root.join(i.to_string()), &listen, &root.join("server"));
+            let client = DaemonClient::with_home(cfg, Some(root.join("home"))).unwrap();
+            let error = client.status().await.unwrap_err().to_string();
+            assert!(error.contains(&listen) && error.contains("Nada foi encerrado"), "{error}");
+            assert_eq!(stops.load(Ordering::SeqCst), 0);
+            assert!(client.running().await);
+        }
+        // Um que nem fala HTTP.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listen = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        let cfg = testing::config(&root.join("mudo"), &listen, &root.join("server"));
+        let error = DaemonClient::with_home(cfg, None).unwrap().status().await.unwrap_err().to_string();
+        assert!(error.contains(&listen) && error.contains("Nada foi encerrado"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn so_o_daemon_deste_servidor_e_dado_como_antigo() {
+        let root = temp("antigo");
+        let home = root.join("home");
+        let token = testing::config(&root.join("a"), "127.0.0.1:1", &root.join("server")).token().unwrap();
+        let (listen, stops) = program(old_daemon(token)).await;
+        let cfg = testing::config(&root.join("a"), &listen, &root.join("server"));
+        let client = DaemonClient::with_home(cfg.clone(), Some(home.clone())).unwrap();
+        assert!(client.proven_ours().await);
+        // Anunciado por uma cópia da config, com o mesmo token e outro servidor.
+        let copy = root.join("copia");
+        agents::write_discovery(&home, listen.parse().unwrap(), &cfg.token().unwrap(), &copy, &copy.join("server")).unwrap();
+        assert!(!client.proven_ours().await);
+        let error = client.status().await.unwrap_err().to_string();
+        assert!(error.contains("Nada foi encerrado"), "{error}");
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+        agents::write_discovery(&home, listen.parse().unwrap(), &cfg.token().unwrap(), &cfg.dir, &cfg.server.dir).unwrap();
+        assert!(client.proven_ours().await);
+    }
+
+    #[test]
+    fn acha_o_nome_na_saida_do_tasklist() {
+        let out = "\r\n\"node.exe\",\"4321\",\"Console\",\"1\",\"698.123 K\"\r\n";
+        assert_eq!(parse_tasklist_name(out, 4321).as_deref(), Some("node.exe"));
+        assert_eq!(parse_tasklist_name(out, 432), None);
+        assert_eq!(parse_tasklist_name("INFORMAÇÕES: nenhuma tarefa em execução.", 1), None);
+        assert!(is_fxpilot("FXPilot.exe") && !is_fxpilot("node.exe"));
     }
 
     #[tokio::test]

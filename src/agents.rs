@@ -167,12 +167,29 @@ pub struct Shared {
 /// diferentes dos nossos. O arquivo pode ser velho: quem usa confere se o token é aceito.
 pub fn shared_daemon(home: &Path, listen: &str, server_dir: &Path, token: &str, config_dir: &Path) -> Option<Shared> {
     let addrs: Vec<SocketAddr> = listen.to_socket_addrs().ok()?.collect();
+    let info = announced(home, &addrs)?;
+    let same = same_folder(Path::new(info["server_dir"].as_str()?), server_dir);
+    let shared = Shared { token: info["token"].as_str()?.to_string(), config_dir: PathBuf::from(info["config_dir"].as_str()?) };
+    (same && (shared.token != token || folder(&shared.config_dir) != folder(config_dir))).then_some(shared)
+}
+
+/// De que servidor é o daemon anunciado na porta de `listen` com este token.
+pub fn announced_server(home: &Path, listen: &str, token: &str) -> Option<PathBuf> {
+    let addrs: Vec<SocketAddr> = listen.to_socket_addrs().ok()?.collect();
+    let info = announced(home, &addrs)?;
+    (info["token"] == token).then(|| info["server_dir"].as_str().map(PathBuf::from))?
+}
+
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    folder(a) == folder(b)
+}
+
+/// O arquivo de descoberta da porta, se ele é deste endereço.
+fn announced(home: &Path, addrs: &[SocketAddr]) -> Option<serde_json::Value> {
     let file = home.join(".fxpilot").join("daemons").join(format!("{}.json", addrs.first()?.port()));
     let info: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
     let url = info["url"].as_str()?;
-    let same = addrs.iter().any(|a| local_url(*a) == url) && folder(Path::new(info["server_dir"].as_str()?)) == folder(server_dir);
-    let shared = Shared { token: info["token"].as_str()?.to_string(), config_dir: PathBuf::from(info["config_dir"].as_str()?) };
-    (same && (shared.token != token || folder(&shared.config_dir) != folder(config_dir))).then_some(shared)
+    addrs.iter().any(|a| local_url(*a) == url).then_some(info)
 }
 
 /// Grava `<home>/.fxpilot/daemons/<porta>.json` (atômico) e devolve o caminho dele.
