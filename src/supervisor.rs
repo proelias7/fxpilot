@@ -110,8 +110,13 @@ impl Supervisor {
         let state = |running: bool, owned: bool| json!({ "running": running, "owned": owned });
         let db_owned = alive(&mut *self.db.lock().await);
         let server_owned = self.server_owned().await;
+        // Uma base sem banco, como a de quem só faz um mod, não define a conexão: a janela mostra o resto.
+        let db_open = match self.db_addr() {
+            Ok(addr) => port_open(&addr).await,
+            Err(_) => false,
+        };
         Ok(json!({
-            "db": state(port_open(&self.db_addr()?).await, db_owned),
+            "db": state(db_open, db_owned),
             "server": state(port_open(&self.cfg.server.endpoint).await, server_owned),
             "client": state(port_open(&self.cfg.devtools(Player::One)).await, false),
             "client2": state(port_open(&self.cfg.devtools(Player::Two)).await, false),
@@ -438,6 +443,22 @@ mod script_tests {
 mod tests {
     use super::*;
     use crate::db::Db;
+
+    #[tokio::test]
+    async fn base_sem_banco_tem_estado() {
+        let dir = std::env::temp_dir().join(format!("fxpilot-sem-banco-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.cfg"), "ensure meucarro\n").unwrap();
+        let toml = format!(
+            "[server]\ndir = '{d}'\nexe = 'FXServer.exe'\nargs = []\ncfg = 'server.cfg'\nendpoint = '127.0.0.1:1'\nbridge_dir = 'resources'\n[db]\nbin_dir = '{d}'\nargs = []\n[client]\nexe = '{d}/FiveM.exe'\ndevtools = '127.0.0.1:1'\n[daemon]\nlisten = '127.0.0.1:1'\n[sim]\nlisten = '127.0.0.1:1'\n",
+            d = dir.display().to_string().replace('\\', "/")
+        );
+        std::fs::write(dir.join("fxpilot.toml"), toml).unwrap();
+        let cfg = Arc::new(Config::load(&dir.join("fxpilot.toml")).unwrap());
+        let status = Supervisor::new(cfg).status().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((&status["db"]["running"], &status["sim"]["running"]), (&json!(false), &json!(false)), "{status}");
+    }
 
     /// Baixa o MariaDB de verdade (~90 MB): roda só com `cargo test -- --ignored` (CI no Windows).
     #[tokio::test]
