@@ -123,8 +123,11 @@ const MAX_AIR = 10
 /** Até onde se procura parede e teto em volta de uma coordenada. */
 const SIGHT = 60
 
-/** Quanto de colisão fica na memória, em bytes, e por quantos ms o que alguém usou não sai mesmo acima disso. */
-const [ROOM, KEPT] = [32 * 1024 * 1024, 10_000]
+/**
+ * Quanto de colisão fica na memória, em bytes, e por quantos ms o que alguém usou não sai mesmo acima disso. Depois de `UNUSED` ms
+ * sem ninguém por perto ela sai mesmo que caiba.
+ */
+const [ROOM, KEPT, UNUSED] = [32 * 1024 * 1024, 10_000, 60_000]
 
 /** A quantos metros de alguém a colisão já é lida, antes de os pés dele precisarem dela. */
 const AHEAD = 60
@@ -454,13 +457,18 @@ export class GameMap {
     this.#makeRoom()
   }
 
+  /** Solta a colisão de onde ninguém está mais: chamada de tempos em tempos, porque quem saiu de um mapa pode não ler outro. */
+  tidy(): void {
+    this.#makeRoom()
+  }
+
   /** Tira da memória a colisão de onde ninguém passa há mais tempo. */
   #makeRoom(): void {
     const loaded = this.#pieces.filter(({ bytes }) => bytes > 0).sort((a, b) => a.used - b.used)
     let bytes = loaded.reduce((sum, piece) => sum + piece.bytes, 0)
-    const recent = performance.now() - KEPT
+    const now = performance.now()
     for (const piece of loaded) {
-      if (bytes <= ROOM || piece.used > recent) return
+      if (now - piece.used < (bytes > ROOM ? KEPT : UNUSED)) return
       bytes -= piece.bytes
       piece.drop()
     }

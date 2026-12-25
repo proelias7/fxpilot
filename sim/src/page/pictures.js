@@ -1,7 +1,9 @@
 // As texturas que os scripts criam (sim/src/game/pictures.ts), para DrawSprite, DrawMarker e afins, e como esticá-las na cena.
 
-/** Quantas imagens, e quantas cores de cada uma, ficam guardadas. */
-const [KEPT, TINTS] = [64, 8]
+import { onSort, stored, unseen } from './unseen.js'
+
+/** Quantas imagens, e quantas cores de cada uma, ficam guardadas, e por quantos ms depois de saírem de vista. */
+const [KEPT, TINTS, HOLD] = [64, 8, 60_000]
 
 /** @type {Map<string, { version?: string, image?: ImageBitmap, loading?: Promise<void>, used: number }>} */
 const pictures = new Map()
@@ -17,6 +19,7 @@ export function pictureOf(id, arrived) {
   if (picture === undefined) {
     pictures.set(key, (picture = { used: 0 }))
     clean()
+    stored()
   }
   picture.used = performance.now()
   if (picture.version !== version && picture.loading === undefined) {
@@ -107,6 +110,15 @@ function clean() {
   oldest.image?.close()
   pictures.delete(key)
 }
+
+onSort(() => {
+  for (const [key, { used, loading, image }] of pictures) {
+    if (loading !== undefined || !unseen(used, HOLD)) continue
+    image?.close()
+    pictures.delete(key)
+  }
+  return pictures.size > 0
+})
 
 /** Espera as imagens pedidas, para uma captura. */
 export async function picturesSettled() {

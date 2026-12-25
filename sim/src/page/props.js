@@ -3,10 +3,11 @@
 import { isDui } from './duis.js'
 import { pictureOf } from './pictures.js'
 import { planesOf } from './planes.js'
+import { looked, onSort, stored, unseen } from './unseen.js'
 
 /** Quantos bytes de modelos de objetos ficam na placa: passando disto, saem os que não aparecem há mais tempo. Os dos mapas têm o limite deles (built.js). */
 const BUDGET = 48 * 1024 * 1024
-/** Quantos bytes a mais ficam, e por quantos ms, do que saiu de vista: quem se afasta de um mapa costuma voltar logo. */
+/** Quantos bytes a mais ficam do que saiu de vista, e por quantos ms: quem se afasta de um mapa costuma voltar logo. Passado o tempo sai tudo, mesmo que caiba. */
 const [SPARE, HOLD] = [96 * 1024 * 1024, 60_000]
 /** Sem nenhum objeto à vista por este tempo, em ms, a tela à parte encolhe e devolve a memória. */
 const IDLE = 10_000
@@ -165,7 +166,7 @@ let cover
 /** @type {{ texture: WebGLTexture, frame: WebGLFramebuffer, width: number, height: number } | undefined} */
 let deep
 let sheet
-/** As imagens dos scripts que estão na placa. @type {Map<string, { image: ImageBitmap, texture: WebGLTexture }>} */
+/** As imagens dos scripts que estão na placa. @type {Map<string, { image: ImageBitmap, texture: WebGLTexture, used: number }>} */
 const uploaded = new Map()
 let busy = 0
 let shrinking
@@ -173,13 +174,8 @@ let cleaning
 /** Quem não aparece desde este instante não fica guardado. */
 let stale = 0
 let dropping
-/** A roupa que ninguém veste há este tempo, em ms, sai da memória mesmo que caiba: quem passa por um menu inteiro não a enche. */
+/** O mesmo que HOLD para a roupa que ninguém veste: quem passa por um menu inteiro não enche a memória. */
 const WORN_FOR = 10_000
-/** De quanto em quanto tempo, em ms, se procura essa roupa, só enquanto há peça nova. */
-const SORTING = 20_000
-/** Como `stale`, só para as roupas. */
-let shed = 0
-let sorting
 
 /** Prepara a placa na primeira vez; null se o navegador não a tem. */
 function start() {
@@ -242,7 +238,7 @@ export function shapeOf(model, arrived, plain = false) {
     shape = { model, state: 'loading', dicts: [], parts: [], paints: [], bytes: 0, used: performance.now(), kept: false, dressed: false }
     shapes.set(model, shape)
     void fetchShape(model, shape, arrived, plain).then(arrived)
-    if (isWorn(model)) sortClothes(arrived)
+    stored()
   }
   shape.used = performance.now()
   if (shape.state !== 'ready') return undefined
@@ -277,20 +273,20 @@ export function dropUnseen(arrived) {
 
 const isWorn = (model) => typeof model === 'string' && model.startsWith('wear/')
 
-/** Daqui a pouco, solta as roupas que ninguém veste mais. */
-function sortClothes(arrived) {
-  sorting ??= setTimeout(() => {
-    const now = performance.now()
-    // As que estão à vista precisam aparecer uma vez para ficar, como em `dropUnseen`.
-    arrived()
-    setTimeout(() => {
-      shed = now - WORN_FOR
-      clean()
-      sorting = undefined
-      if ([...shapes].some(([model, { used }]) => isWorn(model) && used < now)) sortClothes(arrived)
-    }, 1000)
-  }, SORTING)
-}
+/** Se um modelo já não aparece há tempo que chegue para sair. As peças de mapa em volta de quem olha ficam, mesmo atrás da câmera. */
+const isLeft = (model, { used, kept }) => !(kept && looked()) && unseen(used, isWorn(model) ? WORN_FOR : HOLD)
+
+onSort(() => {
+  if (gl) {
+    clean()
+    for (const [key, { texture, used }] of uploaded) {
+      if (!unseen(used, HOLD)) continue
+      gl.deleteTexture(texture)
+      uploaded.delete(key)
+    }
+  }
+  return uploaded.size > 0 || [...shapes.values()].some(({ state }) => state !== 'missing')
+})
 
 /** Tira da placa as texturas de tudo; quem ainda as quer pede de novo. */
 export function undress() {
@@ -410,12 +406,14 @@ function uploadedOf(id, arrived) {
       gl.deleteTexture(texture)
       uploaded.delete(oldest)
     }
-    kept = { image, texture: gl.createTexture() }
+    kept = { image, texture: gl.createTexture(), used: 0 }
+    stored()
     gl.bindTexture(gl.TEXTURE_2D, kept.texture)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image)
     gl.generateMipmap(gl.TEXTURE_2D)
   } else uploaded.delete(key)
   // A última usada fica no fim da fila.
+  kept.used = performance.now()
   uploaded.set(key, kept)
   return kept.texture
 }
@@ -539,13 +537,14 @@ function clean() {
   if (!gl) return
   const now = performance.now()
   // O que está na tela fica, mesmo que não caiba: tirá-lo seria pedi-lo de novo no quadro seguinte.
-  const loose = [...shapes].filter(([, { kept, state }]) => !kept && state === 'ready').sort(([, a], [, b]) => a.used - b.used)
-  let total = loose.reduce((sum, [model]) => sum + weightOf(model), 0)
-  for (const [model, shape] of loose) {
-    const unseen = shape.used < stale || (isWorn(model) && shape.used < shed)
-    if (!unseen && total <= BUDGET) continue
-    if (!unseen && now - shape.used < (total > BUDGET + SPARE ? 1000 : HOLD)) continue
-    total -= weightOf(model)
+  const ready = [...shapes].filter(([, { state }]) => state === 'ready').sort(([, a], [, b]) => a.used - b.used)
+  let total = ready.reduce((sum, [model, { kept }]) => sum + (kept ? 0 : weightOf(model)), 0)
+  for (const [model, shape] of ready) {
+    const left = (!shape.kept && shape.used < stale) || isLeft(model, shape)
+    if (shape.kept && !left) continue
+    if (!left && total <= BUDGET) continue
+    if (!left && now - shape.used < (total > BUDGET + SPARE ? 1000 : HOLD)) continue
+    if (!shape.kept) total -= weightOf(model)
     for (const { array, buffers } of shape.parts) {
       gl.deleteVertexArray(array)
       for (const buffer of buffers) gl.deleteBuffer(buffer)

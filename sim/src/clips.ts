@@ -10,6 +10,8 @@ import { TRACKED } from './skeleton.ts'
 
 /** Quanto os clipes guardados ocupam, em bytes: passou disso, saem os que ninguém toca há mais tempo. */
 const ROOM = 16 << 20
+/** Mesmo cabendo, um que ninguém toca há `UNUSED` ms sai; a cada `SORTING` se procura, só enquanto há clipe guardado. */
+const [UNUSED, SORTING] = [60_000, 10_000]
 
 const sizeOf = (clip: Clip | undefined): number => clip?.layers.reduce((sum, { tracks }) => sum + tracks.reduce((all, { values }) => all + values.byteLength, 0), 0) ?? 0
 
@@ -22,8 +24,9 @@ class Clips {
   readonly #lengths = new Map<string | number, ReadonlyMap<number, number> | undefined>()
   readonly #asked = new Set<string | number>()
   /** Os tocados por último ficam no fim. Um que ainda está sendo lido, ou que não existe, é undefined. */
-  readonly #clips = new Map<string, Clip | undefined>()
+  readonly #clips = new Map<string, { clip: Clip | undefined; used: number }>()
   #room = 0
+  #sorting: NodeJS.Timeout | undefined
   /** Muda quando os arquivos mudam: o que ainda estava sendo lido não vale mais. */
   #turn = 0
 
@@ -79,14 +82,15 @@ class Clips {
     const file = props.clipsOf(dict)
     if (file === undefined) return undefined
     const key = `${dict}/${name}`
-    if (this.#clips.has(key)) {
-      const clip = this.#clips.get(key)
+    const kept = this.#clips.get(key)
+    if (kept !== undefined) {
+      kept.used = performance.now()
       this.#clips.delete(key)
-      this.#clips.set(key, clip)
-      return clip
+      this.#clips.set(key, kept)
+      return kept.clip
     }
     const turn = this.#turn
-    this.#clips.set(key, undefined)
+    this.#clips.set(key, { clip: undefined, used: performance.now() })
     // Na frente dos modelos dos mapas: o ped já está tocando.
     reader.read('clip', { file, name, bones: TRACKED }, true).then(
       (clip) => {
@@ -99,14 +103,29 @@ class Clips {
 
   #keep(key: string, clip: Clip | undefined): void {
     // Um que saiu enquanto era lido pode ter sido pedido de novo.
-    this.#room += sizeOf(clip) - sizeOf(this.#clips.get(key))
+    this.#room += sizeOf(clip) - sizeOf(this.#clips.get(key)?.clip)
     this.#clips.delete(key)
-    this.#clips.set(key, clip)
-    for (const [old, dropped] of this.#clips) {
-      if (this.#room <= ROOM || old === key) break
-      this.#clips.delete(old)
-      this.#room -= sizeOf(dropped)
+    this.#clips.set(key, { clip, used: performance.now() })
+    this.#drop(() => this.#room > ROOM, key)
+    this.#sort()
+  }
+
+  /** Solta os clipes, dos tocados há mais tempo aos de agora, até `still` dizer que chega ou até o clipe `last`. */
+  #drop(still: (used: number) => boolean, last?: string): void {
+    for (const [key, { clip, used }] of this.#clips) {
+      if (key === last || !still(used)) return
+      this.#clips.delete(key)
+      this.#room -= sizeOf(clip)
     }
+  }
+
+  #sort(): void {
+    this.#sorting ??= setTimeout(() => {
+      this.#sorting = undefined
+      const since = performance.now() - UNUSED
+      this.#drop((used) => used < since)
+      if (this.#clips.size > 0) this.#sort()
+    }, SORTING).unref()
   }
 }
 
