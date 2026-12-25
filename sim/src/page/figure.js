@@ -1,6 +1,6 @@
 // O boneco no lugar dos peds: um corpo low poly, de poucas faces lisas, sem cabelo nem barba, com o rosto pintado, a mesma pele e
 // a mesma roupa em todos. Só a cor dela muda: a de um player é a dele até trocar de roupa. As medidas são as dos ossos em sim/src/skeleton.ts.
-import { heldBy, SIDES } from './weapon.js'
+import { CRADLE, heldBy, PALM, SIDES } from './weapon.js'
 
 const SKIN = [226, 178, 140]
 /** A cor de cada player, a mesma das etiquetas dele na tela e na janela (game.html e ui/src/app.css), mais forte. */
@@ -88,7 +88,8 @@ function poseOf(actor) {
     }
   }
   // O ombro de quem agacha ou vai numa moto: o ponto [0, 0, 0.41] em `crouching` e em `seated`.
-  const held = heldBy(actor, actor.riding ? [0.12, 0] : [0.17 * squat, -0.31 * squat])
+  // Num clipe a mão já desceu com o corpo.
+  const held = heldBy(actor, actor.pose !== undefined ? [0, 0] : actor.riding ? [0.12, 0] : [0.17 * squat, -0.31 * squat])
   return { held, swing: held === undefined ? pose : (point) => (Math.abs(point[0]) >= 0.19 && point[2] <= 0.41 && held.arm(point)) || pose(point) }
 }
 
@@ -252,11 +253,11 @@ function shows({ kind }, segment, slots, sleeves, topless) {
  * `solids` é o que sobra do boneco e o que ele segura, em triângulos, por cor. De um ped que uma resource traz inteiro (`whole`) não sobra nada. `pieces` são as formas das peças que já chegaram.
  */
 export function wornFigure(actor, pieces) {
-  const { swing, held } = poseOf(actor)
+  const { swing, held: usual } = poseOf(actor)
   const { rest } = pieces[0]
   const slots = new Set(pieces.map(({ slot }) => slot))
   const sleeves = [0, 1].map((i) => Math.max(...pieces.filter(({ slot }) => slot === TOP || slot === SHIRT).map((piece) => piece.sleeves[i]), 0))
-  const { changes, skins, spots, at } = bodyOf(actor, swing, rest, held !== undefined)
+  const { changes, skins, spots, at } = bodyOf(actor, swing, rest, usual !== undefined)
   // Um salto alto desce além do chão: o jogo ergue quem o calça.
   const lift = actor.dead ? 0 : Math.max(0, -0.995 - (pieces.find(({ slot }) => slot === SHOES) ?? pieces.find(({ slot }) => slot === TROUSERS))?.sole || 0)
   const joints = [...skins.keys()].map(at)
@@ -302,6 +303,7 @@ export function wornFigure(actor, pieces) {
 
   // O que ele segura vai com a mão do corpo, e não com a do boneco.
   const hand = BONE.handR
+  const held = actor.pose === undefined ? usual : heldBy(actor, [0, 0], [carry(CRADLE, [BONE.handL]), carry(PALM, [hand])])
   const slip = minus(spots[hand], swing([0.27, 0.05, -0.08]))
   const grip = (point) => (actor.pose === undefined ? [point[0] + slip[0], point[1] + slip[1], point[2] + slip[2] + lift] : carry(point, [hand]))
   for (const { corners, color } of held?.boxes ?? []) for (const side of SIDES) face(side.map((i) => grip(corners[i])), color)

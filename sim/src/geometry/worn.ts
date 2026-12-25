@@ -1,4 +1,4 @@
-import { type Bone, carriersOf, POSED, type Rest, restOf, sharersOf, standing, TRACKED } from '../skeleton.ts'
+import { type Bone, carriersOf, POSED, type Rest, restOf, standing, TRACKED } from '../skeleton.ts'
 import { type Part, partsOf } from './drawable.ts'
 import type { Rsc } from './rsc.ts'
 
@@ -33,8 +33,7 @@ const MOSTLY = 128
 export function wornOf(rsc: Rsc, at: number, bones: readonly Bone[]): Worn {
   const rest = restOf(bones)
   const carriers = bones.length === 0 ? carriersOf() : carriersOf(bones, rest.fingers === undefined ? POSED : TRACKED)
-  const sharers = sharersOf(bones.length === 0 ? undefined : bones)
-  const parts = partsOf(rsc, at, undefined, (bone) => [carriers[bone] ?? 0, sharers[bone]])
+  const parts = partsOf(rsc, at, undefined, (bone) => carriers[bone] ?? 0)
   const spot = (bone: number) => rest.places.slice(bone * 3, bone * 3 + 3)
   const reach = ([from, to]: readonly [number, number]) => {
     const [start, end] = [spot(from), spot(to)]
