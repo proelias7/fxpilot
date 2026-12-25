@@ -637,5 +637,7 @@ export function captionOf({ actors }) {
   if (peds.every(({ hidden }) => hidden)) return 'Stand-in figure, see-through because a script has it hidden'
   const standIns = peds.filter(({ whole, worn = [] }) => !whole || worn.length === 0)
   if (standIns.length === 0) return ''
-  return standIns.every(({ worn = [] }) => worn.length > 0) ? 'Real clothes from your resources: the rest of the figure is a stand-in' : 'Stand-in figure: not the real model or clothes'
+  // Da cabeça aos pés, com o corpo exportado do jogo: os componentes de sim/src/clothes.ts.
+  if (standIns.every(({ worn = [] }) => [0, 3, 4, 6, 11].every((slot) => worn.some((piece) => piece.slot === slot)))) return 'Real body and clothes, without hair colour, face features or tattoos'
+  return standIns.every(({ worn = [] }) => worn.length > 0) ? 'Real clothes: the rest of the figure is a stand-in' : 'Stand-in figure: not the real model or clothes'
 }

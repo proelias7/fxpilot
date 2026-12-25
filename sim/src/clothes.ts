@@ -153,13 +153,13 @@ export class Clothes {
     const worn: { slot: number; shape: string }[] = []
     const head = ped.startsWith('mp_') ? headOf(appearance) : undefined
     // O tom do corpo é o da cabeça de onde vem a cor da pele.
-    const tone = ped.startsWith('mp_') ? [...(this.#find(ped, 0, head?.skin ?? appearance.components.get(0)?.[0] ?? 0)?.piece.skins.keys() ?? [])][0]?.slice(2) : undefined
+    const skin = ped.startsWith('mp_') ? this.#find(ped, 0, head?.skin ?? appearance.components.get(0)?.[0] ?? 0)?.piece : undefined
     for (let slot = 0; slot < SLOTS.length; slot++) {
       const [drawable, texture] = appearance.components.get(slot) ?? [0, 0]
       const shape =
         slot === 0 && head !== undefined
-          ? this.#shapeOf(ped, model >>> 0, 0, head.shape, 0, tone, this.#find(ped, 0, head.skin)?.piece)
-          : this.#shapeOf(ped, model >>> 0, slot, drawable, texture, tone)
+          ? this.#shapeOf(ped, model >>> 0, 0, head.shape, 0, skin)
+          : this.#shapeOf(ped, model >>> 0, slot, drawable, texture, skin)
       if (shape !== undefined) worn.push({ slot, shape })
     }
     return worn
@@ -247,15 +247,21 @@ export class Clothes {
     return undefined
   }
 
-  #shapeOf(ped: string, model: number, slot: number, drawable: number, texture: number, tone?: string, skin?: Piece): string | undefined {
+  #shapeOf(ped: string, model: number, slot: number, drawable: number, texture: number, face?: Piece): string | undefined {
     if (ped === '') return this.#single(model, slot, drawable, texture)
     const found = this.#find(ped, slot, drawable)
     if (found === undefined) return undefined
     const { piece, id } = found
-    const painted = skin ?? piece
-    const ytd = painted.skins.get(`${String.fromCharCode(97 + texture)}_${tone}`) ?? painted.textures.get(texture) ?? painted.textures.get(0)
+    const tone = [...(face?.skins.keys() ?? [])][0]?.slice(2)
+    // A cabeça vem com a pele escolhida, que pode ser a de outra.
+    const painted = slot === 0 && face !== undefined ? face : piece
+    const toned = painted.skins.get(`${String.fromCharCode(97 + texture)}_${tone}`)
+    const ytd = toned ?? painted.textures.get(texture) ?? painted.textures.get(0)
+    // O jogo só tem o corpo na pele clara, e o tinge com a da cabeça. As peças que mostram pele acabam em _r.
+    const skin = slot !== 0 && (toned === undefined || tone === 'whi') && /_r\.ydd$/i.test(piece.model!) ? face?.textures.get(0) : undefined
     const skeleton = this.#fileOf('yft', model) ?? this.#bodies.skeletons.get(model)
-    return this.#kept(ytd === undefined ? id : `${id}:${basename(ytd)}`, texture, { file: piece.model!, name: 0, slot, ytd, texture: undefined, skeleton })
+    const painting = [ytd, skin].flatMap((file) => (file === undefined ? [] : `:${basename(file)}`)).join('')
+    return this.#kept(id + painting, texture, { file: piece.model!, name: 0, slot, ytd, skin, texture: undefined, skeleton })
   }
 
   /** A peça de um ped que tem todas no mesmo arquivo. */
@@ -267,7 +273,7 @@ export class Clothes {
     const name = ['u', 'r', 'm'].map((kind) => joaat(`${piece}_${kind}`)).find((hash) => inside.has(hash))
     if (name === undefined) return undefined
     return this.#kept(`${model}^${piece}`, texture, {
-      file, name, slot, ytd: this.#fileOf('ytd', model), texture: `${SLOTS[slot]}_diff_${three(drawable)}_${String.fromCharCode(97 + texture)}_`, skeleton: this.#fileOf('yft', model),
+      file, name, slot, ytd: this.#fileOf('ytd', model), texture: `${SLOTS[slot]}_diff_${three(drawable)}_${String.fromCharCode(97 + texture)}_`, skin: undefined, skeleton: this.#fileOf('yft', model),
     })
   }
 

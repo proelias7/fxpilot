@@ -56,10 +56,12 @@ for (const [file, bytes] of Object.entries({
   'mp_m_freemode_01/head_000_r.ydd': cloth(7),
   'mp_m_freemode_01/head_002_r.ydd': cloth(8),
   'mp_m_freemode_01/head_diff_000_a_whi.ytd': ytd('clara', 8, 8, () => 255),
-  'mp_m_freemode_01/head_diff_002_a_bla.ytd': ytd('escura', 8, 8, () => 255),
+  'mp_m_freemode_01/head_diff_002_a_bla.ytd': ytd('escura', 8, 8, () => 255, 0x7bef),
   'mp_m_freemode_01/uppr_000_r.ydd': cloth(9),
   'mp_m_freemode_01/uppr_diff_000_a_bla.ytd': ytd('braco_escuro', 8, 8, () => 255),
   'mp_m_freemode_01/uppr_diff_000_a_whi.ytd': ytd('braco_claro', 8, 8, () => 255),
+  'mp_m_freemode_01/uppr_001_r.ydd': cloth(9),
+  'mp_m_freemode_01/uppr_diff_001_a_whi.ytd': ytd('so_claro', 8, 8, () => 255),
   'mp_m_freemode_01/jbib_015_u.ydd': cloth(10),
   'mp_m_freemode_01_mp_m_outra_dlc/jbib_000_u.ydd': cloth(11),
 })) writeFileSync(join(peds, file), bytes)
@@ -110,6 +112,12 @@ test('com o corpo exportado do jogo, o player tem a cabeça e a pele que o scrip
   assert.deepEqual(painted([0, 0, 0, 0, 0, 0, 0, 0, 0]), [[0, 'head_000_r.ydd', 'head_diff_000_a_whi.ytd'], [3, 'uppr_000_r.ydd', 'uppr_diff_000_a_whi.ytd']])
   // A forma de um dos pais e a pele do outro.
   assert.deepEqual(painted([0, 2, 0, 0, 2, 0, 0.2, 0.9, 0]), [[0, 'head_000_r.ydd', 'head_diff_002_a_bla.ytd'], [3, 'uppr_000_r.ydd', 'uppr_diff_000_a_bla.ytd']])
+  // O jogo só traz o corpo na pele clara: quem o escurece é a da cabeça, e a da roupa não muda.
+  const skinOf = (slot: number, drawable: number) => {
+    const appearance = { ...wearing(slot, drawable), headBlend: [2, 2, 0, 2, 2, 0, 0, 0, 0] } as unknown as PedAppearance
+    return opened(readWorn(clothes.order(clothes.wornBy(MALE, appearance).find((piece) => piece.slot === slot)!.shape)!)!).head.skin?.map((value: number) => Math.round(value * 100) / 100)
+  }
+  assert.deepEqual([skinOf(3, 1), skinOf(3, 0), skinOf(0, 0), skinOf(SHIRT, 15)], [[0.72, 0.94, 1.06], undefined, undefined, undefined])
   // As dos pacotes seguem depois das do jogo, e uma resource iniciada troca a do corpo.
   assert.deepEqual([15, 16, 533].map((drawable) => fileOf(clothes, MALE, SHIRT, drawable)), ['jbib_015_u.ydd', undefined, `${pack}^jbib_000_u.ydd`])
   const swapped = wardrobe([troca])
