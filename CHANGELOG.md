@@ -6,9 +6,9 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
-- Interface: no Emulator, **Add player** na lateral cria mais um player, até quatro. O preview se divide entre eles, e as divisórias mudam o tamanho de cada tela (duplo clique volta ao igual); no Game, o mesmo vale para os dois FiveM. O ícone de expandir na barra de um player, ou o nome dele na lateral, o põe no preview inteiro, com botões para ir aos outros e voltar. Cada player tem as abas de log e o comando dele. **Restart all** traz de volta quem estava dentro. Precisa do daemon que informa `sim.max_players`; com um mais antigo, são dois.
+- Interface: no Emulator, **Add player** na lateral cria mais um player, até quatro. O preview se divide entre eles, e as divisórias mudam o tamanho de cada tela (duplo clique volta ao igual); no Game, o mesmo vale para os dois FiveM. O ícone de expandir na barra de um player, ou o do ícone dele na lateral, o põe no preview inteiro, com botões para ir aos outros e voltar. Cada player tem as abas de log e o comando dele. **Restart all** traz de volta quem estava dentro. Precisa do daemon que informa `sim.max_players`; com um mais antigo, são dois.
 - Interface: iniciar e parar tudo num botão só, na barra do topo. Parado, ele mostra o play; com o Emulator, o servidor ou um FiveM rodando, mostra o pause e para tudo. Acompanha o que o agente inicia, o que ele para e o que cai sozinho, e não aceita clique enquanto algo muda de estado.
-- Interface: a lateral recolhe para uma coluna de ícones.
+- Interface: a lateral é só uma coluna de ícones, com o estado de cada um. Clicar num ícone abre embaixo dele os botões de iniciar, reiniciar e parar (e, nos players, o de expandir).
 - Interface: FPS, CPU e RAM no canto superior esquerdo do preview do Emulator. O FPS é o de cada tela; a CPU e a RAM, que só a primeira tela mostra, somam o fxpilot inteiro: ele, o emulador e os navegadores das janelas. O medidor não recebe o mouse nem sai nas capturas do agente.
 - Modos Emulator (que se chamava Headless) e Game. No Emulator, a lateral mostra só Server (o servidor emulado) e os players dentro dele; no Game, o banco, o servidor e o FiveM de verdade. O agente escolhe o modo e a janela acompanha (`mode` no `/status`, rota `POST /mode/{emulator|game}`); trocar não inicia nem para nada.
 - Emulador: a cada início copia o banco real sozinho, só lendo, sem precisar de `sim.seed`. Se o banco estiver parado, sobe só para a cópia. Quando não há cópia, o erro de quem não entra diz por que e o que fazer.
@@ -44,7 +44,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Alterado
 
-- Interface: aparência de editor, em cartões arredondados. A barra do topo tem o modo (Emulator ou Game) e o Draw de um lado e iniciar (sempre em destaque), reiniciar e parar tudo do outro. A lateral ficou mais estreita, recolhe até virar uma coluna de ícones, mostra o estado no próprio ícone e os botões de cada processo ao passar o mouse. O nome e a explicação de cada ícone aparecem na dica. O banco abre pelo ícone de tabela na linha Database, com ele rodando.
+- Interface: aparência de editor, em cartões arredondados. A barra do topo tem o modo (Emulator ou Game) e o Draw de um lado e iniciar (sempre em destaque), reiniciar e parar tudo do outro. A lateral virou uma coluna de ícones. O nome e a explicação de cada ícone aparecem na dica. O banco abre pelo ícone de tabela na linha Database, com ele rodando.
 - Interface: um clique na posição do player a copia como `x, y, z, h`. O aviso de lugar sem colisão saiu da barra dele: segue na legenda da captura que o agente vê.
 - Interface: os logs têm três abas (Server, Client e NUI) e, com mais de um player, os números escolhem de quem são. Filtro de erros, seguir e limpar viraram ícones.
 - Interface: Draw é um botão só, no pé da lateral. Congela todas as telas do preview de uma vez, e o agente recebe a do player em que você desenhou, ou a imagem inteira se desenhou em mais de uma. Nada mais fica por cima da tela do emulador: saíram o lápis e a etiqueta do player.
