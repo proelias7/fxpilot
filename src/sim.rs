@@ -109,8 +109,8 @@ impl Simulator {
         Self { cfg, child: Mutex::new(None), bridge: OnceLock::new() }
     }
 
-    /// Uma só: a janela pergunta pela tela várias vezes por segundo, e montar um cliente HTTP a cada vez lê os
-    /// certificados do Windows e abre outra conexão.
+    /// Uma só: a janela pergunta pela tela várias vezes por segundo, e um cliente HTTP novo a cada vez abriria outra
+    /// conexão.
     fn bridge(&self) -> Result<&Bridge> {
         if self.bridge.get().is_none() {
             let _ = self.bridge.set(Bridge::new(Arc::new(self.cfg.simulated()))?);
