@@ -663,7 +663,7 @@ function drawWorn(list, camera, glass) {
       gl.uniform4fv(dresser.uniforms.bare, CLAY)
       gl.uniform3fv(dresser.uniforms.skin, skin)
       // O tronco e os braços são quase só pele; nas outras peças, um pano bege fica de fora.
-      gl.uniform1f(dresser.uniforms.fair, slot === ARMS ? 0.34 : 0.385)
+      gl.uniform1f(dresser.uniforms.fair, slot === ARMS ? 0.34 : 0.365)
       gl.uniform1f(dresser.uniforms.textured, paint?.texture ? 1 : 0)
       gl.uniform1f(dresser.uniforms.cut, blend === 'glass' || (strands && glass) ? -1 : strands ? 0.75 : blend === 'cutout' ? 0.5 : 0)
       gl.bindTexture(gl.TEXTURE_2D, paint?.texture ?? null)
