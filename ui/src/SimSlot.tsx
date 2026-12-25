@@ -188,7 +188,7 @@ export default function SimSlot({ player, up, entering, first, players, expanded
   }, [hosted, player, first]);
 
   const choose = (view: Partial<SimView> & { city?: true }) => void setSimView(player, view).catch((e) => onNotice(String(e.message ?? e), true));
-  const { interfaces = true, follow = true } = screen?.view ?? {};
+  const { interfaces = true, follow = true, free = false } = screen?.view ?? {};
 
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
@@ -237,8 +237,20 @@ export default function SimSlot({ player, up, entering, first, players, expanded
               )}
               {screen && (
                 <span className="seg" role="group" aria-label="View">
-                  <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, or press the Control icon on the screen to give your mouse to the player, until Ctrl+Alt. Scroll to move closer, up to first person (V also changes the camera)" pressed={follow} onClick={() => choose({ follow: true })}>
+                  <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, or press the Control icon on the screen to give your mouse to the player, until Ctrl+Alt. Scroll to move closer, up to first person (V also changes the camera)" pressed={follow && !free} onClick={() => choose({ follow: true })}>
                     <Icon name="camera" />
+                  </Tool>
+                  <Tool
+                    label="Free camera"
+                    hint="the camera leaves the player, who stays still. Drag to look around, W A S D to fly, E and Q for up and down, Shift to go faster, scroll to change the speed. Esc goes back to the player"
+                    pressed={free}
+                    onClick={() => {
+                      choose({ free: true });
+                      // Quem a escolheu vai voar: a tela já recebe o teclado.
+                      if (inTauri && hosted !== null) void dockScreen(player, hosted, rectOf(areaRef.current!), true).catch(() => {});
+                    }}
+                  >
+                    <Icon name="freecam" />
                   </Tool>
                   <Tool label="Map" hint="the player from above. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too" pressed={!follow} onClick={() => choose({ follow: false })}>
                     <Icon name="map" />

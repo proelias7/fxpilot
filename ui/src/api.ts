@@ -84,7 +84,7 @@ export const getLogs = (env: Env, source: Source, since?: number) =>
   call<LogPage>(`/logs/${source}?env=${env}&raw=1&limit=${since === undefined ? 400 : 2000}${since === undefined ? "" : `&since=${since}`}`);
 
 /** O que se vê na tela do jogador simulado: as interfaces dos scripts, e a vista presa a ele. */
-export type SimView = { interfaces: boolean; follow: boolean };
+export type SimView = { interfaces: boolean; follow: boolean; free: boolean };
 /**
  * A tela de um jogador simulado: onde ele está, a janela dela (null = roda num navegador sem janela) e se o teclado
  * está com ele. `map` diz se algum mapa traz a colisão dali, e `loading`, se a loading screen do servidor ainda está aberta.

@@ -143,8 +143,8 @@ const LOCATE: &str = r#"
   const r = el.getBoundingClientRect();
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), tag: el.tagName.toLowerCase(), text: (el.innerText || el.placeholder || '').trim().slice(0, 80) };"#;
 
-/// Quanto a página raiz encolhe a NUI da resource. Outros iframes não servem: as telas no mundo (CreateDui) não encolhem.
-const FIT: &str = "const f = [...document.querySelectorAll('iframe')].find((f) => f.name === args.resource); return f?.offsetWidth ? f.getBoundingClientRect().width / f.offsetWidth : 1;";
+/// Quanto a página raiz encolhe a NUI da resource; na câmera livre do simulador, ela empresta o mouse para o clique. Outros iframes não servem: as telas no mundo (CreateDui) não encolhem.
+const FIT: &str = "window.__lend?.(); const f = [...document.querySelectorAll('iframe')].find((f) => f.name === args.resource); return f?.offsetWidth ? f.getBoundingClientRect().width / f.offsetWidth : 1;";
 
 const SNAPSHOT: &str = r#"
   const elements = [];
@@ -585,6 +585,10 @@ impl Game {
         }
         let mut up = base;
         up["type"] = json!("keyUp");
+        if self.cfg.simulated {
+            // Na câmera livre as NUIs ficam sem teclado: a página o empresta por um instante.
+            self.nui().await?.call("Runtime.evaluate", json!({ "expression": "window.__lend?.()" })).await?;
+        }
         self.nui().await?.call("Input.dispatchKeyEvent", down).await?;
         self.cdp.call("Input.dispatchKeyEvent", up).await?;
         Ok(json!({ "ok": true }))

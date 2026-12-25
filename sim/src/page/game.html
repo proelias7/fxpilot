@@ -16,6 +16,8 @@
   }
   /* O mouse só é da NUI que um script pôs em foco (SetNuiFocus). */
   iframe.focused { pointer-events: auto }
+  /* Na câmera livre o mouse é dela, mesmo com uma NUI em foco (root.js). */
+  .flying iframe.focused { pointer-events: none }
   .bare iframe:not(.dui) { opacity: 0; pointer-events: none }
   /* Uma página usada como textura fica do tamanho que o script pediu, onde ele a desenha (duis.js). */
   iframe.dui { scale: none }

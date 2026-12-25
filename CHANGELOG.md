@@ -6,6 +6,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- Emulador: **Free camera** na barra de cada player solta a câmera do personagem, que fica parado: arrastar (ou o mouse preso) olha em volta, W A S D voa, E e Q sobem e descem, Shift acelera e a roda muda a velocidade. Esc ou P volta para o player. Dá para voar com uma interface aberta; os scripts e as capturas do agente seguem com a câmera do player.
 - Emulador: tool `game_trace` (e `trace: true` no `game_run`), que mostra na ordem o que passa entre os scripts: eventos com quem manda e quem trata (`handled: false` no nome errado), mensagens e callbacks de NUI com a resposta, queries com linhas e erro, comandos e state bags. Desligada, não liga hook nenhum.
 - Passos novos do `game_run`: `key` (tecla como a do jogador, dispara controles e RegisterKeyMapping) e `skip` (adianta até 2 horas o relógio do jogo e o `os.time`/`NOW()` dos scripts), só no Emulator, e `look_at`, que aponta a câmera para um ponto ou entidade, nos dois modos.
 - Ações `clothes`, `model`, `object` e `clear` no `game_action`.

@@ -19,6 +19,7 @@ import weapon from './page/weapon.js?raw'
 import icons from '../engine/src/dev/ui/map-icons.ts?script'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
 import { BRIDGE, type Feed, hosted } from './feed.ts'
+import { FreeCam } from './freecam.ts'
 import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
 import { reader } from './aside.ts'
@@ -104,6 +105,8 @@ const FRAME_SCRIPT = `(() => {
   }
   const report = window.__fxpilot
   const tell = (message) => report?.(JSON.stringify(message))
+  // A tecla e o clique do agente, com a página emprestando as NUIs na câmera livre (__lend, em root.js).
+  const lent = () => (window.top.__lent?.() ? { lent: true } : {})
   // Com o mouse preso, o Ctrl espera um instante antes de ir para o jogo: se o Alt vier junto, é o atalho que solta o mouse (root.js), e o player não agacha.
   let ctrl
   const pressCtrl = () => {
@@ -133,7 +136,7 @@ const FRAME_SCRIPT = `(() => {
         event.stopImmediatePropagation()
         event.preventDefault()
         if (type === 'keydown') window.top.__console()
-      } else if (!chord(type, event) && (type === 'keyup' || !window.top.__typing?.())) tell({ type, code: event.code })
+      } else if (!chord(type, event) && (type === 'keyup' || !window.top.__typing?.())) tell({ type, code: event.code, ...lent() })
     }, true)
   }
   // Atalhos do navegador (F5 recarrega, Ctrl+P imprime) não existem na NUI do jogo; os de edição ficam.
@@ -198,14 +201,15 @@ const FRAME_SCRIPT = `(() => {
     }, true)
     // Com SetNuiFocusKeepInput os botões também são do jogo. Quem decide é o #heard.
     for (const [type, key] of [['mousedown', 'keydown'], ['mouseup', 'keyup']]) {
-      window.addEventListener(type, (event) => event.isTrusted && event.button < 3 && tell({ type: key, code: ['MouseLeft', 'MouseMiddle', 'MouseRight'][event.button] }), true)
+      window.addEventListener(type, (event) => event.isTrusted && event.button < 3 && tell({ type: key, code: ['MouseLeft', 'MouseMiddle', 'MouseRight'][event.button], ...lent() }), true)
     }
   }
 })()`
 
 /** O que as páginas contam por window.__fxpilot. */
 type Told =
-  | { readonly type: 'keydown' | 'keyup'; readonly code: string }
+  /** `lent`: do agente, enquanto a câmera livre empresta o teclado e o mouse às NUIs. */
+  | { readonly type: 'keydown' | 'keyup'; readonly code: string; readonly lent?: boolean }
   | { readonly type: 'cursor'; readonly x: number; readonly y: number }
   | { readonly type: 'view'; readonly view: View }
   /** Um clique no mapa: põe ali o destino do jogo, ou o tira se já estava a menos de `near` metros. */
@@ -226,6 +230,8 @@ type Told =
 export interface View {
   readonly interfaces: boolean
   readonly follow: boolean
+  /** A câmera solta do player (freecam.ts). */
+  readonly free: boolean
 }
 
 export interface ScreenOptions {
@@ -265,7 +271,10 @@ export class Screen {
   #covered = () => {}
   /** Uma captura por vez: durante ela a página não obedece à janela. */
   #shot: Promise<unknown> = Promise.resolve()
-  #view: View = { interfaces: true, follow: true }
+  #view: View = { interfaces: true, follow: true, free: false }
+  /** A câmera livre, enquanto quem olha está nela, e quando ela voou pela última vez. */
+  #free: FreeCam | undefined
+  #flown = 0
   /** A janela tem o teclado: quem testa está jogando nela. */
   #playing = false
   /** Quando a página contou um ESC pela última vez. */
@@ -427,7 +436,7 @@ export class Screen {
       this.#watched = undefined
       this.#tell({ type: 'watch', on: false })
     }, UNWATCHED)
-    return { window: this.#page.window ?? null, playing: this.#playing, loading: this.#client.loading.open, view: { ...this.#view, follow: this.#view.follow && !this.#client.body.pause.open } }
+    return { window: this.#page.window ?? null, playing: this.#playing, loading: this.#client.loading.open, view: { ...this.#view, follow: this.#view.follow && !this.#client.body.pause.open, free: this.#view.free && !this.#client.body.pause.open } }
   }
 
   /** Uma escolha dos botões da janela do fxpilot. */
@@ -436,7 +445,7 @@ export class Screen {
     const { muted, ...rest } = view
     if (typeof muted === 'boolean') this.#page.mute(muted)
     if (muted !== undefined && Object.keys(rest).length === 0) return
-    if (rest.follow === true) this.#client.body.pause.open = false
+    if (rest.follow === true || rest.free === true) this.#client.body.pause.open = false
     this.#tell({ ...rest, type: 'view' })
   }
 
@@ -475,13 +484,20 @@ export class Screen {
   #heard(told: Told): void {
     const nui = this.#client.manager.nui!
     this.#stir()
-    if (told.type === 'view') this.#view = told.view
-    else if (told.type === 'silent') this.#silent(told.name)
+    if (told.type === 'view') {
+      // O que o jogo tinha segurado solta: dali em diante as teclas são da câmera.
+      if (told.view.free && !this.#view.free) this.#release()
+      if (!told.view.free) this.#free = undefined
+      this.#view = told.view
+    } else if (told.type === 'silent') this.#silent(told.name)
     else if (told.type === 'pace') this.#simulator.pace(this.#client, Math.max(30, Math.min(60, told.fps)))
     else if (told.type === 'covered') this.#covered()
     else if (told.type === 'escaped') void this.#escaped()
     else if (told.type === 'command') void this.#simulator.typed(this.#client, told.line).then((lines) => this.#tell({ type: 'said', lines }))
-    else if (told.type === 'look') this.#client.body.scene.look(told.right, told.down, told.zoom)
+    else if (told.type === 'look') {
+      if (this.#view.free) this.#camera().look(told.right, told.down, told.zoom)
+      else this.#client.body.scene.look(told.right, told.down, told.zoom)
+    }
     else if (told.type === 'waypoint') {
       const { blips } = this.#client.manager.world!
       const old = blips.waypoint
@@ -492,6 +508,14 @@ export class Screen {
       const key = gameKey(told.code)
       const down = told.type === 'keydown'
       if (down && key === 'ESCAPE') this.#escape = performance.now()
+      // Mesmo emprestada às NUIs, uma tecla que solta não fica segurada na câmera.
+      if (!down && key !== undefined) this.#free?.key(key, false)
+      // Voando, o teclado é da câmera: o jogo e as NUIs não o veem.
+      if (this.#view.free && !this.#client.body.pause.open && !told.lent && !this.#client.loading.open) {
+        if (down && (key === 'ESCAPE' || key === 'P')) this.choose({ follow: true })
+        else if (down && key !== undefined) this.#camera().key(key, true)
+        return
+      }
       // Com uma NUI em foco a tecla é só dela; já a solta sempre chega ao jogo, que pode ter visto quando apertou.
       if (key === undefined || (down && (this.#client.loading.open || (nui.focused && !nui.keepingInput)))) return
       // O mapa aberto pelos botões da janela não é o menu de pausa, mas a tecla também volta dele para o player.
@@ -514,13 +538,32 @@ export class Screen {
     this.#heard({ type: 'keyup', code: 'Escape' })
   }
 
+  /** A câmera livre, que solta de onde a vista está se quem olha ainda não a tinha. */
+  #camera(): FreeCam {
+    if (this.#free === undefined) {
+      this.#free = new FreeCam(this.#client.body.scene.camera)
+      this.#flown = performance.now()
+    }
+    return this.#free
+  }
+
   /** O mundo para a página desenhar. Os textos presos a um lugar dele caem conforme a vista dela. */
   #world(query: URLSearchParams): unknown {
     const { drawn, scene } = this.#client.body
     scene.above = query.has('above')
     const scale = Number(query.get('scale'))
     if (scale > 0) drawn.scale = Math.max(4, Math.min(100, scale))
-    return this.#simulator.world(this.#client)
+    // Uma leitura que sobrou de quando a vista era livre não traz a câmera de volta.
+    if (!query.has('free') || !this.#view.free) return this.#simulator.world(this.#client)
+    const free = this.#camera()
+    const now = performance.now()
+    const { map } = this.#simulator
+    // Pelo relógio de verdade: ela voa igual com o do jogo adiantado.
+    const floor = free.advance((now - this.#flown) / 1000, (x, y, z) => (map.empty ? undefined : map.ground(x, y, z)), scene.ground(free.camera))
+    this.#flown = now
+    const world = this.#simulator.world(this.#client, { camera: free.camera, floor, free: true })
+    // Os textos presos à tela foram postos para a câmera do player.
+    return { ...world, drawn: { ...world.drawn, hud: world.drawn.hud.filter(({ at }) => at !== undefined) } }
   }
 
   /**
@@ -545,6 +588,7 @@ export class Screen {
   #release(): void {
     for (const key of this.#held) this.#simulator.key(this.#client, key, false)
     this.#held.clear()
+    this.#free?.release()
   }
 
   async close(): Promise<void> {

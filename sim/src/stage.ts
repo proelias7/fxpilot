@@ -69,7 +69,7 @@ export class Stage {
       return this.#screen.look()
     }
     this.want()
-    const view: View = { interfaces: true, follow: true }
+    const view: View = { interfaces: true, follow: true, free: false }
     return { window: null, playing: false, loading: this.#client.loading.open, view }
   }
 

@@ -680,16 +680,16 @@ await test('o limite de 30 ou 60 FPS é um teto, para a tela e para os scripts',
 await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
   const look = async () => (await api('/sim/screen?player=1')).json()
   const { x, view, window, playing } = await look()
-  equal([typeof x, view, window, playing], ['number', { follow: true, interfaces: true }, null, false])
+  equal([typeof x, view, window, playing], ['number', { follow: true, free: false, interfaces: true }, null, false])
   await api('/sim/view?player=1', { city: true, interfaces: false })
   await pause(300)
-  equal((await look()).view, { follow: false, interfaces: false })
+  equal((await look()).view, { follow: false, free: false, interfaces: false })
   equal(await page.evaluate("getComputedStyle(document.querySelector('iframe')).opacity"), '0')
   // Quem esconde as interfaces não as esconde do agente.
   equal((await call('nui_screenshot')).mimeType, 'image/jpeg')
   await api('/sim/view?player=1', { follow: true, interfaces: true })
   await pause(300)
-  equal((await look()).view, { follow: true, interfaces: true })
+  equal((await look()).view, { follow: true, free: false, interfaces: true })
 })
 await test('com tudo parado, a tela só recebe o mundo de novo quando ele muda', async () => {
   let live = true
@@ -755,6 +755,67 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
   await api('/sim/view?player=1', { follow: true })
   await pause(300)
   await release(page)
+})
+await test('a câmera livre solta do player, voa e gira sem o jogo ver, e o ESC volta', async () => {
+  const look = async () => (await (await api('/sim/screen?player=1')).json()).view
+  const eye = () => page.evaluate("fetch('world.json?scale=2&free').then((r) => r.json()).then((world) => world.scene.camera)")
+  const player = () => lua('local p, c = GetEntityCoords(PlayerPedId()), GetGameplayCamCoord() return { p.x, p.y, p.z, c.x, c.y, c.z }')
+  const far = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+  /** Segura o W e diz quanto a câmera andou. */
+  const fly = async () => {
+    const start = await eye()
+    await page.press('w', 'KeyW', 87, ['keyDown'])
+    await pause(500)
+    await page.press('w', 'KeyW', 87, ['keyUp'])
+    await pause(500)
+    return far(start, await eye())
+  }
+  const still = async (before) => (await player()).forEach((value, i) => {
+    if (Math.abs(value - before[i]) > 0.01) throw new Error(`o player ou a câmera dele andou: ${before} e depois ${value}`)
+  })
+  // Sem ninguém olhando, a página não desenha.
+  const looking = setInterval(() => api('/sim/screen?player=1'), 1000)
+  try {
+    await api('/sim/screen?player=1')
+    await api('/sim/view?player=1', { free: true })
+    await pause(300)
+    equal(await look(), { follow: true, free: true, interfaces: true })
+    const before = await player()
+    const flown = await fly()
+    if (flown < 1) throw new Error(`W levou a câmera ${flown} m`)
+    await still(before)
+    const from = (await eye()).m
+    await page.drag([960, 540], [1160, 540])
+    await pause(200)
+    const to = (await eye()).m
+    if (Math.abs(from[0] * to[0] + from[3] * to[3]) > 0.99) throw new Error('arrastar não girou a câmera')
+    const there = await eye()
+    equal((await call('nui_screenshot')).mimeType, 'image/jpeg')
+    equal((await look()).free, true)
+    if (far(there, await eye()) > 0.01) throw new Error('a captura mexeu na câmera livre')
+    // Uma interface com o foco não toma o teclado de quem voa, e o agente ainda clica e digita nela.
+    await run({ do: 'command', command: 'painel' }, { do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+    await call('nui_eval', { resource: 'painel', code: "window.vistos = { cliques: 0, teclas: [] }; document.querySelector('button').addEventListener('click', () => vistos.cliques++); addEventListener('keydown', (e) => vistos.teclas.push(e.key)); 1" })
+    const open = await fly()
+    if (open < 1) throw new Error(`com a interface aberta, W levou a câmera ${open} m`)
+    await run({ do: 'nui_click', resource: 'painel', text: 'Sacar' }, { do: 'nui_key', key: 'x' })
+    equal(await call('nui_eval', { resource: 'painel', code: 'vistos' }), { cliques: 1, teclas: ['x'] })
+    // Passado o empréstimo, o teclado volta a ser da câmera.
+    await pause(1200)
+    const again = await fly()
+    if (again < 1) throw new Error(`depois do clique, W levou a câmera ${again} m`)
+    await still(before)
+    await page.press('Escape', 'Escape', 27)
+    await pause(300)
+    equal([await look(), (await page.world()).paused], [{ follow: true, free: false, interfaces: true }, false])
+    // De volta ao player, o ESC é da interface de novo.
+    await page.press('Escape', 'Escape', 27)
+    await pause(300)
+    equal(await focus(), false)
+  } finally {
+    clearInterval(looking)
+    await api('/sim/view?player=1', { follow: true })
+  }
 })
 await test('o noclip some com o player, voa igual para a frente e para trás e deixa o chão parado', async () => {
   const where = (player = 1) => lua('local c = GetEntityCoords(PlayerPedId()) return { c.x, c.y, c.z, GetEntityHeading(PlayerPedId()) }', { player })

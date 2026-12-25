@@ -102,7 +102,7 @@ interface Link {
  */
 export class Scene {
   /** A câmera de uma foto do agente (look.ts): vale durante uma leitura do mundo, em que nenhum script roda. */
-  forced: { readonly camera: Camera; readonly floor: number } | undefined
+  forced: { readonly camera: Camera; readonly floor: number; readonly free?: boolean } | undefined
   /** Se quem olha trocou a câmera pelo mapa visto de cima, com o norte para cima. */
   above = false
   /** O campo de visão da arma que o player aponta, em graus; sem valor, ele não aponta nenhuma. */
@@ -370,7 +370,7 @@ export class Scene {
 
   /**
    * Quem a câmera mostra, do mais perto para o mais longe. Quem um script escondeu some na câmera do jogo, o player
-   * também, como no jogo; na de um script os peds vêm translúcidos, que podem ser o personagem da tela.
+   * também, como no jogo, e na livre; na de um script os peds vêm translúcidos, que podem ser o personagem da tela.
    */
   #actors(camera: Camera): ClientEntity[] {
     const far = (entity: ClientEntity) => Math.hypot(entity.x - camera.x, entity.y - camera.y, entity.z - camera.z)
@@ -379,7 +379,7 @@ export class Scene {
         const type = entityTypeOf(entity.type)
         const reach = REACH[type]
         if (reach === undefined || entity.vehicle !== undefined || far(entity) > reach) return false
-        if (this.hides(entity) && (type !== EntityType.ped || camera === this.#game)) return false
+        if (this.hides(entity) && (type !== EntityType.ped || camera === this.#game || this.forced?.free)) return false
         // Os próprios braços se veem na mão, não onde o corpo está.
         if (this.#inside && camera === this.#game && entity === this.#world.playerPed) return true
         // De perto só um pedaço cabe na tela: vale qualquer altura do corpo. Um carro é maior que o ponto do meio dele.
@@ -400,6 +400,11 @@ export class Scene {
       floor: this.forced?.floor ?? this.#floor(camera, camera === this.#game ? undefined : actors[0]),
       actors: actors.map((entity) => (entityTypeOf(entity.type) === EntityType.vehicle ? this.#vehicle(entity) : this.#ped(entity))),
     }
+  }
+
+  /** O chão que se desenha por uma câmera que não é a do jogo nem segue ninguém (freecam.ts). */
+  ground(camera: Camera): number {
+    return this.#floor(camera, undefined)
   }
 
   #place(entity: ClientEntity) {
