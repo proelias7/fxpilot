@@ -742,6 +742,8 @@ export class Simulator {
     props.learn(now, learnVehicles(now))
     props.learnClips(this.#options.anims)
     clothes.learnBodies(this.#options.peds)
+    clothes.onLacking = (ped, slot, drawable) =>
+      void this.notes.push({ channel: 'clothes', text: `${ped} has no file for component ${slot} drawable ${drawable}, so the last piece that has one stays on screen: export the clothes of the GTA pack to ${join(this.#options.peds ?? '', 'dlc', '<pack>')}, or start the resource that has it` })
     clothes.learn(props.racks, (extension, name) => props.fileOf(extension, name))
     clothes.build = parseGameBuild(this.engine.server.console.variables.find('sv_enforceGameBuild')?.value ?? '') ?? 0
     clips.forget()

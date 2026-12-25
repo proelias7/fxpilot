@@ -16,6 +16,7 @@ import { fallen } from './game/wounds.ts'
 import colours from './colours.json'
 import { vehicleBase, vehicleBox, vehicleModel } from './models.ts'
 import { before, setterOf, vector } from './natives.ts'
+import type { Dressed, Kept } from './clothes.ts'
 import { clothes, props } from './props.ts'
 import { type Outfits, outfitOf } from './outfits.ts'
 import { boneIn, isBone, type Playing, type Pose, poseOf } from './skeleton.ts'
@@ -119,6 +120,8 @@ export class Scene {
   readonly #playerOf: PlayerOf
   readonly #attachments: Attachments
   readonly #outfits: Outfits
+  /** O que cada ped já vestiu, enquanto não troca de modelo (Clothes.wornBy). */
+  readonly #wardrobe = new WeakMap<ClientEntity, { readonly model: number; readonly kept: Kept }>()
   readonly #links = new Map<Camera, Link>()
   /** A pose de quem toca um clipe, neste frame, e a última inteira de quem parou em `stopped`. */
   readonly #poses = new WeakMap<ClientEntity, { at: number; pose: Pose; full: Pose; stopped: number | undefined }>()
@@ -513,6 +516,14 @@ export class Scene {
     return { at, turn: bone >= INDEXED ? fromQuaternion(...turn) : IDENTITY }
   }
 
+  /** As peças de um ped, com as que ele já vestiu no lugar das que não estão em arquivo. */
+  #dressed(entity: ClientEntity): Dressed {
+    const before = this.#wardrobe.get(entity)
+    const mine = before?.model === entity.model ? before : { model: entity.model, kept: new Map() }
+    if (mine !== before) this.#wardrobe.set(entity, mine)
+    return clothes.wornBy(entity.model, entity.appearance, mine.kept)
+  }
+
   #ped(entity: ClientEntity) {
     /** De qual player emulado é o ped: a roupa dele tem a cor do player até ele a trocar. */
     const owner = entity === this.#world.playerPed || entity.type === NetObjType.player ? this.#playerOf(entity.owner) : undefined
@@ -531,7 +542,7 @@ export class Scene {
       ...this.armed(entity),
       female: entity.model === FEMALE,
       /** As peças que as resources trazem: no lugar das outras fica o boneco. */
-      worn: lent ? clothes.lent() : clothes.wornBy(entity.model, entity.appearance),
+      ...(lent ? { worn: clothes.lent(), lent } : this.#dressed(entity)),
       whole: !lent && !clothes.isFreemode(entity.model),
       /** A peça 15 é a de quem está sem camisa, nos dois corpos do jogo. */
       topless: entity.appearance.components.get(11)?.[0] === 15,

@@ -113,6 +113,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Corrigido
 
+- Emulator: as roupas das atualizações do GTA (DLC) aparecem depois de exportadas para `~/.fxpilot/peds/dlc/<pacote>`, com o número que têm no jogo. A que não está em arquivo não troca mais a que o ped vestia, nem por uma peça lisa: o motivo vai para as notas do Emulator.
 - Emulator: a roupa que ninguém veste mais sai da memória em até meio minuto, para quem passa por um menu de roupas inteiro.
 - Emulator: quem ainda não tem o personagem escolhido, ou usa um ped sem modelo em arquivo, aparece com o corpo exportado do GTA, e não com o boneco.
 - Emulator: os logs de Server, Client e NUI e as notas não citam mais o nome do motor nem chamam o fxpilot de emulador; onde o motor escrevia o próprio nome (mensagens, rastros de erro e nomes internos), agora é `fxpilot`.
