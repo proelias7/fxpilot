@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
 
-#[derive(Deserialize, JsonSchema, Default, Clone, Copy)]
+#[derive(Deserialize, Serialize, JsonSchema, Default, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     #[default]
@@ -297,6 +297,11 @@ impl Game {
                 sleep(Duration::from_millis(100)).await;
             }
         }
+        self.peek(action, args).await
+    }
+
+    /// Como `client`, sem instalar nem atualizar a bridge: falha se o client não a tem carregada.
+    pub async fn peek(&self, action: &str, args: Value) -> Result<Value> {
         let body = json!({ "action": action, "args": args }).to_string();
         let expr =
             format!("fetch('https://agent_bridge/run', {{ method: 'POST', body: {} }}).then(r => r.json())", serde_json::to_string(&body)?);

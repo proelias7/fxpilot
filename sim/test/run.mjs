@@ -790,6 +790,8 @@ const colors = async (name, ...points) => {
   })`)
 }
 await test('uma página de CreateDui aparece onde o script a desenha, atrás de quem está na frente, e recebe mensagens e cliques', async () => {
+  // Os markers dos testes anteriores ainda são desenhados por alguns segundos, e podem cair na frente da parede.
+  for (let i = 0; i < 300 && (await page.world()).drawn.markers.length > 0; i++) await new Promise((done) => setTimeout(done, 50))
   const [size, handle] = await lua(`
     SetGameplayCamRelativeHeading(0.0)
     _G.Dito = {}
@@ -1597,6 +1599,122 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
   await call('game_connect')
   equal(await mode(), 'emulator')
 })
+// O pedido de ajuda do preview: uma conversa de mentira pede as mensagens ao daemon como o plugin faz.
+const inbox = []
+let listening = true
+const conversation = (async () => {
+  while (listening) {
+    const answer = await (await api('/agent/poll', { session: 'falsa', title: 'Falsa', active_at: 1, logs: true })).json()
+    if (answer.message) inbox.push(answer.message)
+    await pause(200)
+  }
+})()
+const until = async (what, find, ms = 8000) => {
+  for (const end = performance.now() + ms; performance.now() < end; await pause(100)) {
+    const found = await find()
+    if (found) return found
+  }
+  throw new Error(`não veio: ${what}`)
+}
+/** Os avisos no feed do GTA na tela de um player. */
+const notices = async (screen) => (await screen.world()).drawn.notices
+const noticed = (screen, part) => until(part, async () => (await notices(screen)).find((text) => text.includes(part)))
+/** O que o botão Ask Claude do preview faz. */
+const ask = async (text, to = 'falsa', player = 1) => (await api('/ask', { env: 'sim', player, text, to })).json()
+let second
+await test('o pedido do preview chega à conversa escolhida, com quem pediu e onde, e a resposta volta ao jogo', async () => {
+  second = await open(2)
+  await until('a escuta do daemon', async () => (await (await api('/agents')).json()).conversations.length > 0)
+  await lua('SetEntityCoords(PlayerPedId(), 100.0, 200.0, 30.0) SetEntityHeading(PlayerPedId(), 90.0)')
+  const answer = await ask('me dá um fuzil "]] \\ já')
+  const first = await until('o pedido do player 1', () => inbox.shift())
+  equal([answer.sent_to, answer.busy, answer.id], ['Falsa', false, first.id])
+  equal([first.kind, first.id.startsWith('ask-'), first.player], ['log', true, 1])
+  const head = 'me dá um fuzil "]] \\ já\n\n[Sent from the fxpilot preview, about player 1 in the emulator, at 100.0, 200.0, 30.0 (heading 90), on foot.'
+  if (!first.text.startsWith(head)) throw new Error(first.text)
+  await ask('e eu?', 'falsa', 2)
+  const other = await until('o pedido do player 2', () => inbox.shift())
+  equal([other.player, other.text.includes('about player 2 in the emulator')], [2, true])
+  // Sem conversa, volta só o texto para colar.
+  const loose = await ask('me cura', null)
+  equal([loose.prompt.startsWith('me cura\n'), loose.sent_to, inbox.length], [true, undefined, 0])
+  // Mais de 99 bytes com acentos: o feed recebe em pedaços, sem cortar um caractere.
+  const reply = `Pronto: ${'é'.repeat(150)}.`
+  const skipped = async () => (await call('env_status')).sim.skipped_ms
+  const before = await skipped()
+  equal(await call('game_reply', { player: 2, text: reply }), { ok: true })
+  // Mostrar um texto não adianta o relógio: o aviso fica na tela o tempo dele.
+  const ran = (await skipped()) - before
+  if (ran > 1000) throw new Error(`o relógio pulou ${ran} ms ao mostrar um texto`)
+  await noticed(second, reply)
+  await api('/agent/result', { id: other.id, delivered: false })
+  await noticed(second, 'It did not get into the conversation')
+})
+await test('o jogo não tem comando para pedir ajuda', async () => {
+  equal(await lua("local n = 0 for _, c in ipairs(GetRegisteredCommands()) do if c.name == 'ai' then n = n + 1 end end return n", { side: 'server' }), 0)
+})
+await test('game_action faz as ações embutidas', async () => {
+  const listed = await call('game_action')
+  equal(listed.map(({ name, origin }) => `${name}:${origin}`), ['heal', 'item', 'money', 'teleport', 'vehicle', 'weapon'].map((name) => `${name}:built-in`))
+  const act = async (action, args, player = 1) => (await call('game_action', { action, args, player })).result
+  equal(await act('teleport', { x: 300, y: 400, z: 31, heading: 180 }), { x: 300, y: 400, z: 31 })
+  await lua('SetEntityHealth(PlayerPedId(), 0) Wait(100)')
+  const healed = await act('heal', { armour: 50 })
+  equal([healed.health > 100, healed.armour, await lua('return IsEntityDead(PlayerPedId()) and 1 or 0')], [true, 50, 0])
+  equal(await act('weapon', { weapon: 'assaultrifle' }), { weapon: 'WEAPON_ASSAULTRIFLE' })
+  equal(await lua('return GetSelectedPedWeapon(PlayerPedId()) ~= 0'), true)
+  const car = await act('vehicle', { model: 'adder' })
+  equal([car.model, typeof car.plate, await lua('return GetVehiclePedIsIn(PlayerPedId(), false) ~= 0')], ['adder', 'string', true])
+  await fails('game_action', { action: 'vehicle' }, 'vehicle: missing model')
+  await fails('game_action', { action: 'teleport' }, 'no waypoint on the map')
+  await fails('game_action', { action: 'item', args: { item: 'pao' } }, 'game_action_save')
+  await fails('game_action', { action: 'voar' }, 'não há a ação voar')
+})
+await test('game_action usa o vRP pelos eventos do Proxy', async () => {
+  await call('server_command', { command: 'ensure vrp' })
+  const act = async (action, args) => (await call('game_action', { action, args })).result
+  equal(await act('item', { item: 'pao', amount: 2 }), { amount: 2, framework: 'vrp', item: 'pao' })
+  equal((await act('money', { amount: 30, account: 'bank' })).framework, 'vrp')
+  equal(await lua('return exports.vrp:bag()', { side: 'server' }), { bag: [[7, 'pao', 2]], bank: 30 })
+  await fails('game_action', { action: 'item', args: { item: 'nada' } }, 'vrp refused the item nada')
+  // Uma função que o vRP não tem responde nada.
+  equal(await lua('return vRP.naoExiste() == nil', { side: 'server' }), true)
+  await call('server_command', { command: 'stop vrp' })
+  equal((await lua('return select(2, pcall(function() return vRP.Passport(1) end))', { side: 'server' })).includes('vRP is not running'), true)
+})
+await test('uma ação say salva responde no lugar da embutida', async () => {
+  await call('game_action_save', { name: 'say', description: '{text} O chat do servidor', side: 'server', code: 'GlobalState.fala = src .. ": " .. a.text' })
+  await call('game_reply', { text: 'pelo chat "do" servidor é' })
+  equal((await lua('return GlobalState.fala', { side: 'server' })).split(': ')[1], 'pelo chat "do" servidor é')
+  await call('game_action_save', { name: 'say', description: '', side: 'server', code: '' })
+})
+await test('o pedido para uma conversa fechada não vai para outra', async () => {
+  listening = false
+  await conversation
+  await pause(5500)
+  const { error } = await ask('alguém aí?')
+  if (!error.includes('closed or not listening')) throw new Error(error)
+})
+await test('um agente com nome que está ocupado recebe o pedido quando volta a perguntar', async () => {
+  const poll = async () => (await (await api('/agent/poll', { session: 'agent-nuvem', title: 'Nuvem', active_at: 1, logs: true, hold: true })).json()).message
+  equal(await poll(), null)
+  await pause(5500)
+  const { sent_to, busy } = await ask('me cura', 'agent-nuvem')
+  equal([sent_to, busy], ['Nuvem', true])
+  const got = await poll()
+  equal([got?.id.startsWith('ask-'), got?.text.startsWith('me cura')], [true, true])
+})
+await test('o pedido para uma conversa com o plugin antigo diz para atualizá-lo', async () => {
+  // O plugin 0.1.1 não manda `logs`.
+  const poll = async () => (await (await api('/agent/poll', { session: 'antiga', title: 'Antiga', active_at: 1 })).json()).message
+  equal(await poll(), null)
+  equal((await (await api('/agents')).json()).outdated, ['antiga'])
+  const { error } = await ask('me cura', 'antiga')
+  if (!error.includes('old fxpilot plugin')) throw new Error(error)
+  equal(await poll(), null)
+})
+listening = false
+second?.close()
 page?.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
 await test('fechada a janela, o emulador para sozinho', async () => {

@@ -6,6 +6,10 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Adicionado
 
+- **Ask Claude** no preview: o ícone de conversa na barra de cada player abre um campo ali mesmo, sem cobrir o jogo. O pedido vai, com o player, a posição e o veículo, à conversa escolhida ao lado do campo (rota `POST /ask`), que é a mesma do desenho e dos logs, ou é colado numa janela do app do Claude. No jogo não há comando nenhum. Uma conversa com o plugin de antes do 0.1.2 aparece desabilitada (`outdated` em `GET /agents`).
+- Interface: a lista de conversas (Ask Claude, logs e desenho) segue o visual do app, no lugar da lista padrão do navegador. Na barra do player ela abre entre a barra e o jogo, que encolhe enquanto isso, para não ficar atrás da janela dele.
+- `user_drawing` aceita `agent`, um nome curto: o agente que usa `fxpilot call` vira um destino estável na janela, continua listado por 5 minutos entre as chamadas e recebe o pedido feito enquanto estava ocupado.
+- Tools `game_action` (teleporte, cura, veículo, arma, item e dinheiro, para ox_inventory, qb/qbx, ESX e vRP), `game_action_save` (guarda em `actions.json` como o servidor faz cada uma) e `game_reply` (responde ao player no jogo).
 - Interface: no Emulator, **Add player** na lateral cria mais um player, até quatro. O preview se divide entre eles, e as divisórias mudam o tamanho de cada tela (duplo clique volta ao igual); no Game, o mesmo vale para os dois FiveM. O ícone de expandir na barra de um player, ou o nome dele na lateral, o põe no preview inteiro, com botões para ir aos outros e voltar. Cada player tem as abas de log e o comando dele. **Restart all** traz de volta quem estava dentro. Precisa do daemon que informa `sim.max_players`; com um mais antigo, são dois.
 - Interface: a lateral recolhe para uma coluna de ícones.
 - Interface: FPS, CPU e RAM no canto superior esquerdo do preview do Emulator. O FPS é o de cada tela; a CPU e a RAM, que só a primeira tela mostra, somam esta janela, o daemon que ela usa, o emulador e os navegadores das telas, sem contar outras cópias do fxpilot abertas no PC. O medidor não recebe o mouse nem sai nas capturas do agente.

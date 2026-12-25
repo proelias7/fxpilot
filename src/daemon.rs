@@ -1,7 +1,9 @@
 //! Processo residente: dono dos processos do ambiente e fonte de logs para o MCP e para a interface.
 //! API HTTP só em localhost, protegida pelo token do fxpilot (header x-fxpilot-token).
 
-use crate::agents::{self, Agents, Message};
+use crate::actions::Actions;
+use crate::agents::{self, Agents, Delivery, Message};
+use crate::asks::{self, Asks};
 use crate::cli;
 use crate::config::Config;
 use crate::drawing::{self, Drawings, Log};
@@ -14,7 +16,7 @@ use crate::shell::{self, Shortcut};
 use crate::sim::Env;
 use crate::supervisor::Supervisor;
 use crate::updater::Updater;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{Method, StatusCode};
@@ -44,6 +46,8 @@ struct App {
     sup: Supervisor,
     updater: Updater,
     agents: Agents,
+    /// Os pedidos de ajuda feitos no preview.
+    asks: Asks,
     /// Modo da janela: Emulator ou Jogo.
     mode: Mutex<Env>,
     /// Se o daemon já leu quem é o player que está no servidor de verdade: uma vez por entrada.
@@ -64,6 +68,7 @@ impl App {
             sup: Supervisor::new(cfg.clone()),
             updater,
             agents: Agents::default(),
+            asks: Asks::default(),
             mode: Mutex::new(saved_mode(&cfg)),
             identity: Mutex::new(false),
             discovery: OnceLock::new(),
@@ -179,12 +184,24 @@ struct PollBody {
     /// A conversa entende mensagens de log.
     #[serde(default)]
     logs: bool,
+    /// Continua aberta por alguns minutos sem perguntar.
+    #[serde(default)]
+    hold: bool,
 }
 
 #[derive(Deserialize)]
 struct ResultBody {
     id: String,
     delivered: bool,
+}
+
+#[derive(Deserialize)]
+struct AskBody {
+    env: Env,
+    player: Player,
+    text: String,
+    /// O `session` de `/agents`; null só devolve o prompt, para a interface o colar numa janela do app do Claude.
+    to: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -464,16 +481,71 @@ async fn send_to_agent(
 
 /// Conversas que podem receber um desenho, e o servidor deste daemon: a interface guarda a escolha por servidor.
 async fn agent_list(State(app): State<Arc<App>>) -> Response {
-    Json(json!({ "server_dir": agents::slashed(&app.cfg.server.dir), "conversations": app.agents.open() })).into_response()
+    let open = app.agents.open();
+    let list = json!({
+        "server_dir": agents::slashed(&app.cfg.server.dir),
+        "conversations": open,
+        // Destas, as que não recebem um log nem um pedido de ajuda.
+        "outdated": app.agents.outdated(),
+    });
+    Json(list).into_response()
+}
+
+/// O pedido de ajuda do preview, para a conversa que a pessoa escolheu. Uma conversa ocupada o recebe quando voltar a perguntar.
+async fn ask(State(app): State<Arc<App>>, Json(body): Json<AskBody>) -> Response {
+    reply(send_ask(app, body).await)
+}
+
+async fn send_ask(app: Arc<App>, body: AskBody) -> Result<Value> {
+    let (env, player) = (body.env, body.player);
+    let game = app.on(env).get(player)?;
+    let message = app.asks.message(&Actions::new(&app.cfg.dir), game, env, player, &body.text).await?;
+    let Some(session) = body.to else { return Ok(json!({ "id": message.id, "prompt": message.text })) };
+    let id = message.id.clone();
+    let (title, busy) = match app.agents.send_or_hold(&session, message).await {
+        Delivery::Taken(title) => (title, false),
+        Delivery::Closed if app.agents.outdated().contains(&session) => {
+            bail!("that conversation has an old fxpilot plugin: update the plugin, or choose its window")
+        }
+        Delivery::Closed => bail!("that conversation is closed or not listening: choose another one"),
+        Delivery::Busy(held) => {
+            let title = held.title.clone();
+            let app = app.clone();
+            tokio::spawn(async move {
+                if !app.agents.wait_held(held).await {
+                    tell(&app, env, player, "The conversation closed before it got your request.").await;
+                }
+            });
+            (title, true)
+        }
+    };
+    Ok(json!({ "id": id, "sent_to": title, "busy": busy }))
+}
+
+/// Mostra um texto ao player no jogo.
+async fn tell(app: &App, env: Env, player: Player, text: &str) {
+    let Ok(game) = app.on(env).get(player) else { return };
+    if let Err(e) = Actions::new(&app.cfg.dir).say(game, text).await {
+        eprintln!("fxpilot: não avisei o player: {e:#}");
+    }
 }
 
 /// Chamado a cada ~1 s por cada conversa aberta: registra a conversa e entrega o que for dela.
 async fn agent_poll(State(app): State<Arc<App>>, Json(body): Json<PollBody>) -> Response {
-    Json(json!({ "message": app.agents.poll(body.session, body.title, body.active_at, body.logs) })).into_response()
+    Json(json!({ "message": app.agents.poll(body.session, body.title, body.active_at, body.logs, body.hold) })).into_response()
 }
 
 /// A conversa avisa se o prompt entrou; se não entrou, o desenho volta a ser pendente.
 async fn agent_result(State(app): State<Arc<App>>, Json(body): Json<ResultBody>) -> Response {
+    // Um pedido de ajuda não é um desenho: se não entrou, quem o fez é avisado no jogo.
+    if body.id.starts_with(asks::ID) {
+        if !body.delivered
+            && let Some((env, player)) = app.asks.owner(&body.id)
+        {
+            tokio::spawn(async move { tell(&app, env, player, "It did not get into the conversation. Try again.").await });
+        }
+        return Json(json!({ "ok": true })).into_response();
+    }
     let drawings = Drawings::new(&app.cfg.dir);
     reply(drawings.set_seen(&body.id, body.delivered).map(|ok| json!({ "ok": ok })))
 }
@@ -565,6 +637,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/agents", get(agent_list))
         .route("/agent/poll", post(agent_poll))
         .route("/agent/result", post(agent_result))
+        .route("/ask", post(ask))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())
         .with_state(app)
@@ -684,13 +757,20 @@ impl DaemonClient {
         idle::mark_used(&self.access().await.config_dir);
     }
 
+    /// `poll_as` de quem não tem nome.
+    #[cfg(test)]
+    pub async fn poll(&self, session: &str, active_at: i64) -> Option<Option<Value>> {
+        self.poll_as(session, "agent waiting", false, active_at).await
+    }
+
     /// Registra este processo como conversa à espera e busca a mensagem dele. None = sem daemon que responda;
-    /// Some(None) = nada ainda; Some(Some(id)) = o desenho ou log que chegou. Não sobe o daemon.
-    pub async fn poll(&self, session: &str, active_at: i64) -> Option<Option<String>> {
-        let body = json!({ "session": session, "title": "agent waiting", "active_at": active_at, "logs": true });
+    /// Some(None) = nada ainda; Some(Some(mensagem)) = o desenho, log ou pedido do jogo que chegou. Não sobe o daemon.
+    /// `title` é o que a janela mostra; com `hold`, a conversa vale por alguns minutos sem perguntar.
+    pub async fn poll_as(&self, session: &str, title: &str, hold: bool, active_at: i64) -> Option<Option<Value>> {
+        let body = json!({ "session": session, "title": title, "active_at": active_at, "logs": true, "hold": hold });
         let req = self.http.post(format!("http://{}/agent/poll", self.cfg.daemon.listen)).json(&body);
         let answer = self.send(req.timeout(Duration::from_secs(5))).await.ok()?;
-        Some(answer["message"]["id"].as_str().map(str::to_string))
+        Some(Some(answer["message"].clone()).filter(|m| !m.is_null()))
     }
 
     /// Devolve ao daemon uma mensagem tirada no poll e que não chegou ao agente.
@@ -988,6 +1068,23 @@ pub mod testing {
         Arc::new(Config::load(&dir.join("fxpilot.toml")).unwrap())
     }
 
+    /// As conversas abertas de cada daemon de teste, pela pasta da config.
+    static AGENTS: Mutex<Vec<(PathBuf, Arc<App>)>> = Mutex::new(Vec::new());
+
+    /// A caixa de saída do daemon de `cfg`, para um teste enviar direto.
+    pub fn agents(cfg: &Config) -> Outbox {
+        Outbox(AGENTS.lock().unwrap().iter().find(|(dir, _)| *dir == cfg.dir).unwrap().1.clone())
+    }
+
+    pub struct Outbox(Arc<App>);
+
+    impl std::ops::Deref for Outbox {
+        type Target = Agents;
+        fn deref(&self) -> &Agents {
+            &self.0.agents
+        }
+    }
+
     /// Daemon da config em `root/a`, anunciado em `root/home`. Devolve a config dele e o endereço.
     pub async fn daemon(root: &Folder) -> (Arc<Config>, String) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -995,6 +1092,7 @@ pub mod testing {
         let cfg = config(&root.join("a"), &addr.to_string(), &root.join("server"));
         let app = Arc::new(App::new(cfg.clone(), Updater::new(&cfg)).unwrap());
         agents::write_discovery(&root.join("home"), addr, &app.token, &cfg.dir, &cfg.server.dir).unwrap();
+        AGENTS.lock().unwrap().push((cfg.dir.clone(), app.clone()));
         tokio::spawn(async move { axum::serve(listener, router(app)).await });
         (cfg, addr.to_string())
     }
@@ -1123,8 +1221,8 @@ mod tests {
         let (cfg, send) = (a.clone(), a.clone());
         let send = tokio::spawn(async move { testing::draw(&send, "aqui", Some("s")).await });
         let id = loop {
-            if let Some(Some(id)) = client.poll("s", 1).await {
-                break id;
+            if let Some(Some(message)) = client.poll("s", 1).await {
+                break message["id"].as_str().unwrap().to_string();
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
@@ -1182,6 +1280,57 @@ mod tests {
         assert_eq!((&message["kind"], &message["id"]), (&json!("log"), &answer["id"]));
         assert_eq!(message["text"], format!("olha\n\n{}", answer["block"].as_str().unwrap()));
         assert_eq!(drawings.pending(), 1);
+    }
+
+    /// O pedido do preview vai só à conversa dita; sem ela, volta o prompt pronto para colar.
+    #[tokio::test]
+    async fn pedido_de_ajuda_vai_para_a_conversa_escolhida() {
+        let root = temp("pedido");
+        let (a, listen) = testing::daemon(&root).await;
+        let client = DaemonClient::with_home(a.clone(), None).unwrap();
+        let http = reqwest::Client::new();
+        let ask = |text: &str, to: Value| {
+            let req = http.post(format!("http://{listen}/ask")).header("x-fxpilot-token", a.token().unwrap());
+            let req = req.json(&json!({ "env": "sim", "player": 2, "text": text, "to": to }));
+            async move {
+                let res = req.send().await.unwrap();
+                (res.status().as_u16(), res.json::<Value>().await.unwrap())
+            }
+        };
+        let (status, answer) = ask(" \n ", Value::Null).await;
+        assert_eq!((status, answer["error"].as_str()), (500, Some("write what you need first")));
+        // O emulador está parado: vai sem a posição.
+        let (status, answer) = ask("me dá um fuzil", Value::Null).await;
+        assert!(
+            answer["prompt"]
+                .as_str()
+                .unwrap()
+                .starts_with("me dá um fuzil\n\n[Sent from the fxpilot preview, about player 2 in the emulator. ")
+        );
+        assert_eq!((status, &answer["sent_to"]), (200, &Value::Null));
+        let (status, answer) = ask("oi", json!("s")).await;
+        assert_eq!((status, answer["error"].as_str().unwrap().contains("closed")), (500, true));
+
+        assert_eq!(client.poll("s", 1).await, Some(None));
+        let sending = tokio::spawn(ask("me cura", json!("s")));
+        let got = loop {
+            if let Some(Some(message)) = client.poll("s", 1).await {
+                break message;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(got["text"].as_str().unwrap().starts_with("me cura\n"));
+        assert_eq!(sending.await.unwrap(), (200, json!({ "id": got["id"], "sent_to": "agent waiting", "busy": false })));
+
+        // O plugin 0.1.1 não entende o pedido.
+        let agents = testing::agents(&a);
+        assert!(agents.poll("velha".into(), "Velha".into(), 1, false, false).is_none());
+        let (_, answer) = ask("oi", json!("velha")).await;
+        assert!(answer["error"].as_str().unwrap().contains("old fxpilot plugin"));
+
+        // O resultado de um pedido não mexe nos desenhos.
+        client.not_delivered("ask-1").await.unwrap();
+        assert_eq!(Drawings::new(&a.dir).pending(), 0);
     }
 
     /// Com uma conversa aberta e sem destino escolhido, ninguém recebe.
@@ -1264,6 +1413,7 @@ mod tests {
             sup: Supervisor::new(cfg.clone()),
             updater: Updater::new(&cfg),
             agents: Agents::default(),
+            asks: Asks::default(),
             mode: Mutex::new(Env::Sim),
             identity: Mutex::new(false),
             discovery: OnceLock::new(),

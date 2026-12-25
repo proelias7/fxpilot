@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { chatWindows, getConversations } from "./api";
+import Select from "./Select";
 
 /** `chat`: conversa do Claude Code nesta máquina (plugin). `window`: janela do app do Claude, onde se cola. `save`: só guarda. */
-export type Destination = { kind: "chat"; id: string; title: string } | { kind: "window"; id: number; title: string } | { kind: "save"; id: ""; title: string };
+export type Destination = { kind: "chat"; id: string; title: string; old: boolean } | { kind: "window"; id: number; title: string } | { kind: "save"; id: ""; title: string };
 
 const SAVE: Destination = { kind: "save", id: "", title: "Save only, the agent reads it later" };
 const REFRESH_MS = 2000;
@@ -30,7 +31,7 @@ export function useDestinations(): Destinations {
       if (!live) return;
       setServer(agents?.server_dir ?? null);
       setList([
-        ...(agents?.conversations ?? []).map((c) => ({ kind: "chat" as const, id: c.session, title: c.title })),
+        ...(agents?.conversations ?? []).map((c) => ({ kind: "chat" as const, id: c.session, title: c.title, old: agents?.outdated?.includes(c.session) ?? false })),
         ...windows.map((w) => ({ kind: "window" as const, ...w })),
         SAVE,
       ]);
@@ -58,42 +59,37 @@ export function useDestinations(): Destinations {
   return { list, chosen, choose };
 }
 
-type Props = Destinations & { disabled: boolean; onPicked: () => void };
+/** Se um pedido de ajuda pode ir para lá: guardado ninguém o leria, e um plugin antigo não o entende. */
+export const answers = (d: Destination) => d.kind === "window" || (d.kind === "chat" && !d.old);
 
-/** Linha do balão que diz para qual conversa o recado vai. */
-export default function DestinationPicker({ list, chosen, choose, disabled, onPicked }: Props) {
-  const group = (kind: Destination["kind"], label: string) => {
-    const items = list.filter((d) => d.kind === kind);
-    return (
-      items.length > 0 && (
-        <optgroup label={label}>
-          {items.map((d) => (
-            <option key={keyOf(d)} value={keyOf(d)}>
-              {d.title}
-            </option>
-          ))}
-        </optgroup>
-      )
-    );
-  };
+type Props = Destinations & {
+  disabled: boolean;
+  /** A lista fechou: o cursor volta ao recado. */
+  onPicked: () => void;
+  /** Para um pedido de ajuda: só quem responde pode ser escolhido. */
+  asking?: boolean;
+};
+
+const GROUPS = { chat: "Claude Code on this PC", window: "Claude app windows", save: "No conversation" };
+
+/** Linha que diz para qual conversa o recado vai. */
+export default function DestinationPicker({ list, chosen, choose, disabled, onPicked, asking }: Props) {
+  const options = list
+    .filter((d) => !asking || d.kind !== "save")
+    .map((d) => ({ value: keyOf(d), label: d.title, group: GROUPS[d.kind], blocked: asking && !answers(d) ? "Update the fxpilot plugin to use it" : undefined }));
   return (
-    <label className="destination" data-missing={chosen ? undefined : ""}>
-      <span>To</span>
-      <select
-        value={chosen ? keyOf(chosen) : ""}
+    <div className="destination" data-missing={chosen ? undefined : ""}>
+      <span aria-hidden="true">To</span>
+      <Select
+        label="Conversation that gets it"
+        placeholder="Choose a conversation"
+        empty={options.length ? undefined : "No Claude conversation is open"}
+        options={options}
+        value={chosen && keyOf(chosen)}
         disabled={disabled}
-        onChange={(e) => {
-          choose(list.find((d) => keyOf(d) === e.target.value)!);
-          onPicked();
-        }}
-      >
-        <option value="" disabled>
-          Choose a conversation
-        </option>
-        {group("chat", "Claude Code on this PC")}
-        {group("window", "Claude app windows")}
-        {group("save", "No conversation")}
-      </select>
-    </label>
+        onChange={(value) => choose(list.find((d) => keyOf(d) === value)!)}
+        onClose={onPicked}
+      />
+    </div>
   );
 }

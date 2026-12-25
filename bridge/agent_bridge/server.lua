@@ -29,6 +29,48 @@ function routes.logs(data)
     return { lines = out, cursor = seq }
 end
 
+-- `vRP.Funcao(...)` no Lua do servidor vindo do núcleo, só pelos eventos do Proxy do vRP.
+local calls, rid = {}, 0
+
+AddEventHandler('vRP:agent_bridge:proxy_res', function(id, rets)
+    local answer = calls[id]
+    if answer then
+        calls[id] = nil
+        answer(rets or {})
+    end
+end)
+
+vRP = setmetatable({}, {
+    __index = function(_, name)
+        return function(...)
+            if GetResourceState('vrp') ~= 'started' then error('vRP is not running', 0) end
+            rid = rid + 1
+            local id, p, rets = rid, promise.new(), nil
+            calls[id] = function(value)
+                rets = value
+                p:resolve(value)
+            end
+            TriggerEvent('vRP:proxy', name, { ... }, 'agent_bridge', id)
+            -- O vRP pode responder na hora ou depois.
+            if not rets then
+                SetTimeout(10000, function()
+                    if calls[id] then
+                        calls[id] = nil
+                        p:resolve(false)
+                    end
+                end)
+                rets = Citizen.Await(p)
+                if not rets then error('vRP did not answer ' .. name, 0) end
+            end
+            local last = 0
+            for index in pairs(rets) do
+                last = math.max(last, math.floor(tonumber(index) or 0))
+            end
+            return table.unpack(rets, 1, last)
+        end
+    end,
+})
+
 if GetConvar('server_mode', '') == 'development' then
     SetHttpHandler(function(req, res)
         local token = GetConvar('agent_bridge_token', '')

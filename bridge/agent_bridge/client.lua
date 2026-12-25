@@ -95,6 +95,27 @@ function actions.screenshot(args)
     return { data = Citizen.Await(p) }
 end
 
+-- Mostra um texto ao player: no chat, ou no feed do GTA quando o servidor não tem o chat padrão.
+function actions.say(args)
+    local text = tostring(args.text or '')
+    if GetResourceState('chat') == 'started' then
+        TriggerEvent('chat:addMessage', { color = { 247, 129, 53 }, multiline = true, args = { 'Claude', text } })
+        return { ok = true }
+    end
+    BeginTextCommandThefeedPost('CELL_EMAIL_BCON')
+    -- Cada componente leva até 99 bytes, e um caractere UTF-8 não pode ser cortado ao meio.
+    local from = 1
+    while from <= #text do
+        local to = math.min(from + 98, #text)
+        -- 0x80 a 0xBF é a continuação de um caractere.
+        while to < #text and to > from and text:byte(to + 1) >= 0x80 and text:byte(to + 1) < 0xC0 do to = to - 1 end
+        AddTextComponentSubstringPlayerName(text:sub(from, to))
+        from = to + 1
+    end
+    EndTextCommandThefeedPostTicker(false, true)
+    return { ok = true }
+end
+
 -- pcall: um erro na ação sem resposta deixaria o fetch do núcleo pendurado para sempre.
 RegisterNUICallback('run', function(data, cb)
     local ok, result = pcall(actions[data.action], data.args or {})

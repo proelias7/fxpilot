@@ -346,7 +346,7 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 | Group | Tools |
 |---|---|
-| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (emulator maps), `perf_check` (emulator) |
+| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `game_action`, `game_action_save`, `game_reply`, `coords_check` (emulator maps), `perf_check` (emulator) |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
 | Interface | `ui_open` |
@@ -432,7 +432,20 @@ A remote agent (for example one that reaches your PC through Portspace and runs 
 
 - Unseen drawings are appended to the result of any successful tool call, after its own content.
 - While you are testing, the agent can wait for your next one with `user_drawing` and `{"wait_s": 50}`; the interface reports it as sent.
+- With `"agent": "cloud"` too (a short name, always the same), it is one destination across `fxpilot call` processes and stays listed for 5 minutes after its last wait, so you can choose it in the window. A request made with **Ask Claude** while it is busy waits for it; drawings and log lines do not, and stay pending as before.
 - It may use another `fxpilot.toml`: if a daemon of the same `server.dir` is already on the same `daemon.listen` (found through the file above, under the same user), it shares that daemon's token and drawings, and never restarts or stops it over a version difference.
+
+## Ask for help while you play
+
+Ask in the Claude conversation, in your own words ("give me a rifle"), or click the chat icon on a player's bar in the preview: a field opens in the bar, without covering the game. Type and press Enter. There is no command to type in the game and nothing to turn on.
+
+From the preview, the request goes with which player it is about, where they are and whether they are in a vehicle, to the conversation shown next to the field. It is the same **To** choice as for drawings and log lines, and it is remembered. The agent acts through the MCP and answers in the game too.
+
+- A Claude Code conversation needs the [plugin](#claude-code-plugin-recommended) 0.1.2 or newer; the list marks the older ones. A window of the Claude app needs no plugin: fxpilot pastes the request there.
+- An agent waiting with `user_drawing`, `wait_s` and `agent` (a short name) stays in the list for 5 minutes between calls: while it is busy, the request waits for it.
+- Nothing is sent without a chosen conversation, and never to another one: if it closed, the window says so.
+
+The agent has ready actions in `game_action`: `teleport`, `heal`, `vehicle`, `weapon`, `item` and `money` (the last two for ox_inventory, qb/qbx, ESX and vRP). When your server does one of them differently, the agent saves it with `game_action_save` in `actions.json`, next to `fxpilot.toml`; you can edit that file. A saved action replaces the built-in one of the same name, and a saved `say` (args `{text}`) shows the answers in your own chat.
 
 ## Testing multiplayer with a second player
 
