@@ -2,6 +2,7 @@ import type { NativeContext, ResourceManager } from '../../engine/src/core/engin
 import { PedAppearance } from '../../engine/src/core/engine/world/appearance.ts'
 import type { ClientEntity } from '../../engine/src/core/engine/world/client.ts'
 import { EntityType, entityTypeOf } from '../../engine/src/core/engine/world/entity.ts'
+import { SPRINT_SPEED } from '../../engine/src/core/engine/world/movement.ts'
 import { fromHeading } from '../../engine/src/core/engine/world/rotation.ts'
 import { hashString } from '../../engine/src/core/natives/index.ts'
 import type { NativePointer } from '../../engine/src/core/natives/types.ts'
@@ -17,6 +18,8 @@ export const ANIMALS = new Set(
     'humpback', 'husky', 'killerwhale', 'mtlion', 'mtlion_02', 'panther', 'pig', 'pigeon', 'poodle', 'pug', 'pug_02', 'rabbit_01', 'rabbit_02', 'rat', 'retriever',
     'rhesus', 'rottweiler', 'seagull', 'sharkhammer', 'sharktiger', 'shepherd', 'stingray', 'westy'].map((name) => hash(`a_c_${name}`)),
 )
+/** A partir de quantos metros por segundo um ped corre: abaixo disso ele anda. */
+const JOG = 2.5
 const RELATIONS = { companion: 0, neutral: 3, none: 255 } as const
 /** O que GetScriptTaskStatus responde: a task está em curso, ou o ped não a tem. */
 const [RUNNING, NONE] = [1, 7]
@@ -53,6 +56,11 @@ export function peds(client: ResourceManager, walking: (ped: ClientEntity) => bo
   set('SetPedCanRagdoll', 'void', 'Ped ped, BOOL on', (handle: number, on: boolean) => kept.set(of(handle), 'canRagdoll', on))
   set('CanPedRagdoll', 'BOOL', 'Ped ped', (handle: number) => kept.get(of(handle), 'canRagdoll', true))
   set('IsPedRagdoll', 'BOOL', 'Ped ped', down)
+
+  // O motor só conhece quem corre ou dispara: a passo, um ped anda.
+  const pace = (is: (speed: number) => boolean) => (handle: number) => is(of(handle)?.speed ?? 0)
+  set('IsPedWalking', 'BOOL', 'Ped ped', pace((speed) => speed > 0 && speed < JOG))
+  set('IsPedRunning', 'BOOL', 'Ped ped', pace((speed) => speed >= JOG && speed < SPRINT_SPEED))
   set('IsPedRunningRagdollTask', 'BOOL', 'Ped ped', down)
   // Chamada a cada frame, mantém no chão quem já caiu.
   set('ResetPedRagdollTimer', 'void', 'Ped ped', (handle: number) => {
