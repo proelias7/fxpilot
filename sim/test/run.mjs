@@ -537,19 +537,11 @@ const release = async (page) => {
   await page.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18, modifiers: 2 })
   await page.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 })
 }
-/** O meio do ícone Control, quando ele aparece: só com o mundo na tela. */
-const control = (page) => page.evaluate(`(async () => {
-  const control = document.querySelector('#control')
-  for (let i = 0; control.hidden && i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 50))
-  const { x, y, width, height } = control.getBoundingClientRect()
-  return [x + width / 2, y + height / 2]
-})()`)
-/** Prende o mouse pelo ícone Control com ele no meio da tela: vindo do canto, o primeiro movimento já giraria a câmera. */
+/** Prende o mouse com ele no meio da tela: vindo do canto, o primeiro movimento já giraria a câmera. */
 const capture = async (page) => {
   if (await locked(page)) return
-  await control(page)
   await page.mouse('mouseMoved', [960, 540])
-  await page.call('Runtime.evaluate', { expression: "document.querySelector('#control').click()", userGesture: true })
+  await page.call('Runtime.evaluate', { expression: '__control(true)', userGesture: true })
   await pause(200)
   equal(await locked(page), true)
 }
@@ -2185,10 +2177,13 @@ await test('o mouse fica preso na tela, e se solta sozinho com interface, consol
   const way = async () => (await page.world()).scene.camera.m
   await release(page)
   await pause(100)
-  // Só o ícone o prende, e o clique nele não chega ao jogo.
-  await page.click(await control(page))
-  await pause(200)
-  equal(await locked(page), true)
+  // Só o Control o prende, um botão na janela do fxpilot: o pedido vem pelo daemon, sem um clique na página.
+  const mouse = async () => (await (await api('/sim/screen?player=1')).json()).mouse
+  equal(await mouse(), 'free')
+  await page.mouse('mouseMoved', [960, 540])
+  await api('/sim/view?player=1', { control: true })
+  await pause(300)
+  equal([await locked(page), await mouse()], [true, 'held'])
   const from = await way()
   await page.mouse('mouseMoved', [700, 500])
   await page.mouse('mouseMoved', [900, 500])
@@ -2203,7 +2198,7 @@ await test('o mouse fica preso na tela, e se solta sozinho com interface, consol
   // Uma interface com o cursor o solta, e ao fechar ele volta para o jogo.
   await page.press('F5', 'F5', 116)
   await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
-  equal(await locked(page), false)
+  equal([await locked(page), await mouse()], [false, 'waiting'])
   await page.press('Escape', 'Escape', 27)
   await pause(300)
   equal([await locked(page), (await page.world()).paused], [true, false])
@@ -2224,7 +2219,7 @@ await test('o mouse fica preso na tela, e se solta sozinho com interface, consol
   await pause(200)
   await page.click([960, 540])
   await pause(300)
-  equal([await locked(page), await page.evaluate("document.querySelector('#control').hidden")], [false, false])
+  equal([await locked(page), await mouse()], [false, 'free'])
   await page.press('F5', 'F5', 116)
   await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
   await page.press('Escape', 'Escape', 27)

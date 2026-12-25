@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ClientState, Player, dockGame, inTauri, openActions, previewGame, undockGame } from "./api";
+import { ClientState, Player, controlGame, dockGame, inTauri, previewGame, undockGame } from "./api";
 import AskBar from "./Ask";
 import { Icon, Tool } from "./Icon";
 import { latest } from "./latest";
@@ -26,10 +27,20 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
   const [wantDock, setWantDock] = useState(() => localStorage.getItem(wantKey) !== "0");
   const [previewing, setPreviewing] = useState(false);
 
-  // Encaixado, o game ganha o ícone Control por cima; ao soltá-lo, o backend o esconde.
+  // O teclado e o mouse estão com o game, até Ctrl+Alt ou uma troca de janela.
+  const [controlling, setControlling] = useState(false);
   useEffect(() => {
-    if (docked) openActions(player).catch((e) => onNotice(String(e?.message ?? e), true));
-  }, [player, docked, onNotice]);
+    if (!inTauri) return;
+    const off = listen<Player>("control-ended", ({ payload }) => payload === player && setControlling(false));
+    return () => void off.then((f) => f());
+  }, [player]);
+  const control = () => {
+    setControlling(true);
+    controlGame(player).catch((e) => {
+      setControlling(false);
+      onNotice(String(e?.message ?? e), true);
+    });
+  };
 
   const areaRef = useRef<HTMLDivElement>(null);
 
@@ -142,6 +153,14 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
             <span className="slot-name" title={`Player ${player}`}>
               <Icon name="player" />
               {player}
+            </span>
+          )}
+          {docked && !asking && (
+            <span className="vitals" role="group" aria-label={`Control player ${player}`}>
+              <Tool label="Control" hint="hands your keyboard and mouse to the game. Left Ctrl+Alt takes them back" pressed={controlling} onClick={control}>
+                <Icon name="game" />
+              </Tool>
+              {controlling && <kbd>Ctrl+Alt</kbd>}
             </span>
           )}
           {asking && loaded && <AskBar player={player} env="game" note={note} onNote={setNote} onClose={() => setAsking(false)} onNotice={onNotice} />}

@@ -140,12 +140,6 @@ input {
   user-select: none;
 }
 
-.topbar > .tools {
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-
 /* Estados na lateral esquerda, preview do game à direita. */
 .workspace {
   display: flex;
@@ -457,6 +451,46 @@ input {
   overflow: hidden auto;
   scrollbar-width: none;
   list-style: none;
+}
+
+/* O servidor, o play e o reiniciar: um grupo só, à direita na barra da janela. */
+.run {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding: 2px 4px 2px 5px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+}
+
+.run-procs {
+  display: flex;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-procs .proc {
+  display: flex;
+  align-items: center;
+  border-radius: 999px;
+}
+
+.run-procs .proc-id {
+  width: 34px;
+  height: 30px;
+  border-radius: 999px;
+}
+
+.run-procs .proc-tools {
+  display: flex;
+  padding: 0 4px 0 0;
+}
+
+.run .play {
+  margin: 0 2px;
 }
 
 .proc {
@@ -780,6 +814,46 @@ button:disabled {
   color: var(--who);
 }
 
+/* O Control e o medidor, depois da posição: num campo só deles, para nada ficar por cima do jogo. */
+.vitals {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 9px;
+  height: 26px;
+  padding: 0 10px 0 1px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  font: 11px/16px var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vitals:has(> .tool:only-child) {
+  padding-right: 1px;
+}
+
+.vitals > .tool {
+  height: 22px;
+}
+
+.vitals > .tool[aria-pressed="true"],
+.vitals > .tool[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--who) 24%, transparent);
+  color: var(--who);
+}
+
+.vitals > :not(.tool):first-child {
+  margin-left: 9px;
+}
+
+.vitals b,
+.vitals kbd {
+  color: var(--muted);
+  font: inherit;
+}
+
 .sim-tools {
   display: flex;
   align-items: center;
@@ -850,22 +924,43 @@ button:disabled {
   color: var(--accent-ink);
 }
 
-/* Num lugar estreito a posição some, e fica só o botão que a copia. */
-@container (max-width: 468px) {
-  .sim-xyz {
+/* Num lugar estreito cedem, nesta ordem: a posição (fica o botão que a copia), os nomes da CPU e da RAM (a unidade basta),
+   o botão da posição, a CPU com a RAM, e o FPS. A folga é a de mais um botão nas ferramentas. */
+@container (max-width: 860px) {
+  .bar:has(.vital[data-whole]) .sim-xyz {
     display: none;
   }
 }
 
-@container (max-width: 328px) {
-  .sim-keys {
+@container (max-width: 690px) {
+  .sim-xyz,
+  .vital[data-whole] b {
     display: none;
   }
 }
 
-@container (max-width: 278px) {
+@container (max-width: 570px) {
+  .sim-keys,
+  .bar:has(.vital[data-whole]) .sim-coords,
+  .vitals:has(.vital) kbd {
+    display: none;
+  }
+}
+
+@container (max-width: 450px) {
+  .vital[data-whole],
   .sim-coords {
     display: none;
+  }
+}
+
+@container (max-width: 380px) {
+  .vital {
+    display: none;
+  }
+
+  .vitals {
+    padding-right: 1px;
   }
 }
 
@@ -874,67 +969,6 @@ html[data-view],
 html[data-view] body,
 html[data-view] #root {
   background: transparent;
-}
-
-/* Janelas "actions-1" e "actions-2": o ícone Control no canto do game. Sem fundo; a sombra o destaca em cena clara. */
-.overlay-actions {
-  display: flex;
-  gap: 2px;
-}
-
-.overlay-actions button {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: none;
-  color: #fff;
-  opacity: 0.7;
-  cursor: pointer;
-  transition: opacity 150ms, background-color 150ms;
-}
-
-.overlay-actions button:hover,
-.overlay-actions button:focus-visible {
-  background: rgba(13, 15, 20, 0.45);
-  opacity: 1;
-}
-
-.overlay-actions button:focus-visible {
-  outline-offset: -2px;
-}
-
-.overlay-actions svg {
-  width: 22px;
-  height: 22px;
-}
-
-.overlay-actions svg,
-.overlay-hint {
-  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.9)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7));
-}
-
-/* Some depois de lido, para não cobrir a NUI do game. */
-.overlay-hint {
-  margin: 0;
-  padding: 0 6px;
-  color: #fff;
-  font-weight: 700;
-  line-height: 36px;
-  white-space: nowrap;
-  animation: overlay-hint 5s forwards;
-}
-
-@keyframes overlay-hint {
-  80% {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
 }
 
 /* Janela "draw": a imagem congelada do game, exatamente por cima dele, com a barra de desenho. */

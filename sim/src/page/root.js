@@ -370,7 +370,7 @@ async function watch(on) {
 }
 
 /** Uma escolha dos botões da janela. */
-function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent, fps, textures }) {
+function change({ interfaces, follow, city, ratio: scale, console: opened, meter, fps, textures }) {
   if (fps > 0) {
     // Uma janela mais antiga ainda pede 100 ou 200.
     fps = fps > 30 ? 60 : 30
@@ -382,7 +382,7 @@ function change({ interfaces, follow, city, ratio: scale, console: opened, meter
     plainPieces(!textures)
     return arrived()
   }
-  if (spent) return void measure(spent)
+  if (meter) return void measure()
   if (opened) __console(true)
   if (scale > 0) document.body.style.setProperty('--ratio', String((ratio = scale)))
   if (interfaces !== undefined) view.interfaces = interfaces
@@ -401,20 +401,18 @@ function change({ interfaces, follow, city, ratio: scale, console: opened, meter
   tell({ type: 'view', view })
 }
 
-// O medidor de FPS, CPU e RAM. A janela do fxpilot manda a CPU e a RAM dele a cada poucos segundos (SimSlot.tsx).
-const meter = document.querySelector('#meter')
-/** Sem notícia da janela por tanto tempo, em ms, ninguém está vendo: ele some e para de contar. */
+// O FPS da tela, para a barra do player na janela do fxpilot, que o pede a cada poucos segundos (SimSlot.tsx).
+let measuring = false
+/** Sem notícia da janela por tanto tempo, em ms, ninguém o está vendo: para de contar. */
 const FORGOTTEN = 8000
 /** As voltas de `watch` desde a última conta: cada uma é um quadro do mundo. */
 let turns = 0
-let spent = {}
 let heard = 0
 
-async function measure(news) {
-  spent = news
+async function measure() {
   heard = performance.now()
-  if (!meter.hidden) return
-  meter.hidden = false
+  if (measuring) return
+  measuring = true
   while (performance.now() - heard < FORGOTTEN) {
     const start = performance.now()
     turns = 0
@@ -424,27 +422,14 @@ async function measure(news) {
     for (; performance.now() - start < (still ? 250 : 1000); ticks++) await nextFrame()
     // Parado, ou com a loading screen, o mundo não é desenhado: vale o ritmo da página, que é o das interfaces.
     const drawn = repaints > STILL || covered() || !watched ? ticks : Math.min(ticks, turns)
-    show(Math.round((drawn * 1000) / (performance.now() - start)))
+    tell({ type: 'measured', fps: Math.round((drawn * 1000) / (performance.now() - start)) })
     if (still) await wait(1750)
   }
-  meter.hidden = true
-}
-
-function show(fps) {
-  const parts = [['FPS', fps]]
-  if (spent.cpu != null) parts.push(['CPU', `${Math.round(spent.cpu)}%`])
-  if (spent.memory_mb) parts.push(['RAM', `${(spent.memory_mb / 1024).toFixed(1)} GB`])
-  meter.replaceChildren(...parts.map(([name, value]) => {
-    const part = document.createElement('span')
-    const label = document.createElement('b')
-    label.textContent = name
-    part.append(label, String(value))
-    return part
-  }))
+  measuring = false
 }
 
 // O mouse preso na tela, como no jogo: ele gira a câmera sem botão apertado, e os botões são só do jogo. Como no modo Game,
-// só o ícone Control o prende (ui/src/GameActions.tsx): um clique na tela é só um clique.
+// só o Control o prende, na barra do player na janela do fxpilot: um clique na tela é só um clique.
 /** Quem testa quer o mouse preso, mesmo que agora uma interface, o console ou o mapa o tenha soltado por um tempo. */
 let wanted = false
 /** Um pedido ao navegador está no ar. */
@@ -453,14 +438,21 @@ let asking = false
 let again = 0
 /** Uma interface está com o cursor (SetNuiFocus). */
 let pointing = false
+/** Até quando insistir depois do Control: o teclado do Windows pode chegar à tela um pouco depois do pedido. */
+let insisting = 0
+/** Como o mouse está, para a barra do player: `free`, `held` ou, à espera de uma interface fechar, `waiting`. */
+let mouse = 'free'
+function showMouse() {
+  const now = locked() ? 'held' : wanted ? 'waiting' : 'free'
+  if (mouse !== (mouse = now)) tell({ type: 'mouse', mouse })
+}
 const locked = () => document.pointerLockElement === canvas
 /** Se o mouse é do jogo agora: sem ninguém olhando, no mapa, no console ou numa interface, ele fica solto. */
 const ours = () => watched && world !== undefined && !onMap() && !typing() && !pointing && !covered()
 
 /** Prende ou solta o mouse, conforme o que está na tela. */
 async function hold() {
-  control.hidden = !watched || locked() || onMap() || covered()
-  control.ariaPressed = String(wanted)
+  showMouse()
   if (locked() && !ours()) return letGo()
   if (!wanted || locked() || asking || performance.now() < again || !ours()) return
   asking = true
@@ -473,12 +465,18 @@ async function hold() {
   } catch (error) {
     // Por um segundo depois de um ESC o navegador nega qualquer pedido (SecurityError); depois, só os sem tecla nem clique.
     console.debug(error)
+    if (performance.now() < insisting) {
+      again = performance.now() + 100
+      setTimeout(hold, 120)
+      return
+    }
     const active = navigator.userActivation.isActive
     again = active ? performance.now() + 250 : Infinity
-    // Este navegador não prende o mouse: o ícone continua lá, solto.
+    // Este navegador não prende o mouse.
     if (active && error.name !== 'SecurityError') wanted = false
   } finally {
     asking = false
+    showMouse()
   }
 }
 
@@ -492,6 +490,7 @@ let leaving = false
 /** Quem testa não quer mais o mouse preso, ou foi para outra janela. */
 function release() {
   wanted = false
+  insisting = 0
   if (locked()) letGo()
   void hold()
 }
@@ -502,28 +501,23 @@ function shared(on) {
   void hold()
 }
 
-const [control, hint] = ['#control', '#hint'].map((id) => document.querySelector(id))
-// O teclado fica com quem estava, o jogo ou uma interface: com ele no ícone, o espaço de pular o apertaria.
-control.addEventListener('mousedown', (event) => event.preventDefault())
-control.addEventListener('click', () => {
-  // Com uma interface aberta, ele desiste de ter o mouse de volta quando ela fechar.
-  if (wanted && !ours()) return release()
+/** O Control da barra do player: prende o mouse, ou desiste de o ter de volta quando a interface fechar. */
+window.__control = (on) => {
+  if (!on) return release()
   wanted = true
   again = 0
+  insisting = performance.now() + 1500
   void hold()
-})
+}
 document.addEventListener('pointerlockchange', () => {
   document.body.classList.toggle('locked', locked())
+  showMouse()
   if (locked()) {
     leaving = false
-    control.hidden = true
-    clearTimeout(hint.timer)
-    hint.hidden = false
-    hint.timer = setTimeout(() => (hint.hidden = true), 5000)
+    insisting = 0
     if (!ours()) letGo()
     return
   }
-  hint.hidden = true
   dropButtons()
   // Ninguém aqui o soltou: foi o ESC, que o navegador guarda para si, ou outra janela. O emulador sabe qual dos dois.
   if (!leaving) tell({ type: 'escaped' })

@@ -12,11 +12,11 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DwmFlush, DwmRegisterThumbnail, DwmSetWindowAttribute, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
+    DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -28,9 +28,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ClipCursor, FindWindowExW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetClipCursor, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, LWA_ALPHA, SMTO_ABORTIFHUNG,
-    SMTO_BLOCK, SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP, LWA_ALPHA, SMTO_ABORTIFHUNG,
+    SMTO_BLOCK, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
     WM_NULL, WS_CAPTION, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{PWSTR, w};
@@ -47,6 +47,12 @@ struct Rect {
     y: i32,
     width: i32,
     height: i32,
+}
+
+impl Rect {
+    fn corners(&self) -> RECT {
+        RECT { left: self.x, top: self.y, right: self.x + self.width, bottom: self.y + self.height }
+    }
 }
 
 /// Janela do game como estava antes de ser encaixada. Também vai para um arquivo temporário:
@@ -366,7 +372,7 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rec
             // fxpilot e o preview aparecia preto.
             SetWindowPos(game, Some(HWND_TOP), rect.x, rect.y, rect.width, rect.height, SWP_NOACTIVATE | SWP_FRAMECHANGED)
                 .map_err(|e| e.to_string())?;
-            place_overlays(&window, player, game, &rect);
+            place_drawing(&window, player, &rect.corners());
             return Ok(());
         }
         // Acompanhando a janela: só move. Redimensionar (ou SWP_FRAMECHANGED) recria a imagem do game
@@ -376,13 +382,13 @@ fn dock_game(window: WebviewWindow, dock: State<Dock>, player: Player, rect: Rec
         let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS;
         if r.right - r.left == rect.width && r.bottom - r.top == rect.height {
             if r.left == rect.x && r.top == rect.y {
-                place_overlays(&window, player, game, &rect);
+                place_drawing(&window, player, &rect.corners());
                 return Ok(());
             }
             flags |= SWP_NOSIZE;
         }
         SetWindowPos(game, None, rect.x, rect.y, rect.width, rect.height, flags).map_err(|e| e.to_string())?;
-        place_overlays(&window, player, game, &rect);
+        place_drawing(&window, player, &rect.corners());
         Ok(())
     }
 }
@@ -411,7 +417,6 @@ fn restore(app: &AppHandle, player: Player) {
             let _ = std::fs::remove_file(player.state_file());
         }
     }
-    hide_actions(app, player);
 }
 
 /// `clip` é um retângulo não vazio e inteiro dentro de `game`?
@@ -452,8 +457,6 @@ fn control_game(window: WebviewWindow, dock: State<Dock>, player: Player) -> Res
     let app = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
     let game = dock.of(player).lock().unwrap().as_ref().ok_or("the game is not docked")?.hwnd;
     let transparent = WS_EX_TRANSPARENT.0 as isize;
-    // Antes de passar o foco: sem ele, o Windows ignora o pedido de subir uma janela.
-    lock_actions(window.app_handle(), player, true);
     unsafe {
         let hwnd = HWND(game as *mut _);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !transparent);
@@ -477,73 +480,9 @@ fn control_game(window: WebviewWindow, dock: State<Dock>, player: Player) -> Res
             keybd_event(VK_LMENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
             let _ = SetForegroundWindow(HWND(app as *mut _));
         }
-        lock_actions(window.app_handle(), player, false);
         let _ = window.app_handle().emit("control-ended", player as u8 + 1);
     });
     Ok(())
-}
-
-/// Tamanho da janela dos ícones e distância até o canto do game, em pixels lógicos. A largura sobra para o
-/// lembrete de como sair do Control.
-const ACTIONS_SIZE: (f64, f64) = (230.0, 36.0);
-const ACTIONS_MARGIN: f64 = 8.0;
-
-/// Jogadores cuja janela de ícones já pintou: antes disso ela apareceria vazia.
-#[derive(Default)]
-struct ActionsReady(Mutex<[bool; Player::ALL.len()]>);
-
-fn actions_label(player: Player) -> &'static str {
-    match player {
-        Player::One => "actions-1",
-        Player::Two => "actions-2",
-        Player::Three => "actions-3",
-        Player::Four => "actions-4",
-    }
-}
-
-fn actions_window(app: &AppHandle, player: Player) -> Option<HWND> {
-    app.get_webview_window(actions_label(player))?.hwnd().ok().map(|h| HWND(h.0 as *mut _))
-}
-
-/// Cria a janela transparente com o ícone Control do jogador. O FiveM é uma janela à parte e cobre
-/// tudo o que a interface desenha embaixo dele, então os ícones também precisam ser uma, acima da dele.
-/// Mostrar e esconder é sempre pelo Win32: o `show` do Tauri daria o foco a ela.
-/// `async`: criar uma janela num comando síncrono trava no Windows.
-#[tauri::command]
-async fn open_actions(app: AppHandle, player: Player) -> Result<(), String> {
-    if app.get_webview_window(actions_label(player)).is_some() {
-        show_actions(&app);
-        return Ok(());
-    }
-    let main = app.get_webview_window("main").ok_or("main window not found")?;
-    let window = WebviewWindowBuilder::new(&app, actions_label(player), WebviewUrl::App("index.html".into()))
-        .title("fxpilot game actions")
-        .inner_size(ACTIONS_SIZE.0, ACTIONS_SIZE.1)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .skip_taskbar(true)
-        .resizable(false)
-        .visible(false)
-        .focused(false)
-        // Dona = a janela principal: some com ela ao minimizar e não fecha junto com o FiveM.
-        .owner(&main)
-        .and_then(|b| b.build())
-        .map_err(|e| e.to_string())?;
-    let hwnd = HWND(window.hwnd().map_err(|e| e.to_string())?.0 as *mut _);
-    let off: windows::core::BOOL = true.into();
-    unsafe {
-        // Sem o esmaecer do Windows, que deixaria os ícones na imagem congelada pelo Draw.
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &raw const off as *const c_void, size_of_val(&off) as u32);
-    }
-    Ok(())
-}
-
-/// A página dos ícones já pintou: podem aparecer.
-#[tauri::command]
-fn actions_ready(app: AppHandle, ready: State<ActionsReady>, player: Player) {
-    ready.0.lock().unwrap()[player as usize] = true;
-    show_actions(&app);
 }
 
 /// O que está no palco no lugar do jogador: a tela do emulador ou o game encaixado.
@@ -551,83 +490,6 @@ fn on_stage(app: &AppHandle, player: Player) -> Option<HWND> {
     let screen = app.state::<Screens>().0.lock().unwrap()[player as usize];
     let window = screen.or_else(|| app.state::<Dock>().of(player).lock().unwrap().as_ref().map(|o| o.hwnd))?;
     Some(HWND(window as *mut _))
-}
-
-/// Mostra os ícones de tudo o que está no palco.
-fn show_actions(app: &AppHandle) {
-    for player in Player::ALL {
-        let Some(game) = on_stage(app, player) else { continue };
-        let mut r = RECT::default();
-        if unsafe { GetWindowRect(game, &mut r) }.is_ok() {
-            place_actions(app, player, game, &r);
-        }
-    }
-}
-
-fn hide_actions(app: &AppHandle, player: Player) {
-    if let Some(actions) = actions_window(app, player) {
-        unsafe {
-            let _ = ShowWindow(actions, SW_HIDE);
-        }
-    }
-}
-
-/// Põe os ícones no canto superior esquerdo do game, logo acima dele na ordem das janelas.
-fn place_actions(app: &AppHandle, player: Player, game: HWND, rect: &RECT) {
-    if !app.state::<ActionsReady>().0.lock().unwrap()[player as usize] || app.state::<Drawing>().0.lock().unwrap().is_some() {
-        return;
-    }
-    let (Some(actions), Some(main)) = (actions_window(app, player), app.get_webview_window("main")) else { return };
-    // Minimizada, a janela principal já levou os ícones: mostrá-los os deixaria soltos na tela.
-    if main.is_minimized().unwrap_or(false) {
-        return;
-    }
-    let scale = main.scale_factor().unwrap_or(1.0);
-    let px = |logical: f64| (logical * scale).round() as i32;
-    let margin = px(ACTIONS_MARGIN);
-    let width = px(ACTIONS_SIZE.0).min(rect.right - rect.left - 2 * margin);
-    let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW;
-    unsafe {
-        let _ = SetWindowPos(actions, None, rect.left + margin, rect.top + margin, width, px(ACTIONS_SIZE.1), flags);
-        // Durante o Control eles já estão acima de tudo (`lock_actions`).
-        if GetWindowLongPtrW(game, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0 {
-            raise_over(actions, game);
-        }
-    }
-}
-
-/// Coloca `actions` imediatamente acima de `game`. HWND_TOP os poria também na frente dos outros programas
-/// quando o fxpilot está atrás deles.
-unsafe fn raise_over(actions: HWND, game: HWND) {
-    let above = unsafe { GetWindow(game, GW_HWNDPREV) }.ok();
-    if above == Some(actions) {
-        return;
-    }
-    let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
-    unsafe {
-        let _ = SetWindowPos(actions, Some(above.unwrap_or(HWND_TOP)), 0, 0, 0, 0, flags);
-    }
-}
-
-/// Com o Control ativo o mouse é do game: os ícones o deixam passar e viram só o lembrete de como sair. O
-/// game em primeiro plano subiria para cima deles, daí o "sempre visível" só enquanto dura.
-fn lock_actions(app: &AppHandle, player: Player, locked: bool) {
-    let Some(actions) = actions_window(app, player) else { return };
-    let through = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
-    let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
-    unsafe {
-        let ex_style = GetWindowLongPtrW(actions, GWL_EXSTYLE);
-        if locked {
-            SetWindowLongPtrW(actions, GWL_EXSTYLE, ex_style | through);
-            let _ = SetLayeredWindowAttributes(actions, COLORREF(0), 255, LWA_ALPHA);
-            let _ = SetWindowPos(actions, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
-            return;
-        }
-        SetWindowLongPtrW(actions, GWL_EXSTYLE, ex_style & !through);
-        let _ = SetWindowPos(actions, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
-    }
-    // NOTOPMOST os deixa na frente do programa para o qual o usuário trocou: volta para junto do game.
-    show_actions(app);
 }
 
 /// Desenho em andamento, por cima de todas as telas do palco. Um de cada vez.
@@ -771,13 +633,6 @@ fn place_drawing(window: &WebviewWindow, player: Player, rect: &RECT) {
     }
 }
 
-/// Leva junto com o game o que fica por cima dele.
-fn place_overlays(window: &WebviewWindow, player: Player, game: HWND, rect: &Rect) {
-    let r = RECT { left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height };
-    place_drawing(window, player, &r);
-    place_actions(window.app_handle(), player, game, &r);
-}
-
 /// Começa um desenho: congela a imagem de todas as telas do palco e avisa a janela "draw" (ver `open_draw`), que aparece
 /// (`show_drawing`) depois de pintar essa imagem.
 #[tauri::command]
@@ -789,23 +644,7 @@ fn start_drawing(window: WebviewWindow, drawing: State<Drawing>, ready: State<Dr
     if state.is_some() {
         return Err("a drawing is already open".into());
     }
-    // Os ícones não podem sair na imagem. Dois quadros do DWM: o que já estava a caminho e um sem eles.
-    for p in Player::ALL {
-        hide_actions(app, p);
-    }
-    let frame = unsafe {
-        let _ = DwmFlush();
-        let _ = DwmFlush();
-        capture(&area)
-    };
-    let frame = match frame {
-        Ok(frame) => frame,
-        Err(e) => {
-            drop(state);
-            show_actions(app);
-            return Err(e);
-        }
-    };
+    let frame = unsafe { capture(&area) }?;
     let places: Vec<DrawingView> = views
         .iter()
         .map(|(p, r)| DrawingView {
@@ -869,7 +708,6 @@ fn close_drawing(app: &AppHandle, ended: DrawingEnded) {
     if let Some(draw) = app.get_webview_window("draw") {
         let _ = draw.hide();
     }
-    show_actions(app);
     let _ = app.emit("draw-ended", ended);
 }
 
@@ -919,29 +757,28 @@ fn dock_screen(
     Ok(())
 }
 
-/// Leva os ícones e o desenho para cima das telas do emulador. Elas são filhas da janela principal e andam
-/// sozinhas com ela; o que fica por cima, não.
+/// Leva o desenho para cima das telas do emulador. Elas são filhas da janela principal e andam
+/// sozinhas com ela; ele, não.
 fn follow_screens(window: &WebviewWindow) {
     for player in Player::ALL {
         let Some(screen) = window.state::<Screens>().0.lock().unwrap()[player as usize] else { continue };
         let screen = HWND(screen as *mut _);
         let mut r = RECT::default();
         if unsafe { GetWindowRect(screen, &mut r) }.is_ok() {
-            place_overlays(window, player, screen, &Rect { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top });
+            place_drawing(window, player, &r);
         }
     }
 }
 
 #[tauri::command]
 fn undock_screen(app: AppHandle, player: Player, screen: isize) {
-    // Se o jogador já tem outra tela no palco, os ícones e o desenho são dela.
+    // Se o jogador já tem outra tela no palco, o desenho é dela.
     let last = app.state::<Screens>().0.lock().unwrap()[player as usize].take_if(|s| *s == screen).is_some();
     if last {
         // Um desenho em andamento perde o lugar.
         if app.state::<Drawing>().0.lock().unwrap().as_ref().is_some_and(|d| d.covers(player)) {
             close_drawing(&app, DrawingEnded::default());
         }
-        hide_actions(&app, player);
     }
     screen::undock(HWND(screen as *mut _));
 }
@@ -1023,7 +860,6 @@ pub fn run() {
         .manage(Drawing::default())
         .manage(DrawReady::default())
         .manage(Screens::default())
-        .manage(ActionsReady::default())
         .manage(usage::LastUsage::default())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -1044,8 +880,6 @@ pub fn run() {
             dock_screen,
             undock_screen,
             control_game,
-            open_actions,
-            actions_ready,
             open_draw,
             draw_ready,
             start_drawing,
@@ -1064,28 +898,20 @@ pub fn run() {
                 api.prevent_close();
                 close_drawing(window.app_handle(), DrawingEnded::default());
             }
-            // Alt+F4 com o foco nos ícones: eles continuam sobre o game.
-            if window.label().starts_with("actions-")
-                && let WindowEvent::CloseRequested { api, .. } = event
-            {
-                api.prevent_close();
-            }
             if window.label() == "main"
                 && matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
                 && let Some(main) = window.app_handle().get_webview_window("main")
             {
                 follow_screens(&main);
             }
-            // Fechar o fxpilot não pode levar o game junto. As janelas por cima dele fecham junto com a principal.
+            // Fechar o fxpilot não pode levar o game junto. A do desenho fecha junto com a principal.
             if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {
                 for player in Player::ALL {
                     restore(window.app_handle(), player);
                 }
                 undock_screens(window.app_handle());
-                for label in Player::ALL.map(actions_label).into_iter().chain(["draw"]) {
-                    if let Some(overlay) = window.app_handle().get_webview_window(label) {
-                        let _ = overlay.destroy();
-                    }
+                if let Some(draw) = window.app_handle().get_webview_window("draw") {
+                    let _ = draw.destroy();
                 }
             }
         })

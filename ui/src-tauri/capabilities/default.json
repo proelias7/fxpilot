@@ -1,11 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main, drawing and game action windows",
+  "description": "Capability for the main and drawing windows",
   "windows": [
     "main",
-    "draw",
-    "actions-*"
+    "draw"
   ],
   "permissions": [
     "core:default",
