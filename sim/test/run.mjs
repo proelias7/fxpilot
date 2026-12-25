@@ -2146,7 +2146,8 @@ await test('em primeira pessoa a câmera não treme: parada, andando, na escada 
     await page.press('w', 'KeyW', 87, ['keyDown'])
     // Sete metros de laje, os quatro degraus e o patamar.
     await pause(400)
-    const rows = await watch(1900)
+    // Com folga: a câmera ainda assenta no patamar por uns 2 m depois do último degrau. Ele acaba em 3018, e dali ela desce.
+    const rows = (await watch(2300)).filter((row) => row[2] < 3017)
     await page.press('w', 'KeyW', 87, ['keyUp'])
     const [first, last] = [rows[0], rows.at(-1)]
     if (last[2] - first[2] < 6 || Math.abs(last[3] - first[3] - 0.8) > 0.05) throw new Error(`${fps}: foi de ${first} a ${last}`)
@@ -2154,7 +2155,7 @@ await test('em primeira pessoa a câmera não treme: parada, andando, na escada 
       const before = rows[Math.max(0, i - 1)]
       const [seconds, x, y, z, pitch, turn] = row.map((n, k) => (k === 0 ? Math.max(n, before[0]) : n - before[k]))
       // De lado e no giro, nada; para a frente, só o que o passo dá; para cima, um degrau aos poucos, nunca de uma vez.
-      if (Math.abs(x) > 0.002 || Math.abs(pitch) + Math.abs(turn) > 0.001 || y < -0.001 || y > 7.2 * seconds + 0.01 || z < -0.002 || z > 0.002 + 4 * seconds) throw new Error(`${fps} FPS, frame ${i}: ${[seconds, x, y, z, pitch, turn]}`)
+      if (Math.abs(x) > 0.002 || Math.abs(pitch) + Math.abs(turn) > 0.001 || y < -0.001 || y > 7.2 * seconds + 0.01 || z < -0.001 || z > 0.002 + 4 * seconds) throw new Error(`${fps} FPS, frame ${i}: ${[seconds, x, y, z, pitch, turn]}`)
     }
   }
   await page.evaluate("__sim([{ type: 'view', fps: 60 }])")
