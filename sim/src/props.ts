@@ -57,8 +57,9 @@ export class Props {
   /** As roupas que cada resource traz, na ordem delas (sim/src/clothes.ts). */
   racks: readonly Rack[] = []
   #vehicles = NONE
-  /** As animações do jogo que o usuário exportou para uma pasta do PC dele. */
-  #exported: ReadonlyMap<number, string> = new Map()
+  /** As animações do jogo que o usuário exportou para uma pasta do PC dele, e essa pasta. */
+  #exported: ReadonlyMap<number, string> | undefined
+  #exports: string | undefined
   /** De cada modelo, a caixa e, num veículo, a altura em que as rodas tocam o chão. */
   readonly #measures = new Map<number, { readonly box: Box; readonly bottom: number | undefined } | undefined>()
   readonly #stamps = new Map<number, string>()
@@ -142,15 +143,17 @@ export class Props {
     return file === undefined ? undefined : basename(file).replace(/\.[^.]+$/, '').toLowerCase()
   }
 
-  /** Procura as animações exportadas do jogo. São milhares e não mudam: depois de achadas, a pasta não é lida de novo. */
+  /** Onde estão as animações exportadas do jogo. São milhares e não mudam: a pasta só é lida na primeira que alguém pede, e uma vez. */
   learnClips(folder: string | undefined): void {
-    if (this.#exported.size === 0 && folder !== undefined) this.#exported = clipsIn(folder)
+    if (folder === this.#exports && this.#exported?.size !== 0) return
+    this.#exports = folder
+    this.#exported = undefined
   }
 
   /** O arquivo das animações `dict`: o de uma resource, ou o que o usuário exportou do jogo. */
   clipsOf(dict: string | number): string | undefined {
     const name = typeof dict === 'number' ? dict : joaat(dict)
-    return this.#index.files.ycd.get(name) ?? this.#exported.get(name)
+    return this.#index.files.ycd.get(name) ?? (this.#exported ??= this.#exports === undefined ? new Map() : clipsIn(this.#exports)).get(name)
   }
 
   /** Se uma resource traz o .ytd `dict`. */

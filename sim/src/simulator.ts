@@ -66,6 +66,8 @@ const clean = (() => {
 const MAX_LAG = 250
 /** De quanto em quanto tempo, em ms, se procura que colisão está perto de cada player. */
 const SCOUT = 200
+/** E de quanto em quanto tempo a colisão que ninguém usa mais sai da memória, em ms. */
+const TIDY = 10_000
 /** Quanto tempo de máquina cada rajada do relógio acelerado usa antes de devolver a vez à NUI e à rede. */
 const BURST = 8
 /** Sem movimento da NUI, da rede ou do banco por este tempo real, o relógio pode acelerar. */
@@ -217,6 +219,7 @@ export class Simulator {
   #touched = 0
   #real = 0
   #scouted = 0
+  #tidied = 0
   /** As pastas das resources iniciadas na última vez que #carry olhou. */
   #carried: readonly string[] = []
   /** E elas mesmas, para saber a cada quadro se alguma subiu ou parou. */
@@ -924,6 +927,10 @@ export class Simulator {
     if (now > this.#scouted + SCOUT) {
       this.#scouted = now
       for (const { manager } of this.#clients.values()) this.map.approach(manager.world!.playerPed.x, manager.world!.playerPed.y, (source) => reader.read('cells', source, true))
+    }
+    if (now > this.#tidied + TIDY) {
+      this.#tidied = now
+      this.map.tidy()
     }
     this.#schedule()
   }

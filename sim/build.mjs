@@ -84,8 +84,51 @@ const FIXES = {
     this.#unread.set(path, { source: { list: () => [], read: bytes }, path })
   }
 
+  /** Uma imagem, um vídeo ou um som que veio do disco volta para lá 30 s depois do último uso: as interfaces de um servidor grande têm centenas de MB deles. */
+  #lend(path, entry, file) {
+    if (!/\\.(png|jpe?g|webp|gif|svg|mp4|webm|ogg|mp3|wav|ttf|otf|woff2?)$/i.test(path)) return
+    this.lent ??= new Map()
+    this.lent.set(path, { entry, file })
+    this.lending ??= setTimeout(this.#take, 10_000).unref()
+  }
+
+  #take = () => {
+    this.lending = undefined
+    for (const [path, { entry, file }] of this.lent) {
+      // O que um script escreveu por cima, ou o que mudou de lugar, já não é o do disco.
+      const same = this.#files.get(path) === file && file.shared
+      if (same && performance.now() - file.used < 30_000) continue
+      this.lent.delete(path)
+      if (!same) continue
+      this.#files.delete(path)
+      this.#unread.set(path, entry)
+    }
+    if (this.lent.size > 0) this.lending = setTimeout(this.#take, 10_000).unref()
+  }
+
   list(path: string): readonly FileEntry[] | undefined {
     const entries`,
+    ],
+    [
+      `    if (stored !== undefined) return stored
+    if (this.#entry(path) !== false) return undefined
+    const { source, path: inSource } = this.#unread.get(path)!`,
+      `    if (stored !== undefined) {
+      if (stored.used !== undefined) stored.used = performance.now()
+      return stored
+    }
+    if (this.#entry(path) !== false) return undefined
+    const entry = this.#unread.get(path)!
+    const { source, path: inSource } = entry`,
+    ],
+    [
+      `    const file = { bytes: view, length: bytes.length, shared: true }
+    this.#unread.delete(path)
+    this.#files.set(path, file)`,
+      `    const file = { bytes: view, length: bytes.length, shared: true, used: performance.now() }
+    this.#unread.delete(path)
+    this.#files.set(path, file)
+    this.#lend(path, entry, file)`,
     ],
   ],
   // A memória dos scripts crescia de 64 em 64 KB, e a cada passo o V8, que a conta inteira de novo, fazia uma limpeza

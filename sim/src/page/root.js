@@ -11,6 +11,7 @@ import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
 import { builtSettled, plainPieces } from './built.js'
 import { cityTile, forgetWanted, tilesSettled } from './tiles.js'
+import { drawing, watching } from './unseen.js'
 import { drawSights } from './weapon.js'
 
 /** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/window.ts. */
@@ -304,6 +305,7 @@ function paint(shot) {
   repaints = key === painted ? repaints + 1 : 0
   painted = key
   if (!shot && repaints > 0) return
+  drawing()
   const fit = canvas.width / WIDTH
   const text = shot ? 1 : ratio
   forgetWanted()
@@ -331,6 +333,7 @@ let rounds = 0
 async function watch(on) {
   if (watched === on) return
   watched = on
+  watching(on)
   setPace()
   void hold()
   const round = ++rounds
