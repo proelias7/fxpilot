@@ -91,6 +91,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Corrigido
 
+- Com o FiveM aberto no perfil leve, o fxpilot gastava uns 40% de um núcleo só para esperar ele fechar.
+- Interface: o estado dos programas chega em 0,4 s com o jogo fechado; levava mais de 1,5 s.
 - Interface: numa base sem banco (`mysql_connection_string`), como a de quem faz só um mod, a janela dizia que o daemon não respondia e não mostrava o Emulator.
 - Emulador: um player que saía continuava rodando escondido, com os scripts e a memória dele, e cada saída e volta somava mais uns 150 MB. Agora ele para, e a memória volta.
 - Emulador: o mapa por onde o player já passou fica na memória só enquanto aparece na tela, e o chão é desenhado pela placa de vídeo.

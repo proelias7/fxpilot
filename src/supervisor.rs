@@ -111,16 +111,22 @@ impl Supervisor {
         let db_owned = alive(&mut *self.db.lock().await);
         let server_owned = self.server_owned().await;
         // Uma base sem banco, como a de quem só faz um mod, não define a conexão: a janela mostra o resto.
-        let db_open = match self.db_addr() {
-            Ok(addr) => port_open(&addr).await,
-            Err(_) => false,
+        let db = async {
+            match self.db_addr() {
+                Ok(addr) => port_open(&addr).await,
+                Err(_) => false,
+            }
         };
+        let (one, two) = (self.cfg.devtools(Player::One), self.cfg.devtools(Player::Two));
+        // Juntas: o Windows demora a dizer que uma porta está fechada, e em fila a resposta levava mais de 1,5 s.
+        let (db, server, client, client2, sim) =
+            tokio::join!(db, port_open(&self.cfg.server.endpoint), port_open(&one), port_open(&two), self.sim.status());
         Ok(json!({
-            "db": state(db_open, db_owned),
-            "server": state(port_open(&self.cfg.server.endpoint).await, server_owned),
-            "client": state(port_open(&self.cfg.devtools(Player::One)).await, false),
-            "client2": state(port_open(&self.cfg.devtools(Player::Two)).await, false),
-            "sim": self.sim.status().await,
+            "db": state(db, db_owned),
+            "server": state(server, server_owned),
+            "client": state(client, false),
+            "client2": state(client2, false),
+            "sim": sim,
         }))
     }
 
