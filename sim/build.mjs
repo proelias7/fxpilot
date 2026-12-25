@@ -1,9 +1,12 @@
 // Monta dist/: o motor (fiverunner, no commit de engine.json) mais o simulador do fxpilot num arquivo só.
 // O motor não é copiado para o repositório: é baixado para engine/, que o git ignora.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { PROFILE_FIXES } from './fixes-profile.mjs'
+import { countAtJumps } from './watchdog.mjs'
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 const { repository, commit } = JSON.parse(readFileSync(here('engine.json'), 'utf8'))
@@ -25,6 +28,29 @@ if (!existsSync(here('engine/node_modules/vite'))) run('npm', ['ci', '--no-audit
  * mais derruba o build: é o aviso para conferir se o motor já corrigiu.
  */
 const FIXES = {
+  // O dump é importado noutra thread (aside.ts), e o banco pronto passa para cá inteiro.
+  'core/db/client.ts': [
+    [
+      `  /** Takes a connection back into the pool. */`,
+      `  image() {
+    const { sqlite, db } = this.#database
+    return { bytes: sqlite.capi.sqlite3_js_db_export(db), tables: this.#database.tables(), views: this.#database.views() }
+  }
+
+  adopt({ bytes, tables, views }) {
+    const { sqlite: { capi, wasm }, db } = this.#database
+    const flags = capi.SQLITE_DESERIALIZE_FREEONCLOSE | capi.SQLITE_DESERIALIZE_RESIZEABLE
+    db.checkRc(capi.sqlite3_deserialize(db.pointer, 'main', wasm.allocFromTypedArray(bytes), bytes.byteLength, bytes.byteLength, flags))
+    for (const table of tables) this.#database.setTable(table)
+    for (const view of views) this.#database.setView(view)
+  }
+
+  /** Takes a connection back into the pool. */`,
+    ],
+  ],
+  // Por cima da cópia do banco de verdade, os .sql das resources (instalação, migração, dados de exemplo) mudariam os
+  // dados que os scripts vão ler, e o FXServer não os roda.
+  'core/engine/oxmysql.ts': [[`const seeds = this.#host.seeds()`, `const seeds = client.seeded ? [] : this.#host.seeds()`]],
   // Uma linha do information_schema virava um SELECT do UNION ALL, e o SQLite aceita 500: bastava um banco de verdade.
   'core/db/compile.ts': [
     [
@@ -55,7 +81,90 @@ const FIXES = {
     const entries`,
     ],
   ],
+  // A memória dos scripts crescia de 64 em 64 KB, e a cada passo o V8, que a conta inteira de novo, fazia uma limpeza
+  // geral: com 4 players eram 9 por segundo e dois núcleos ocupados. Agora ela cresce um oitavo do que já tem.
+  'core/lua/runtime.ts': [
+    [
+      `emscripten_notify_memory_growth: (): void => this.#refreshViews(),`,
+      `emscripten_notify_memory_growth: (): void => {
+          try {
+            this.#memory.grow(Math.max(16, this.#memory.buffer.byteLength >>> 19))
+          } catch {
+            // No limite do WebAssembly: fica só o que o módulo pediu.
+          }
+          this.#refreshViews()
+        },`,
+    ],
+  ],
+  // As teclas dos controles vêm de sim/src/controls.ts: o motor só conhece parte delas.
+  'core/engine/world/input.ts': [
+    [`return CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`, `return this.keys?.get(control) ?? this.axes?.get(control) ?? CONTROL_KEYS.get(control) ?? AXES.get(control) ?? []`],
+    [`const axis = AXES.get(control)`, `const axis = (this.axes ?? AXES).get(control)`],
+  ],
+  // O hook de contagem parava a VM antes de cada instrução, e um campo que o motor não zera ligava junto o de linhas: uma
+  // ida ao JavaScript por linha de Lua. Quem o liga agora é o próprio módulo (watchdog.mjs).
+  'core/lua/state.ts': [[`    this.runtime.exports.fr_sethook(this.L, interval)\n`, ``]],
+  // Quem saía continuava rodando escondido, com os scripts e a memória dele (uns 200 MB), e cada volta somava outro.
+  'core/engine/engine.ts': [
+    [`const name = \`client \${this.#clients.length + 1}\``, `const name = \`client \${(this.connected = (this.connected ?? 0) + 1)}\``],
+    [
+      `this.clock.every(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME, () => client.tick())`,
+      `let stop
+    client.pace = (interval) => {
+      stop?.()
+      stop = this.clock.every(interval, () => client.tick())
+    }
+    client.pace(this.#options.clientFrameTime ?? CLIENT_FRAME_TIME)
+    client.leave = () => {
+      stop()
+      // O JavaScript de todos os processos vive num módulo só, que segura o de quem não se fecha.
+      for (const resource of client.resources) {
+        for (const runtime of resource.runtimes) {
+          if (runtime === resource.runtime) continue
+          client.pushCall(resource, runtime)
+          try {
+            runtime.close()
+          } finally {
+            client.popCall()
+          }
+        }
+      }
+      if (this.#clients.includes(client)) this.#clients.splice(this.#clients.indexOf(client), 1)
+    }
+    client.process = name`,
+    ],
+  ],
+  // As resources do player só começam com a loading screen já à vista: elas ocupam o emulador inteiro por segundos.
+  'core/engine/session.ts': [
+    // As funções do playerConnecting ficam no servidor para sempre, e cada uma segurava o player que saiu com a memória dele.
+    [
+      `      message: (message) => player.update({ message }),
+      card: (card) => player.update({ card }),
+      resolve: () => this.#allow(player, deferral),
+      reject: (message) => this.#reject(player, message),`,
+      `      message: (message) => who.deref()?.update({ message }),
+      card: (card) => who.deref()?.update({ card }),
+      resolve: () => this.#allow(who.deref()!, deferral),
+      reject: (message) => this.#reject(who.deref()!, message),`,
+    ],
+    [`    const deferral: Deferral = new Deferral(server, {`, `    const who = new WeakRef(player)\n    const deferral: Deferral = new Deferral(server, {`],
+    [
+      `      client.enqueue(() => {
+        for (const resource of added) {`,
+      `      (client.beforeStart ?? ((run) => client.enqueue(run)))(() => {
+        for (const resource of added) {`,
+    ],
+  ],
   'core/engine/resource.ts': [
+    // Carregar os scripts deixa muito lixo (o texto, o compilador, as tabelas de config relidas), e a memória do WebAssembly
+    // só cresce: limpo já, o espaço serve à próxima resource.
+    [
+      `      if (!loaded) this.manager.trace('citizen-scripting-core', \`Failed to load script \${path}.\\n\`)
+    }`,
+      `      if (!loaded) this.manager.trace('citizen-scripting-core', \`Failed to load script \${path}.\\n\`)
+    }
+    if (luaRuntime !== null && this.#runtime === luaRuntime) this.enter(() => luaRuntime.state.collectGarbage(), luaRuntime)`,
+    ],
     [
       `    for (const [path, data] of Object.entries(files)) {
       addFile(own, normalizePath(\`\${this.#root}/\${path}\`), data)
@@ -77,32 +186,56 @@ const FIXES = {
     ],
   ],
 }
+/** O texto de um arquivo do motor com as correções dele. */
+function fixed(code, path) {
+  for (const fixes of [FIXES, PROFILE_FIXES]) {
+    const file = Object.keys(fixes).find((name) => path.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
+    for (const [from, to] of fixes[file] ?? []) {
+      if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor: ${from.trim().split('\n')[0]}`)
+      code = code.replace(from, () => to)
+    }
+  }
+  return code
+}
 const fixes = {
   name: 'fxpilot-fixes',
   enforce: 'pre',
+  // O Lua do motor entra como texto, já pronto quando chega ao transform.
+  load(id) {
+    if (!id.replaceAll('\\', '/').includes('/sim/engine/src/') || !id.endsWith('.lua?raw')) return null
+    const path = id.slice(0, -'?raw'.length)
+    return `export default ${JSON.stringify(fixed(readFileSync(path, 'utf8').replaceAll('\r\n', '\n'), path))}`
+  },
   transform(code, id) {
     if (!id.replaceAll('\\', '/').includes('/sim/engine/src/')) return null
-    // Quem usa o fxpilot não conhece o motor: nas mensagens e no banco, é o simulador. O crédito vai na licença.
-    code = code.replaceAll('MariaDB-FiveRunner', 'MariaDB-fxpilot').replaceAll("'version_comment', 'FiveRunner'", "'version_comment', 'fxpilot'").replaceAll('FiveRunner', 'the simulator')
-    const file = Object.keys(FIXES).find((name) => id.replaceAll('\\', '/').endsWith(`/engine/src/${name}`))
-    if (file === undefined) return { code, map: null }
-    for (const [from, to] of FIXES[file]) {
-      if (code.split(from).length !== 2) throw new Error(`a correção de ${file} não se aplica mais a este commit do motor`)
-      code = code.replace(from, () => to)
-    }
-    return { code, map: null }
+    // Quem usa o fxpilot não conhece o motor: nas mensagens, nos rastros de erro e no banco, é o fxpilot. O crédito vai na
+    // licença. Ficam o sal de 20 bytes do node.js e, em runtime.ts, o namespace de importação que o wasm exige.
+    code = code.replaceAll('FiveRunner', 'fxpilot').replaceAll('FIVERUNNER', 'FXPILOT').replaceAll('Fiverunner', 'Fxpilot')
+    if (!id.replaceAll('\\', '/').endsWith('/core/lua/runtime.ts')) code = code.replace(/(?:fiverunner){1,2}/g, (name) => (name === 'fiverunner' ? 'fxpilot' : name))
+    return { code: fixed(code, id), map: null }
   },
 }
 
 const require = createRequire(here('engine/package.json'))
-const { build } = await import(pathToFileURL(require.resolve('vite')).href)
+const { build, transformWithOxc } = await import(pathToFileURL(require.resolve('vite')).href)
+/** `?script`: o texto de um arquivo em TypeScript do motor como o navegador o lê, para as páginas. */
+const scripts = {
+  name: 'fxpilot-scripts',
+  enforce: 'pre',
+  async load(id) {
+    if (!id.endsWith('?script')) return null
+    const file = id.slice(0, -'?script'.length)
+    const { code } = await transformWithOxc(readFileSync(file, 'utf8'), file, { sourcemap: false })
+    return `export default ${JSON.stringify(code)}`
+  },
+}
 const out = here('dist')
 rmSync(out, { recursive: true, force: true })
 await build({
   configFile: false,
   root: here('.'),
   logLevel: 'warn',
-  plugins: [fixes],
+  plugins: [scripts, fixes],
   ssr: { noExternal: true },
   build: {
     ssr: here('src/main.ts'),
@@ -112,7 +245,7 @@ await build({
     rolldownOptions: { output: { entryFileNames: 'fxpilot-sim.js', codeSplitting: false } },
   },
 })
-copyFileSync(here('engine/src/core/lua/cfxlua.wasm'), here('dist/cfxlua.wasm'))
+writeFileSync(here('dist/cfxlua.wasm'), countAtJumps(readFileSync(here('engine/src/core/lua/cfxlua.wasm'))))
 copyFileSync(here('engine/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm'), here('dist/quickjs.wasm'))
 copyFileSync(here('engine/node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm'), here('dist/sqlite3.wasm'))
 copyFileSync(here('engine/LICENSE'), here('dist/FIVERUNNER-LICENSE.txt'))

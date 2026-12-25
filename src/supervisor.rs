@@ -56,7 +56,7 @@ fn kill_script(dir: &str, player: Option<Player>) -> String {
     let filter = match player {
         None => String::new(),
         Some(Player::One) => format!(" -and -not {SECOND}"),
-        Some(Player::Two) => format!(" -and {SECOND}"),
+        Some(_) => format!(" -and {SECOND}"),
     };
     format!(
         "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', 'OrdinalIgnoreCase'){filter} }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
@@ -117,6 +117,13 @@ impl Supervisor {
             "client2": state(port_open(&self.cfg.devtools(Player::Two)).await, false),
             "sim": self.sim.status().await,
         }))
+    }
+
+    /// Há algo que dependa do daemon: um processo dele ou um FiveM aberto, que ele devolve ao normal no fim.
+    pub async fn busy(&self) -> bool {
+        let Ok(status) = self.status().await else { return false };
+        ["db", "server"].iter().any(|name| status[name]["owned"] == true)
+            || ["client", "client2", "sim"].iter().any(|name| status[name]["running"] == true)
     }
 
     async fn start_db(&self) -> Result<&'static str> {
@@ -180,13 +187,13 @@ impl Supervisor {
     }
 
     /// Sobe o simulador com uma cópia nova do banco real.
-    pub async fn start_sim(&self) -> Result<String> {
+    pub async fn start_sim(&self, joining: Option<Player>) -> Result<String> {
         // Um pedido por vez: dois ao mesmo tempo fariam a cópia duas vezes e um pararia o banco do outro.
         let _starting = self.sim_starting.lock().await;
         if port_open(&self.cfg.sim.listen).await {
-            return self.sim.start(Seed::default()).await;
+            return self.sim.start(Seed::default(), joining).await;
         }
-        self.sim.start(self.seed().await?).await
+        self.sim.start(self.seed().await?, joining).await
     }
 
     /// O que enche o banco simulado: o snapshot de `sim.seed` ou, sem ele, uma cópia do banco real, que só é
@@ -204,13 +211,13 @@ impl Supervisor {
             Ok(()) => Seed { path: Some(copy), problem: None },
             // Com o banco fora do ar, a cópia da última vez ainda serve.
             Err(e) if copy.exists() => {
-                eprintln!("fxpilot: usando a cópia anterior do banco no simulador: {e:#}");
+                eprintln!("fxpilot: usando a cópia anterior do banco no emulador: {e:#}");
                 Seed { path: Some(copy), problem: None }
             }
             Err(e) => Seed {
                 path: None,
                 problem: Some(format!(
-                    "não copiei o banco real ({e:#}). Confira a seção [db] do fxpilot.toml e se env_control (db, start) funciona, e reinicie o simulador"
+                    "não copiei o banco real ({e:#}). Confira a seção [db] do fxpilot.toml e se env_control (db, start) funciona, e reinicie o emulador"
                 )),
             },
         })
@@ -227,7 +234,7 @@ impl Supervisor {
         }
         let copied = Db::new(self.cfg.clone()).copy_to(path).await;
         if stopped && let Err(e) = self.stop_db().await {
-            eprintln!("fxpilot: o banco subiu para a cópia do simulador e não parou: {e:#}");
+            eprintln!("fxpilot: o banco subiu para a cópia do emulador e não parou: {e:#}");
         }
         copied
     }
@@ -302,7 +309,7 @@ impl Supervisor {
         if port_open(&devtools).await {
             let msg = match player {
                 Player::One => "o FiveM já estava aberto (use game_connect para entrar no servidor)",
-                Player::Two => "o FiveM do player 2 já estava aberto (use game_connect com player 2 para entrar no servidor)",
+                _ => "o FiveM do player 2 já estava aberto (use game_connect com player 2 para entrar no servidor)",
             };
             return Ok((msg, None, interface));
         }
@@ -312,7 +319,7 @@ impl Supervisor {
         }
         let msg = match player {
             Player::One => "FiveM aberto (use game_connect para entrar no servidor)",
-            Player::Two => "FiveM do player 2 aberto (use game_connect com player 2 para entrar no servidor)",
+            _ => "FiveM do player 2 aberto (use game_connect com player 2 para entrar no servidor)",
         };
         Ok((msg, Some(light), interface))
     }
@@ -322,14 +329,14 @@ impl Supervisor {
         if !port_open(&devtools).await {
             return Ok(match player {
                 Player::One => "o FiveM já estava fechado",
-                Player::Two => "o FiveM do player 2 já estava fechado",
+                _ => "o FiveM do player 2 já estava fechado",
             });
         }
         kill_under(&self.cfg.client.exe.parent().context("client.exe sem pasta")?.to_string_lossy(), Some(player)).await?;
         wait_port(&devtools, false, 15).await;
         Ok(match player {
             Player::One => "FiveM fechado",
-            Player::Two => "FiveM do player 2 fechado",
+            _ => "FiveM do player 2 fechado",
         })
     }
 
@@ -349,7 +356,7 @@ impl Supervisor {
                 done.push(self.sim.stop().await?.into());
             }
             if start {
-                done.push(self.start_sim().await?);
+                done.push(self.start_sim(None).await?);
             }
             return Ok(json!({ "done": done, "status": { "sim": self.sim.status().await } }));
         }

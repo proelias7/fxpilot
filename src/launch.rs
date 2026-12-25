@@ -24,7 +24,7 @@ pub async fn open_client(cfg: &Config, player: Player) -> Result<String> {
     }
     let target = match player {
         Player::One => format!("fivem://connect/{}", cfg.server.endpoint),
-        Player::Two => create_shortcut(cfg).await?,
+        _ => create_shortcut(cfg).await?,
     };
     shell::open(&target).await.context("não abri o FiveM")?;
     Ok(light)

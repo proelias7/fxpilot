@@ -7,7 +7,7 @@
       "name": "fxpilot",
       "source": "./plugins/fxpilot",
       "description": "Run and drive a local FiveM from Claude Code, and send it what you draw over the game.",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "author": { "name": "proelias7", "url": "https://github.com/proelias7" },
       "homepage": "https://proelias7.github.io/fxpilot/",
       "repository": "https://github.com/proelias7/fxpilot",

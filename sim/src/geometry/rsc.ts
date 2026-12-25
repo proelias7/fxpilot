@@ -2,8 +2,15 @@ import { inflateRawSync } from 'node:zlib'
 
 /** Magic dos recursos do RAGE ("RSC7"). */
 const RSC7 = 0x37435352
-/** Início da seção virtual: todo ponteiro do arquivo é um endereço a partir daqui. */
-const VIRTUAL = 0x5000_0000
+/** Início da seção virtual, das estruturas, e da física, dos pontos das texturas: um ponteiro é um endereço numa delas. */
+const [VIRTUAL, PHYSICAL] = [0x5000_0000, 0x6000_0000]
+
+/** O tamanho que uma seção tem descomprimida, em páginas somadas nos bits de `flags`. */
+function sizeOf(flags: number): number {
+  const bits = (from: number, count: number) => (flags >>> from) & ((1 << count) - 1)
+  const pages = bits(27, 1) + bits(26, 1) * 2 + bits(25, 1) * 4 + bits(24, 1) * 8 + bits(17, 7) * 16 + bits(11, 6) * 32 + bits(7, 4) * 64 + bits(5, 2) * 128 + bits(4, 1) * 256
+  return (0x200 << bits(0, 4)) * pages
+}
 
 export class UnreadableResource extends Error {}
 
@@ -11,6 +18,8 @@ export class UnreadableResource extends Error {}
 export class Rsc {
   readonly view: DataView
   readonly version: number
+  /** Onde a seção física começa: logo depois da virtual. */
+  readonly #physical: number
 
   constructor(bytes: Uint8Array) {
     const head = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -23,6 +32,7 @@ export class Rsc {
       throw new UnreadableResource('não é um recurso RSC7')
     }
     this.version = head.getUint32(4, true)
+    this.#physical = sizeOf(head.getUint32(8, true))
     let data: Buffer
     try {
       data = inflateRawSync(bytes.subarray(16))
@@ -32,10 +42,10 @@ export class Rsc {
     this.view = new DataView(data.buffer, data.byteOffset, data.byteLength)
   }
 
-  /** Deslocamento no arquivo de um ponteiro gravado em `at`, ou undefined se nulo ou fora da seção. */
+  /** Deslocamento no arquivo de um ponteiro gravado em `at`, ou undefined se nulo ou fora das seções. */
   pointer(at: number): number | undefined {
     const address = this.view.getUint32(at, true)
-    const offset = address - VIRTUAL
+    const offset = address >= PHYSICAL ? address - PHYSICAL + this.#physical : address - VIRTUAL
     return address === 0 || offset < 0 || offset >= this.view.byteLength ? undefined : offset
   }
 
@@ -44,6 +54,15 @@ export class Rsc {
   i16 = (at: number): number => this.view.getInt16(at, true)
   u32 = (at: number): number => this.view.getUint32(at, true)
   f32 = (at: number): number => this.view.getFloat32(at, true)
+  /** Um pedaço do arquivo, sem copiar; undefined se passa do fim. */
+  bytes = (at: number, length: number): Uint8Array | undefined =>
+    at + length > this.view.byteLength ? undefined : new Uint8Array(this.view.buffer, this.view.byteOffset + at, length)
+  /** Um texto terminado em zero. */
+  text(at: number): string {
+    let end = at
+    while (end < this.view.byteLength && this.u8(end) !== 0) end++
+    return Buffer.from(this.view.buffer, this.view.byteOffset + at, end - at).toString('latin1')
+  }
   vec3 = (at: number): Vec3 => [this.f32(at), this.f32(at + 4), this.f32(at + 8)]
 }
 

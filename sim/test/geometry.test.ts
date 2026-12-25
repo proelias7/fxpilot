@@ -47,6 +47,19 @@ test('um alvo absurdo não prende o simulador', () => {
   assert.ok(performance.now() - start < 50)
 })
 
+test('a colisão sai da memória onde ninguém passa e é lida de novo quando alguém volta', (t) => {
+  const far = new GameMap()
+  const reads = [0, 0, 0]
+  // Três chãos de 16 MB cada, longe um do outro.
+  const floor = (at: number) => Float32Array.from({ length: 9 * 440_000 }, (_, i) => [at, 0, 5, at + 10, 0, 5, at, 10, 5][i % 9]!)
+  for (const n of [0, 1, 2]) far.add(floor(n * 1000), () => (reads[n]!++, floor(n * 1000)))
+  let now = 0
+  t.mock.method(performance, 'now', () => (now += 6000))
+  assert.deepEqual(reads, [0, 0, 0])
+  for (const n of [0, 1, 2, 2, 0]) assert.equal(far.ground(n * 1000 + 1, 1, 8), 5)
+  assert.deepEqual(reads, [2, 1, 1])
+})
+
 /** Caixa fechada, com as faces para fora como as do jogo. */
 const solid = ([x0, y0, z0]: Vec3, [x1, y1, z1]: Vec3) => [
   ...quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]),

@@ -50,16 +50,18 @@ devtools = "127.0.0.1:13172"
 # API local do supervisor (status, start/stop, logs). Usada pelo MCP e pela interface.
 listen = "127.0.0.1:30125"
 
-# Simulador (modo Headless, o padrão das tools): roda as resources sem FiveM, FXServer nem MariaDB. Tudo aqui é opcional.
+# Emulador (modo Emulator, o padrão das tools): roda as resources sem FiveM, FXServer nem MariaDB. Tudo aqui é opcional.
 # [sim]
-# listen = "127.0.0.1:30140"      # servidor simulado
-# devtools = "127.0.0.1:13182"    # player 1; o player 2 usa a porta seguinte
+# listen = "127.0.0.1:30140"      # servidor emulado
+# devtools = "127.0.0.1:13182"    # as telas de todos os players
 # resources = ["vrp", "painel"]   # só estas e as dependências delas; vazio = as do cfg do servidor
 # seed = "nome"                   # snapshot (db_snapshot) fixo; sem ele, uma cópia nova do banco real a cada início
+# create_tables = true            # cria só no emulador as tabelas que os scripts usam e o banco não tem (db_tables)
+# identifiers = ["license:...", "steam:..."]   # quem é o player 1; sem isso, quem entrou por último no servidor de verdade. Os players 2 a 4 são sempre contas novas
 # http = false                    # true deixa os scripts fazerem pedidos HTTP de verdade (webhooks, APIs)
 # map = true                      # lê a colisão dos mapas das resources
 # node = "node"                   # Node 22 ou mais novo
-# browser = "C:/Program Files/Google/Chrome/Application/chrome.exe"   # usado só sem o fxpilot-ui.exe; sem isso: Edge ou Chrome instalado
+# browser = "C:/Program Files/Google/Chrome/Application/chrome.exe"   # sem janela, só se o fxpilot-ui.exe não abrir; sem isso, dá erro em vez de abrir o seu Edge
 
 # Atualização automática pelo release mais novo do GitHub (vale na próxima abertura). Também dá para
 # desligar com a variável de ambiente FXPILOT_NO_UPDATE=1.

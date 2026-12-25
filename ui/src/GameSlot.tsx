@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ClientState, Player, dockGame, inTauri, openActions, previewGame, undockGame } from "./api";
+import { Icon, Tool } from "./Icon";
+import { latest } from "./latest";
 
 type Props = {
   player: Player;
@@ -10,18 +12,20 @@ type Props = {
   named: boolean;
   startDisabled: boolean;
   onStart: () => void;
+  /** Um clique na barra ou no lugar dele. A janela do game encaixada recebe os próprios cliques, sem passar por aqui. */
+  onSelect: (player: Player) => void;
   onNotice: (text: string, error: boolean) => void;
 };
 
 /** Lugar de um game no palco: encaixa a janela do FiveM do jogador nesta área e a faz acompanhar o fxpilot. */
-export default function GameSlot({ player, client, named, startDisabled, onStart, onNotice }: Props) {
+export default function GameSlot({ player, client, named, startDisabled, onStart, onSelect, onNotice }: Props) {
   const wantKey = player === 1 ? "wantDock" : "wantDock2";
   const [docked, setDocked] = useState(false);
   // O game fica encaixado por padrão; "Show game window" o solta só naquela abertura.
   const [wantDock, setWantDock] = useState(() => localStorage.getItem(wantKey) !== "0");
   const [previewing, setPreviewing] = useState(false);
 
-  // Encaixado, o game ganha os ícones Control e Draw por cima; ao soltá-lo, o backend os esconde.
+  // Encaixado, o game ganha o ícone Control por cima; ao soltá-lo, o backend o esconde.
   useEffect(() => {
     if (docked) openActions(player).catch((e) => onNotice(String(e?.message ?? e), true));
   }, [player, docked, onNotice]);
@@ -57,15 +61,15 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
   useEffect(() => {
     if (!loading) return setPreviewing(false);
     let live = true;
-    const show = async () => {
-      const rect = areaRect();
+    const show = latest(async () => {
+      const rect = live && areaRect();
       const shown = rect ? await previewGame(player, rect).catch(() => false) : false;
       if (live) setPreviewing(shown);
-    };
-    void show();
-    const observer = new ResizeObserver(() => void show());
+    });
+    show();
+    const observer = new ResizeObserver(show);
     observer.observe(areaRef.current!);
-    const off = getCurrentWindow().onMoved(() => void show());
+    const off = getCurrentWindow().onMoved(show);
     const watch = setInterval(show, 500);
     return () => {
       live = false;
@@ -87,22 +91,22 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
 
   useEffect(() => {
     if (!docked) return;
-    // Arrastar a janela gera dezenas de eventos por segundo: junta tudo em no máximo um encaixe por quadro.
-    let frame = 0;
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), void place().catch(() => {})));
-    };
+    let live = true;
+    // Sem folga mínima: ao arrastar a janela do fxpilot, a do game vai junto.
+    const schedule = latest(() => (live ? place() : undefined), 0);
     const observer = new ResizeObserver(schedule);
     observer.observe(areaRef.current!);
+    window.addEventListener("resize", schedule);
     const win = getCurrentWindow();
     const off = [win.onMoved(schedule), win.onResized(schedule)];
     // O FiveM mexe na própria janela ao trocar o modo de vídeo; conferir a cada segundo traz o game de volta ao palco.
     // Quando nada mudou, o encaixe só compara a posição e não toca na janela.
     const watch = setInterval(schedule, 1000);
     return () => {
+      live = false;
       clearInterval(watch);
-      cancelAnimationFrame(frame);
       observer.disconnect();
+      window.removeEventListener("resize", schedule);
       off.forEach((p) => p.then((f) => f()));
     };
   }, [docked, place]);
@@ -127,14 +131,27 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
   };
 
   return (
-    <section className="slot" aria-label={`Player ${player}`} data-docked={docked || previewing ? "" : undefined}>
+    <section className="slot" aria-label={`Player ${player}`} data-player={player} data-docked={docked || previewing ? "" : undefined} onPointerDown={() => onSelect(player)}>
       {(named || previewing) && (
-        <header className="slot-bar">
-          <span className="slot-name">{named ? `Player ${player}` : "Loading"}</span>
+        <header className="bar">
+          {named && (
+            <span className="slot-name" title={`Player ${player}`}>
+              <Icon name="player" />
+              {player}
+            </span>
+          )}
           {previewing && (
-            <button className="link" onClick={release} title="Moves FiveM back to its own window so you can use its menu">
-              Show game window
-            </button>
+            <>
+              <span className="sim-loading">
+                <span className="spinner" />
+                Loading…
+              </span>
+              <span className="sim-tools">
+                <Tool label="Show game window" hint="moves FiveM back to its own window so you can use its menu" onClick={release}>
+                  <Icon name="detach" />
+                </Tool>
+              </span>
+            </>
           )}
         </header>
       )}

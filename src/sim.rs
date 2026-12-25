@@ -4,11 +4,11 @@
 use crate::bridge::{Bridge, FILES};
 use crate::config::Config;
 use crate::players::Player;
-use crate::proc::NoWindow;
+use crate::proc::{NoWindow, tie};
 use crate::supervisor::port_open;
 use anyhow::{Context, Result, bail};
 use rmcp::schemars::{self, JsonSchema};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -26,13 +26,14 @@ static PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sim.pack"));
 const START: Duration = Duration::from_secs(280);
 
 /// Onde a tool age.
-#[derive(Deserialize, JsonSchema, Default, Clone, Copy, PartialEq, Debug)]
+#[derive(Deserialize, Serialize, JsonSchema, Default, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Env {
     /// O FiveM, o FXServer e o banco de verdade.
     Game,
-    /// O simulador, sem abrir o jogo.
+    /// O emulador, sem abrir o jogo.
     #[default]
+    #[serde(alias = "emulator")]
     Sim,
 }
 
@@ -56,10 +57,22 @@ fn unpack(mut pack: &[u8]) -> Vec<(&str, &[u8])> {
     files
 }
 
+/// O script do simulador. Num build de debug, o que está montado no repositório: mudá-lo não recompila o fxpilot.
+fn script() -> Result<PathBuf> {
+    if cfg!(debug_assertions) {
+        let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("sim/dist/fxpilot-sim.js");
+        if !built.is_file() {
+            bail!("o emulador ainda não foi montado: rode `node sim/build.mjs`");
+        }
+        return Ok(built);
+    }
+    extract(&crate::agents::home_dir().context("sem USERPROFILE nem HOME")?)
+}
+
 /// Extrai o simulador para `~/.fxpilot/sim/<hash>` (uma vez por versão) e devolve o script dele.
 fn extract(home: &Path) -> Result<PathBuf> {
     if PACK.is_empty() {
-        bail!("este fxpilot foi compilado sem o simulador: rode `node sim/build.mjs` e compile de novo");
+        bail!("este fxpilot foi compilado sem o emulador: rode `node sim/build.mjs` e compile de novo");
     }
     let hash: String = Sha256::digest(PACK).iter().take(8).map(|b| format!("{b:02x}")).collect();
     let root = home.join(".fxpilot").join("sim");
@@ -74,7 +87,7 @@ fn extract(home: &Path) -> Result<PathBuf> {
         if let Err(e) = std::fs::rename(&partial, &dir) {
             let _ = std::fs::remove_dir_all(&partial);
             if !dir.is_dir() {
-                return Err(e).with_context(|| format!("não extraí o simulador em {}", dir.display()));
+                return Err(e).with_context(|| format!("não extraí o emulador em {}", dir.display()));
             }
         }
         // As versões anteriores não servem mais; um fxpilot que ainda as use extrai de novo.
@@ -100,6 +113,13 @@ impl Simulator {
     }
 
     pub async fn status(&self) -> Value {
+        let mut status = self.running().await;
+        // Quantos players cabem: a janela oferece criar outro até este número.
+        status["max_players"] = Player::ALL.len().into();
+        status
+    }
+
+    async fn running(&self) -> Value {
         if !port_open(&self.cfg.sim.listen).await {
             return json!({ "running": false });
         }
@@ -125,15 +145,21 @@ impl Simulator {
         self.bridge()?.sim("view", &json!({ "player": player.number(), "view": view })).await
     }
 
-    pub async fn connect(&self, player: Player) -> Result<Value> {
-        self.bridge()?.sim("connect", &json!({ "player": player.number() })).await
+    /// O relatório de desempenho do emulador, o mesmo da tool `perf_check`; com `reset`, zera as medidas depois de ler.
+    pub async fn perf(&self, reset: bool) -> Result<Value> {
+        self.bridge()?.sim("perf", &json!({ "full": true, "reset": reset })).await
+    }
+
+    /// `new_account`: sem a conta e os personagens que o player de teste já tinha.
+    pub async fn connect(&self, player: Player, new_account: bool) -> Result<Value> {
+        self.bridge()?.sim("connect", &json!({ "player": player.number(), "new_account": new_account })).await
     }
 
     pub async fn disconnect(&self, player: Player) -> Result<Value> {
         self.bridge()?.sim("disconnect", &json!({ "player": player.number() })).await
     }
 
-    fn settings(&self, seed: &Seed) -> Result<Value> {
+    fn settings(&self, seed: &Seed, joining: Option<Player>) -> Result<Value> {
         let cfg = &self.cfg;
         let bridge: Map<String, Value> = FILES.iter().map(|(name, text)| (name.to_string(), json!(text))).collect();
         Ok(json!({
@@ -144,25 +170,30 @@ impl Simulator {
             "http": cfg.sim.http,
             "seed": seed.path,
             "seedProblem": seed.problem,
+            "createTables": cfg.sim.create_tables,
+            "identifiers": cfg.identifiers(),
             "map": cfg.sim.map,
             "bridge": bridge,
             "token": cfg.token()?,
             "listen": cfg.sim.listen,
-            "devtools": Player::ALL.map(|p| cfg.sim_port(p)),
-            // A janela em que a interface mostra o player; sem o fxpilot-ui, um navegador sem janela.
+            "devtools": cfg.sim_devtools_port(),
+            "players": Player::ALL.len(),
+            // A janela em que a interface mostra o player. No Windows, sem ela, só o navegador que a config apontar.
             "app": if cfg!(windows) { crate::ui::find(cfg).ok() } else { None },
             "browser": cfg.sim.browser,
             "daemon": cfg.daemon.listen,
             "work": cfg.dir.join(".sim"),
+            "joining": joining.map(Player::number),
         }))
     }
 
-    pub async fn start(&self, seed: Seed) -> Result<String> {
+    /// `joining`: quem vai entrar assim que ele subir; a janela dele já vai abrindo.
+    pub async fn start(&self, seed: Seed, joining: Option<Player>) -> Result<String> {
         let mut guard = self.child.lock().await;
         if port_open(&self.cfg.sim.listen).await {
-            return Ok("o simulador já estava rodando".into());
+            return Ok("o emulador já estava rodando".into());
         }
-        let script = extract(&crate::agents::home_dir().context("sem USERPROFILE nem HOME")?)?;
+        let script = script()?;
         std::fs::create_dir_all(self.cfg.dir.join("logs"))?;
         let errors = std::fs::File::create(self.cfg.dir.join("logs/sim.log"))?;
         let mut child = Command::new(&self.cfg.sim.node)
@@ -176,10 +207,9 @@ impl Simulator {
             .kill_on_drop(true)
             .no_window()
             .spawn()
-            .with_context(|| {
-                format!("não rodei {}: o simulador precisa do Node 22 ou mais novo (sim.node)", self.cfg.sim.node.display())
-            })?;
-        child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings(&seed)?).as_bytes()).await?;
+            .with_context(|| format!("não rodei {}: o emulador precisa do Node 22 ou mais novo (sim.node)", self.cfg.sim.node.display()))?;
+        tie(&child);
+        child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings(&seed, joining)?).as_bytes()).await?;
         let mut line = String::new();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let read = timeout(START, out.read_line(&mut line)).await;
@@ -188,21 +218,21 @@ impl Simulator {
             let log = std::fs::read_to_string(self.cfg.dir.join("logs/sim.log")).unwrap_or_default();
             let tail: Vec<&str> = log.trim().lines().rev().take(12).collect();
             bail!(
-                "o simulador não subiu{}: {}",
+                "o emulador não subiu{}: {}",
                 if read.is_err() { format!(" em {} s", START.as_secs()) } else { String::new() },
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
             );
         };
         *guard = Some(child);
-        let database = seed.problem.map(|p| format!("; banco simulado vazio: {p}")).unwrap_or_default();
-        Ok(format!("simulador iniciado: {} resources em {} ms{database}", ready["resources"], ready["ms"]))
+        let database = seed.problem.map(|p| format!("; banco emulado vazio: {p}")).unwrap_or_default();
+        Ok(format!("emulador iniciado: {} resources em {} ms{database}", ready["resources"], ready["ms"]))
     }
 
     pub async fn stop(&self) -> Result<&'static str> {
         let mut guard = self.child.lock().await;
         if !port_open(&self.cfg.sim.listen).await {
             *guard = None;
-            return Ok("o simulador já estava parado");
+            return Ok("o emulador já estava parado");
         }
         let asked = self.bridge()?.sim("shutdown", &json!({})).await;
         match guard.take() {
@@ -214,7 +244,7 @@ impl Simulator {
             // Deixado por um daemon anterior: só ele mesmo pode sair.
             None => drop(asked?),
         }
-        Ok("simulador parado")
+        Ok("emulador parado")
     }
 }
 
@@ -239,6 +269,6 @@ mod tests {
     fn env_padrao_e_o_simulador() {
         assert_eq!(serde_json::from_value::<Env>(json!("game")).unwrap(), Env::Game);
         assert_eq!(Env::default(), Env::Sim);
-        assert!(serde_json::from_value::<Env>(json!("simulado")).is_err());
+        assert!(serde_json::from_value::<Env>(json!("emulado")).is_err());
     }
 }

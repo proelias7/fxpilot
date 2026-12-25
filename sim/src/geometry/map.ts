@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 import { readYbn, readYdr } from './bounds.ts'
-import { closestPoint, facingOf, heightAt, type Hit, normalOf, Piece, rayTriangle, WALKABLE } from './collision.ts'
+import { closestPoint, type Extent, extentOf, facingOf, heightAt, type Hit, normalOf, Piece, rayTriangle, WALKABLE } from './collision.ts'
 import { joaat, type MapEntity, readYmap } from './meta.ts'
 import { apply, fromQuaternion, Rsc, type Transform, UnreadableResource, type Vec3 } from './rsc.ts'
 
@@ -10,11 +10,9 @@ import { apply, fromQuaternion, Rsc, type Transform, UnreadableResource, type Ve
 const BODY_RADIUS = 0.3
 const BODY = [0.65, 1.1, 1.55]
 /** O que o ped sobe sem pular, e quanto pode descer num passo sem cair. */
-const STEP = 0.55
+export const STEP = 0.55
 /** Da origem do ped até a sola do pé. */
 export const PED_HEIGHT = 1
-/** Modelos com mais bytes que isto são quase só textura e malha; a colisão embutida deles não compensa a leitura. */
-const MAX_MODEL = 32 * 1024 * 1024
 
 export interface MapFile {
   /** Caminho do arquivo a partir da pasta de resources. */
@@ -30,6 +28,28 @@ export interface MapReport {
   readonly unreadable: Readonly<Record<string, readonly string[]>>
   readonly triangles: number
   readonly ms: number
+}
+
+/** Um pedaço de colisão: de que arquivo sai e onde fica. */
+interface Source extends Extent {
+  readonly file: string
+  /** A colisão está dentro de um modelo (.ydr), e não num .ybn. */
+  readonly model: boolean
+  readonly transform: Transform | undefined
+}
+
+/** Um lugar em volta do qual nada se sabe. */
+interface Blind {
+  readonly x: number
+  readonly y: number
+  readonly radius: number
+}
+
+/** O que se sabe dos mapas depois de os ler todos, sem os triângulos: passa de uma thread à outra. */
+export interface MapIndex {
+  readonly sources: readonly Source[]
+  readonly blind: readonly Blind[]
+  readonly report: MapReport
 }
 
 /** Fatia do mapa para desenhar a planta: paredes cortadas na altura do peito e o chão que aparece dela. */
@@ -66,15 +86,88 @@ const MAX_AIR = 10
 /** Até onde se procura parede e teto em volta de uma coordenada. */
 const SIGHT = 60
 
+/** Quanto de colisão fica na memória, em bytes, e por quantos ms o que alguém usou não sai mesmo acima disso. */
+const [ROOM, KEPT] = [32 * 1024 * 1024, 10_000]
+
 /** Distância máxima de um caminho a pé, em metros. */
 const MAX_PATH = 2000
+
+/** Lê os mapas das pastas de resources dadas (nome e caminho no disco). */
+export function indexMap(resources: readonly { name: string; path: string }[], root: string): MapIndex {
+  const started = performance.now()
+  const sources: Source[] = []
+  const blind: Blind[] = []
+  const files: MapFile[] = []
+  const unreadable: Record<string, string[]> = {}
+  const bounds = new Map<number, Asset>()
+  const models = new Map<number, Asset>()
+  const entities: MapEntity[] = []
+  const seen = new Set<number>()
+  const attempt = (asset: Asset, read: () => void) => {
+    try {
+      read()
+      seen.add(joaat(asset.name))
+    } catch (error) {
+      // Um arquivo fora do padrão não derruba os outros.
+      const reason = error instanceof UnreadableResource ? error.message : 'formato inesperado'
+      ;(unreadable[reason] ??= []).push(asset.path)
+    }
+  }
+  for (const resource of resources) {
+    for (const asset of streamed(resource, root)) {
+      const name = joaat(asset.name)
+      if (asset.extension === 'ybn') bounds.set(name, asset)
+      else if (asset.extension === 'ydr') models.set(name, asset)
+      else attempt(asset, () => entities.push(...readYmap(new Rsc(readFileSync(asset.file)))))
+    }
+  }
+  const place = (asset: Asset, transforms: readonly (Transform | undefined)[]) =>
+    attempt(asset, () => {
+      const { file } = asset
+      const model = asset.extension === 'ydr'
+      const local = trianglesOf({ file, model, transform: undefined })
+      if (local.length === 0) return
+      for (const transform of transforms) sources.push({ file, model, transform, ...extentOf(transform === undefined ? local : moved(local, transform)) })
+      files.push({ path: asset.path, resource: asset.resource, pieces: transforms.length, triangles: local.length / 9 })
+    })
+  const placed = new Map<number, MapEntity[]>()
+  for (const entity of entities) {
+    const list = placed.get(entity.archetype)
+    if (list === undefined) placed.set(entity.archetype, [entity])
+    else list.push(entity)
+  }
+  // O .ybn de um interior fica onde o .ymap o põe; os outros já estão em coordenadas do mundo.
+  for (const [name, asset] of bounds) {
+    const interiors = placed.get(name)?.filter((entity) => entity.mlo) ?? []
+    place(asset, interiors.length > 0 ? interiors.map(transformOf) : [undefined])
+  }
+  // Peças soltas de um .ymap têm a colisão dentro do próprio modelo.
+  for (const [name, asset] of models) {
+    const uses = placed.get(name)?.filter((entity) => !entity.mlo) ?? []
+    if (uses.length > 0 && !bounds.has(name)) place(asset, uses.map(transformOf))
+  }
+  for (const { archetype, mlo, position } of entities) {
+    // Um objeto que não veio nas resources é do jogo base; um interior sem colisão é sempre um buraco.
+    if (seen.has(archetype) || !(mlo || models.has(archetype))) continue
+    blind.push({ x: position[0], y: position[1], radius: mlo ? 40 : 4 })
+  }
+  const triangles = sources.reduce((sum, { count }) => sum + count, 0)
+  return { sources, blind, report: { files, unreadable, triangles, ms: Math.round(performance.now() - started) } }
+}
+
+/** Os triângulos de um pedaço, lidos do arquivo e postos no lugar. */
+function trianglesOf({ file, model, transform }: Pick<Source, 'file' | 'model' | 'transform'>): Float32Array {
+  const read = model ? readYdr : readYbn
+  const local = collect((emit) => read(readFileSync(file), emit))
+  return transform === undefined ? local : moved(local, transform)
+}
 
 /** O mapa que as resources trazem na pasta stream: colisão, chão e linha de visão. O mapa base do GTA não faz parte. */
 export class GameMap {
   readonly #pieces: Piece[] = []
   #plan: { readonly key: string; readonly plan: Plan } | undefined
   /** Onde há um mapa que não deu para ler, e o raio em volta em que nada se sabe. */
-  readonly #blind: { readonly x: number; readonly y: number; readonly radius: number }[] = []
+  readonly #blind: Blind[] = []
   report: MapReport = { files: [], unreadable: {}, triangles: 0, ms: 0 }
 
   get empty(): boolean {
@@ -86,79 +179,51 @@ export class GameMap {
     return Object.fromEntries(Object.entries(this.report.unreadable).map(([reason, files]) => [reason, files.length]))
   }
 
-  get pieces(): readonly Piece[] {
-    return this.#pieces
+  /** `read` lê os mesmos triângulos de novo: eles não ficam na memória. */
+  add(triangles: Float32Array, read = () => triangles): void {
+    if (triangles.length > 0) this.#pieces.push(new Piece(extentOf(triangles), read))
   }
 
-  add(triangles: Float32Array): void {
-    if (triangles.length > 0) this.#pieces.push(new Piece(triangles))
-  }
-
-  /** Lê os mapas das pastas de resources dadas (nome e caminho no disco). */
-  static load(resources: readonly { name: string; path: string }[], root: string): GameMap {
-    const started = performance.now()
-    const map = new GameMap()
-    const files: MapFile[] = []
-    const unreadable: Record<string, string[]> = {}
-    const bounds = new Map<number, Asset>()
-    const models = new Map<number, Asset>()
-    const entities: MapEntity[] = []
-    const seen = new Set<number>()
-    const attempt = (asset: Asset, read: () => void) => {
-      try {
-        read()
-        seen.add(joaat(asset.name))
-      } catch (error) {
-        // Um arquivo fora do padrão não derruba os outros.
-        const reason = error instanceof UnreadableResource ? error.message : 'formato inesperado'
-        ;(unreadable[reason] ??= []).push(asset.path)
-      }
+  /** Passa a valer o que indexMap leu. */
+  fill({ sources, blind, report }: MapIndex): void {
+    for (const source of sources) {
+      this.#pieces.push(
+        new Piece(source, () => {
+          try {
+            return trianglesOf(source)
+          } catch {
+            // Apagado ou trocado no meio do teste: dali em diante não há nada ali.
+            return new Float32Array()
+          }
+        }),
+      )
     }
-    for (const resource of resources) {
-      for (const asset of streamed(resource, root)) {
-        const name = joaat(asset.name)
-        if (asset.extension === 'ybn') bounds.set(name, asset)
-        else if (asset.extension === 'ydr') models.set(name, asset)
-        else attempt(asset, () => entities.push(...readYmap(new Rsc(readFileSync(asset.file)))))
-      }
-    }
-    const place = (asset: Asset, read: typeof readYbn, transforms: readonly (Transform | undefined)[]) =>
-      attempt(asset, () => {
-        const local = collect((emit) => read(readFileSync(asset.file), emit))
-        for (const transform of transforms) map.add(transform === undefined ? local : moved(local, transform))
-        if (local.length > 0) {
-          files.push({ path: asset.path, resource: asset.resource, pieces: transforms.length, triangles: local.length / 9 })
-        }
-      })
-    const placed = new Map<number, MapEntity[]>()
-    for (const entity of entities) {
-      const list = placed.get(entity.archetype)
-      if (list === undefined) placed.set(entity.archetype, [entity])
-      else list.push(entity)
-    }
-    // O .ybn de um interior fica onde o .ymap o põe; os outros já estão em coordenadas do mundo.
-    for (const [name, asset] of bounds) {
-      const interiors = placed.get(name)?.filter((entity) => entity.mlo) ?? []
-      place(asset, readYbn, interiors.length > 0 ? interiors.map(transformOf) : [undefined])
-    }
-    // Peças soltas de um .ymap têm a colisão dentro do próprio modelo.
-    for (const [name, asset] of models) {
-      const uses = placed.get(name)?.filter((entity) => !entity.mlo) ?? []
-      if (uses.length > 0 && !bounds.has(name)) place(asset, readYdr, uses.map(transformOf))
-    }
-    for (const { archetype, mlo, position } of entities) {
-      // Um objeto que não veio nas resources é do jogo base; um interior sem colisão é sempre um buraco.
-      if (seen.has(archetype) || !(mlo || models.has(archetype))) continue
-      map.#blind.push({ x: position[0], y: position[1], radius: mlo ? 40 : 4 })
-    }
-    const triangles = map.#pieces.reduce((sum, piece) => sum + piece.triangles.length / 9, 0)
-    map.report = { files, unreadable, triangles, ms: Math.round(performance.now() - started) }
-    return map
+    this.#blind.push(...blind)
+    this.report = report
   }
 
   #near(x: number, y: number, radius: number, visit: (t: Float32Array, i: number) => void): void {
-    for (const piece of this.#pieces) {
-      piece.within(x - radius, y - radius, x + radius, y + radius, (i) => visit(piece.triangles, i))
+    for (const piece of this.#pieces) this.#within(piece, x - radius, y - radius, x + radius, y + radius, visit)
+  }
+
+  #within(piece: Piece, minX: number, minY: number, maxX: number, maxY: number, visit: (t: Float32Array, i: number) => void): void {
+    if (!piece.overlaps(minX, minY, maxX, maxY)) return
+    if (piece.bytes === 0) {
+      piece.load()
+      this.#makeRoom()
+    }
+    piece.within(minX, minY, maxX, maxY, visit)
+  }
+
+  /** Tira da memória a colisão de onde ninguém passa há mais tempo. */
+  #makeRoom(): void {
+    const loaded = this.#pieces.filter(({ bytes }) => bytes > 0).sort((a, b) => a.used - b.used)
+    let bytes = loaded.reduce((sum, piece) => sum + piece.bytes, 0)
+    const recent = performance.now() - KEPT
+    for (const piece of loaded) {
+      if (bytes <= ROOM || piece.used > recent) return
+      bytes -= piece.bytes
+      piece.drop()
     }
   }
 
@@ -178,11 +243,10 @@ export class GameMap {
     const d: Vec3 = [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
     let best = 1
     let hit: { t: Float32Array; i: number } | undefined
+    const low = Math.min(from[2], to[2])
+    const high = Math.max(from[2], to[2])
     for (const piece of this.#pieces) {
-      const t = piece.triangles
-      const low = Math.min(from[2], to[2])
-      const high = Math.max(from[2], to[2])
-      const visit = (i: number) => {
+      const visit = (t: Float32Array, i: number) => {
         if (t[i + 2]! < low && t[i + 5]! < low && t[i + 8]! < low) return
         if (t[i + 2]! > high && t[i + 5]! > high && t[i + 8]! > high) return
         const s = rayTriangle(t, i, from, d)
@@ -196,7 +260,7 @@ export class GameMap {
       for (let k = 0; k < pieces && k / pieces <= best; k++) {
         const [x0, y0] = [from[0] + (d[0] * k) / pieces, from[1] + (d[1] * k) / pieces]
         const [x1, y1] = [from[0] + (d[0] * (k + 1)) / pieces, from[1] + (d[1] * (k + 1)) / pieces]
-        piece.within(Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1), visit)
+        this.#within(piece, Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1), visit)
       }
     }
     if (hit === undefined) return undefined

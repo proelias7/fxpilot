@@ -1,18 +1,31 @@
 // Teste de ponta a ponta do simulador pelo MCP do fxpilot. Não precisa de FiveM, FXServer nem MariaDB:
 //   node sim/build.mjs && cargo build && node sim/test/run.mjs [caminho do fxpilot]
-// SIM_BROWSER aponta o navegador, se não for o Edge ou o Chrome instalado.
+// SIM_ONLY=<regex> roda só os testes com esse nome.
+// SIM_BROWSER aponta o navegador, se não for o Chromium instalado ou, no Windows, o Edge.
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createSocket } from 'node:dgram'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { boxYdr } from './ydr.ts'
+import { ytd } from './ytd.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const exe = process.argv[2] ?? join(here, '../../target/debug', process.platform === 'win32' ? 'fxpilot.exe' : 'fxpilot')
 const dir = mkdtempSync(join(tmpdir(), 'fxpilot-sim-'))
 cpSync(join(here, 'server'), join(dir, 'server'), { recursive: true })
+// O recorte do minimapa que um HUD põe no lugar do jogo: aqui, só a metade de cima.
+mkdirSync(join(dir, 'server/resources/[demo]/painel/stream'))
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/recorte.ytd'), ytd('radarmasksm', 64, 32, (_x, y) => (y < 4 ? 255 : 0)))
+// Uma caixa azul de 2 m, com a mesma textura nas seis faces: a máquina em que um script põe a tela.
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/maquina.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0x001f))
+// Uma luz pendurada: a base dela fica bem acima da origem.
+writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/luz.ydr'), boxYdr([-0.3, -0.3, 0.43], [0.3, 0.3, 0.6], 0x001f))
+// No Windows o fxpilot só usa um navegador que a config aponte.
+const browser = process.env.SIM_BROWSER || (process.platform === 'win32' ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : undefined)
 const q = (path) => JSON.stringify(path.replaceAll('\\', '/'))
 writeFileSync(
   join(dir, 'fxpilot.toml'),
@@ -35,7 +48,8 @@ listen = "127.0.0.1:30925"
 listen = "127.0.0.1:30940"
 devtools = "127.0.0.1:13982"
 seed = "base"
-${process.env.SIM_BROWSER ? `browser = ${q(process.env.SIM_BROWSER)}` : ''}
+identifiers = ["license:abc", "steam:110000100000001"]
+${browser ? `browser = ${q(browser)}` : ''}
 `,
 )
 
@@ -57,6 +71,10 @@ LOCK TABLES \`itens\` WRITE;
 set autocommit=0;
 INSERT INTO \`itens\` VALUES (1,'água\\nSET NAMES'),(2,'pão');
 UNLOCK TABLES;
+CREATE TABLE \`contas\` (\`id\` int(11) NOT NULL AUTO_INCREMENT, \`nome\` varchar(50) NOT NULL, \`saldo\` int(11) NOT NULL DEFAULT 0, PRIMARY KEY (\`id\`)) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4;
+INSERT INTO \`contas\` VALUES (1,'Agente',500);
+CREATE TABLE \`characters\` (\`id\` int(11) NOT NULL AUTO_INCREMENT, \`license\` varchar(50) DEFAULT NULL, \`name\` varchar(50) DEFAULT NULL, \`name2\` varchar(50) DEFAULT NULL, \`bank\` int(11) DEFAULT 0, PRIMARY KEY (\`id\`), KEY \`license\` (\`license\`)) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4;
+INSERT INTO \`characters\` VALUES (1,'110000100000001','Ana','Lima',50);
 commit;
 /*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS */;
 /*M!100616 SET NOTE_VERBOSITY=@OLD_NOTE_VERBOSITY */;
@@ -101,10 +119,15 @@ const lua = async (code, more = {}) => (await run({ do: 'lua', code, ...more }))
 const equal = (got, want) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`esperava ${JSON.stringify(want)}, veio ${JSON.stringify(got)}`)
 }
+/** O que nenhum log do fxpilot diz: o nome do motor, nem simulador ou emulador. */
+const BANNED = /fiverunner|simulad|simulator|emulad|emulator|emulated/i
 const saldo = async () => (await call('db_query', { sql: "SELECT saldo FROM contas WHERE nome = 'Agente'" })).rows[0].saldo
 
 let failed = 0
+/** SIM_ONLY=<regex> roda só estes, mais rápido. Um depende do que o outro deixou: escolha também os que ele supõe. */
+const only = process.env.SIM_ONLY && new RegExp(process.env.SIM_ONLY)
 async function test(name, body) {
+  if (only && !only.test(name)) return
   const start = performance.now()
   try {
     await body()
@@ -115,7 +138,13 @@ async function test(name, body) {
   }
 }
 
-await test('navegador que não abre dá erro e não derruba o simulador', async () => {
+await test('com o emulador parado, o erro diz como subi-lo', async () => {
+  for (const [tool, args] of [['game_state'], ['db_query', { sql: 'SELECT 1' }], ['server_command', { command: 'status' }], ['coords_check', { points: [{ x: 0, y: 0, z: 70 }] }]]) {
+    const error = await call(tool, args).then(() => '', (error) => error.message)
+    if (!error.includes('chame game_connect')) throw new Error(`${tool}: ${error}`)
+  }
+})
+await test('navegador que não abre dá erro e não derruba o emulador', async () => {
   await call('env_control', { target: 'sim', action: 'start' })
   const taken = createServer((_request, response) => response.end('[]')).listen(13982, '127.0.0.1')
   await once(taken, 'listening')
@@ -124,7 +153,11 @@ await test('navegador que não abre dá erro e não derruba o simulador', async 
   await new Promise((resolve) => taken.close(resolve))
   equal([error.includes('outro programa'), (await call('env_status')).sim.running], [true, true])
 })
-await test('game_connect sobe o simulador e entra', async () => equal((await call('game_connect')).ok, true))
+await test('game_connect sobe o emulador e entra', async () => equal((await call('game_connect')).ok, true))
+await test('o player emulado é quem a config diz, e inventa só o que falta', async () => {
+  const mine = await lua('GetPlayerIdentifiers(GetPlayers()[1])', { side: 'server' })
+  equal([mine.slice(0, 2), mine.length, mine[3]], [['license:abc', 'steam:110000100000001'], 4, 'ip:127.0.0.1'])
+})
 await test('comando, NUI, evento e banco numa chamada', async () => {
   const { screen } = await run(
     { do: 'command', command: 'painel' },
@@ -141,9 +174,25 @@ await test('snapshot e restore do banco', async () => {
   await call('db_restore', { name: 'antes' })
   equal(await saldo(), 380)
 })
+await test('o restore devolve datas, bytes e números como estavam', async () => {
+  const sql = (sql) => call('db_query', { sql })
+  await sql('CREATE TABLE tipos (id BIGINT PRIMARY KEY, quando DATETIME, em TIMESTAMP NULL, dia DATE, hora TIME, ligado TINYINT(1), bits BIT(1), bytes BLOB, dados JSON, preco DECIMAL(10,2), media DOUBLE, tipo ENUM("a","b"), vazio TEXT)')
+  await sql(`INSERT INTO tipos VALUES (9007199254740993, '2026-12-22 08:42:32', '2026-01-02 03:04:05', '2026-12-24', '13:05:00', 1, b'1', X'00FF80', '{"a":[1,"é"]}', 12.30, 0.1, 'b', NULL)`)
+  const all = 'SELECT CONCAT(id) id, CONCAT(quando) quando, CONCAT(em) em, CONCAT(dia) dia, CONCAT(hora) hora, ligado + 0 ligado, bits + 0 bits, HEX(bytes) bytes, CONCAT(dados) dados, CONCAT(preco) preco, media, tipo, vazio FROM tipos'
+  const { rows: before } = await sql(all)
+  equal([before[0].quando, before[0].bytes, before[0].bits], ['2026-12-22 08:42:32', '00FF80', 1])
+  await call('db_snapshot', { name: 'tipos' })
+  await sql('DELETE FROM tipos')
+  await call('db_restore', { name: 'tipos' })
+  equal((await sql(all)).rows, before)
+})
 await test('o dump do MariaDB entra sem erro', async () => {
   equal((await call('env_status')).sim.start.seedErrors, [])
   equal((await call('db_query', { sql: 'SELECT nome FROM itens ORDER BY id' })).rows, [{ nome: 'água\nSET NAMES' }, { nome: 'pão' }])
+})
+await test('os .sql das resources não rodam por cima da cópia do banco', async () => {
+  equal((await call('db_query', { sql: 'SELECT COUNT(*) AS n FROM contas' })).rows, [{ n: 1 }])
+  equal((await call('logs', { source: 'simulator', contains: '.sql files of the resources did not run' })).lines.length, 1)
 })
 await test('information_schema com mais de 500 colunas', async () => {
   const columns = Array.from({ length: 600 }, (_, i) => `c${i} INT`).join(', ')
@@ -151,10 +200,128 @@ await test('information_schema com mais de 500 colunas', async () => {
   const sql = "SELECT COLUMN_NAME, ORDINAL_POSITION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'larga' AND ORDINAL_POSITION > 599"
   equal((await call('db_query', { sql })).rows, [{ COLUMN_NAME: 'c599', ORDINAL_POSITION: 600 }])
 })
+// Uma tabela do Lua não tem ordem de chaves.
+const sorted = (value) => JSON.parse(JSON.stringify(value), (_key, each) => (each?.constructor === Object ? Object.fromEntries(Object.entries(each).sort()) : each))
+const sql = async (text) => sorted((await call('db_query', { sql: text })).rows)
+const faltando = (code) => lua(`return exports.faltando:${code}`, { side: 'server' })
+const tables = () => call('db_tables')
+const entry = async (name) => (await tables()).missing.find(({ table }) => table === name)
+const fails = async (name, args, part) => {
+  const error = await call(name, args).then(() => 'não falhou', (error) => error.message)
+  if (!error.includes(part)) throw new Error(error)
+}
+const created = async () => (await call('env_status')).sim.start.created.sort()
+await test('na partida, só o que tem definição é criado; o palpite fica pendente', async () => {
+  equal(await created(), ['adiada', 'loja', 'loja_log'])
+  // O .js de uma pasta de interface não fala com o banco.
+  equal(await entry('so_na_interface'), undefined)
+  const before = await entry('skins_timed_grants')
+  equal([before.status, before.origin, before.guess, before.used_by[0].resource, before.used_by[0].file, before.queries.length, 'rows' in before], ['pending', 'guess', true, 'faltando', 'server.lua', 4, false])
+  if (!before.create.includes('`skin_ref` VARCHAR(255)')) throw new Error(before.create)
+  await fails('db_query', { sql: 'SELECT * FROM users' }, "doesn't exist")
+  equal((await call('logs', { source: 'simulator', contains: 'skins_timed_grants' })).lines, [])
+})
+await test('FOREIGN KEY para tabela sem definição sai, sem inventar a referenciada', async () => {
+  const { create, emulator } = await call('db_tables', { table: 'loja_log' })
+  equal([create.includes('FOREIGN'), emulator.origin, emulator.problems, await entry('sem_definicao')], [false, 'sql', undefined, undefined])
+})
+await test('CREATE TABLE de um script que não rodou vale depois da partida', async () => {
+  const adiada = await entry('adiada')
+  equal([adiada.status, adiada.origin, adiada.source, adiada.guess], ['created', 'script', 'faltando/server.lua', false])
+  equal(await faltando('adiada()'), [])
+})
+await test('tabela sem definição é criada por palpite, com os tipos do que o script manda', async () => {
+  equal(await faltando("dar(7, 'abc', 1700000000)"), 1)
+  equal(sorted(await faltando('vencidas(1800000000)')), [{ id: 1, skin_ref: 'abc', uid: 7 }])
+  equal((await call('db_tables', { table: 'skins_timed_grants' })).columns.map(({ name, type }) => [name, type.replace(/\(.*/, '')]), [['id', 'bigint'], ['uid', 'bigint'], ['skin_ref', 'varchar'], ['expires_at', 'bigint']])
+  await faltando('tirar(99)')
+  const after = await entry('skins_timed_grants')
+  equal([after.status, after.origin, after.queries.length], ['created', 'guess', 4])
+  equal(await created(), ['adiada', 'loja', 'loja_log', 'skins_timed_grants'])
+})
+await test('resource em JavaScript: a tabela que falta é criada na consulta', async () => {
+  equal((await entry('do_js')).status, 'pending')
+  equal(sorted(await lua('local p = promise.new() exports.faltando:js(function(rows) p:resolve(rows) end) return Citizen.Await(p)', { side: 'server' })), [{ n: 7, nome: 'a' }])
+  equal([(await entry('do_js')).status, (await entry('do_js')).origin], ['created', 'guess'])
+})
+await test('define aceita uma tabela pendente', async () => {
+  equal((await entry('users')).status, 'pending')
+  const users = await call('db_tables', { define: 'CREATE TABLE users (identifier VARCHAR(60) PRIMARY KEY, money INT)' })
+  equal([users.emulator.origin, (await entry('users')).status], ['agent', 'created'])
+})
+await test('a definição de um .sql vale, sem mudar as tabelas da cópia do banco', async () => {
+  equal(sorted(await faltando('loja()')), [{ dono: 1, item: 'pão', preco: 10 }])
+  const loja = await entry('loja')
+  equal([loja.origin, loja.source, loja.guess, loja.problems], ['sql', 'faltando/sql/01_loja.sql', false, undefined])
+  equal(await sql('SELECT COUNT(*) AS n, MIN(saldo) > 0 AS com_saldo FROM contas'), [{ com_saldo: 1, n: 1 }])
+})
+await test('nome montado em pedaços é criado quando a consulta falha', async () => {
+  equal(await entry('montada'), undefined)
+  equal(await faltando('montada()'), [])
+  equal((await entry('montada')).origin, 'guess')
+})
+await test('o script que cria a própria tabela é quem a cria', async () => {
+  equal(await sql('SELECT n FROM propria'), [{ n: 'inicial' }])
+  equal(await entry('propria'), undefined)
+})
+await test('coluna nova numa query posterior entra no palpite', async () => {
+  equal(await faltando("apelido('zé')"), 'zé')
+  // O id pedido depois de já haver linhas: elas são numeradas.
+  equal(await faltando('semid()'), 'y')
+})
+await test('consulta do agente a tabela que falta continua dando erro', async () => {
+  await fails('db_query', { sql: 'SELECT * FROM nao_existe' }, "doesn't exist")
+  equal(await entry('nao_existe'), undefined)
+})
+await test('define troca a estrutura, guarda as linhas e não toca na cópia do banco', async () => {
+  const define = 'CREATE TABLE skins_timed_grants (id BIGINT AUTO_INCREMENT PRIMARY KEY, uid BIGINT, skin_ref VARCHAR(64), expires_at BIGINT, nota VARCHAR(10) DEFAULT "ok")'
+  const changed = await call('db_tables', { define })
+  equal([changed.rows, changed.emulator.origin, changed.emulator.guess], [1, 'agent', false])
+  equal(await sql('SELECT uid, skin_ref, nota FROM skins_timed_grants'), [{ nota: 'ok', skin_ref: 'abc', uid: 7 }])
+  await fails('db_tables', { define: 'CREATE TABLE skins_timed_grants (uid BIGINT, UNIQUE KEY (nada))' }, 'nada')
+  await fails('db_tables', { define: 'CREATE TABLE skins_timed_grants (skin_ref INT)' }, 'abc')
+  equal(await sql('SELECT uid, skin_ref, nota FROM skins_timed_grants'), [{ nota: 'ok', skin_ref: 'abc', uid: 7 }])
+  await fails('db_tables', { define: 'CREATE TABLE contas (id INT)' }, 'db_query')
+  equal(await sql('SELECT COUNT(*) AS n FROM contas'), [{ n: 1 }])
+})
+await test('tabela que falta numa transação: falha inteira, e a próxima funciona', async () => {
+  equal(await faltando('transacao()'), false)
+  equal(await sql('SELECT COUNT(*) AS n FROM skins_timed_grants WHERE uid = 99'), [{ n: 0 }])
+  equal(await faltando('transacao()'), true)
+  equal(await sql('SELECT n FROM emtransacao'), [{ n: 5 }])
+})
+await test('com o .sql escrito e um restart, a tabela de palpite vazia é refeita', async () => {
+  equal(await faltando('palpite()'), [])
+  equal((await entry('so_palpite')).origin, 'guess')
+  writeFileSync(join(dir, 'server/resources/[demo]/faltando/sql/04_palpite.sql'), 'CREATE TABLE so_palpite (chave VARCHAR(10) PRIMARY KEY, valor INT);\n')
+  await call('server_command', { command: 'restart faltando' })
+  const remade = await entry('so_palpite')
+  equal([remade.origin, remade.source, remade.guess], ['sql', 'faltando/sql/04_palpite.sql', false])
+})
+await test('tabela apagada some da lista e volta quando o script a usa', async () => {
+  await call('db_query', { sql: 'DROP TABLE montada' })
+  equal(await entry('montada'), undefined)
+  equal(await faltando('montada()'), [])
+  equal((await entry('montada')).status, 'created')
+})
+await test('o console do servidor diz o que foi criado', async () => {
+  const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
+  const server = (await (await fetch('http://127.0.0.1:30925/logs/server?env=sim&raw=1', { headers })).json()).lines
+  const notes = (await call('logs', { source: 'simulator', contains: 'skins_timed_grants', limit: 100 })).lines
+  const told = ['skins_timed_grants', 'não existe no banco real', 'faltando', 'O banco real não foi alterado']
+  for (const lines of [server, notes]) {
+    if (!lines.some((line) => told.every((part) => line.includes(part)))) throw new Error(JSON.stringify(lines.slice(-20)))
+  }
+})
 await test('GetFrameTime anda', async () => equal(await lua('Wait(0) local t = GetFrameTime() return t > 0 and t <= 0.1'), true))
 await test('Escape chega à NUI com foco', async () => {
   await run({ do: 'nui_key', key: 'Escape' }, { do: 'sleep', ms: 100 })
   equal(await lua('return IsNuiFocused()'), false)
+})
+await test('uma tabela que o JSON não carrega volta mesmo assim', async () => {
+  for (const side of ['client', 'server']) {
+    equal(await lua("return { 'x', a = 1, [7] = { 'y', 'z' }, fim = math.huge }", { side }), { 1: 'x', 7: ['y', 'z'], a: 1, fim: 'inf' })
+  }
 })
 await test('controles chegam a IsControlJustPressed', async () => {
   await run({ do: 'controls', controls: [{ id: 38, value: 1 }], ms: 100 })
@@ -164,7 +331,20 @@ await test('floats chegam inteiros às natives de andar e de raio', async () => 
   await run({ do: 'lua', code: 'SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0)' }, { do: 'go_to', x: 10, y: -10.5, z: 30 })
   const { y } = (await call('game_state')).coords
   if (Math.abs(y + 10.5) > 1.3) throw new Error(`parou em y = ${y}`)
-  equal(await lua('local _, z = GetGroundZFor_3dCoord(1.5, 2.5, 33.25, false) return z'), 33.25)
+})
+await test('sem mapa, o chão é o de quem está em pé ali', async () => {
+  const ground = (x, z, before = '') => lua(`${before} local found, z = GetGroundZFor_3dCoord(${x}, 12.5, ${z}, false) return { found, z }`)
+  const put = (z) => lua(`SetEntityCoords(PlayerPedId(), 10.0, 10.0, ${z}) return GetEntityCoords(PlayerPedId()).z`)
+  equal(await put('30.0'), 30)
+  equal(await ground('11.5', '40.0'), [1, 29])
+  equal(await ground('200.0', '33.25'), [1, 33.25])
+  equal(await ground('5000.0', '33.25'), [false, 0])
+  equal(await ground('5000.0', '120.0', 'RequestCollisionAtCoord(5000.0, 12.5, 20.5)'), [1, 20.5])
+  // Com os pés no chão, ou na altura de quem está em pé nele: nenhum dos dois o tira do lugar.
+  equal(await put('29.0'), 30)
+  equal(await put('30.0'), 30)
+  equal(await put('80.0'), 80)
+  equal(await lua('SetEntityCoords(PlayerPedId(), 10.0, 10.0, 30.0) RequestModel(`a_m_y_business_01`) while not HasModelLoaded(`a_m_y_business_01`) do Wait(0) end local p = CreatePed(4, `a_m_y_business_01`, 12.0, 10.0, 29.0, 0.0, false, false) local z = GetEntityCoords(p).z DeleteEntity(p) return z'), 30)
 })
 await test('um minuto de Wait passa em menos de 5 s', async () => {
   const start = performance.now()
@@ -181,6 +361,9 @@ await test('@Lib/Util.lua acha lib/util.lua', async () => equal(await lua('retur
 await test('player 2 entra com o próprio log e a própria NUI', async () => {
   equal((await call('game_connect', { player: 2 })).ok, true)
   equal(await lua('return #GetActivePlayers()'), 2)
+  // É outra conta: nada do que identifica o player 1.
+  const [one, two] = await lua('(function() local all = {} for _, id in ipairs(GetPlayers()) do all[#all + 1] = GetPlayerIdentifiers(id) end return all end)()', { side: 'server' })
+  equal([two.length, two.filter((id) => one.includes(id))], [4, ['ip:127.0.0.1']])
 })
 await test('capturas em JPEG', async () => {
   for (const tool of ['game_screenshot', 'nui_screenshot']) equal((await call(tool)).mimeType, 'image/jpeg')
@@ -193,9 +376,9 @@ const api = (path, body) =>
     body: body && JSON.stringify(body),
   })
 /** A página de um player pelo DevTools, como o Windows a entrega a quem usa a janela: mouse e teclado de verdade. */
-async function open(port = 13982) {
-  const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
-  const socket = new WebSocket(pages.find(({ type }) => type === 'page').webSocketDebuggerUrl)
+async function open(player = 1) {
+  const pages = await (await fetch('http://127.0.0.1:13982/json')).json()
+  const socket = new WebSocket(pages.find(({ url }) => url === `https://cfx-nui-game/ui/root.html?player=${player}`).webSocketDebuggerUrl)
   await once(socket, 'open')
   const calls = new Map()
   let id = 0
@@ -230,8 +413,8 @@ async function open(port = 13982) {
       await mouse('mouseReleased', to)
     },
     async press(key, code, keyCode, types = ['keyDown', 'keyUp']) {
-      const text = key.length === 1 ? { text: key } : {}
-      for (const type of types) await call('Input.dispatchKeyEvent', { type: type === 'keyDown' && key.length > 1 ? 'rawKeyDown' : type, key, code, windowsVirtualKeyCode: keyCode, ...(type === 'keyDown' ? text : {}) })
+      const text = key === 'Enter' ? { text: '\r' } : key.length === 1 ? { text: key } : undefined
+      for (const type of types) await call('Input.dispatchKeyEvent', { type: type === 'keyDown' && !text ? 'rawKeyDown' : type, key, code, windowsVirtualKeyCode: keyCode, ...(type === 'keyDown' ? text : {}) })
     },
   }
 }
@@ -283,6 +466,13 @@ await test('numa janela pequena, clique, digitação, controle, lista, rolagem e
   // O clique do agente também cai no lugar certo.
   await call('nui_click', { resource: 'controles', selector: '#nome' })
   equal(await ask('document.activeElement.id'), 'nome')
+  // Também com uma tela no mundo (CreateDui), que vem antes das interfaces na página e não encolhe com elas.
+  await ask('document.activeElement.blur()')
+  await lua("_G.Antes = CreateDui('nui://controles/web/tela.html', 256, 128) Wait(300)")
+  equal(await page.evaluate("document.querySelector('iframe').className"), 'dui')
+  await call('nui_click', { resource: 'controles', selector: '#nome' })
+  equal(await ask('document.activeElement.id'), 'nome')
+  await lua('DestroyDui(_G.Antes)')
   // Um personagem que o script escondeu continua em cena, translúcido.
   const { scene } = await page.world()
   equal([scene.game, scene.actors[0].self, scene.actors[0].hidden], [false, true, true])
@@ -290,6 +480,32 @@ await test('numa janela pequena, clique, digitação, controle, lista, rolagem e
   await pause(300)
   equal([await focus(), (await page.world()).scene.game], [false, true])
   await page.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
+})
+await test('sem ninguém olhando, as NUIs desenham a metade dos quadros e os scripts seguem', async () => {
+  /** Quadros de uma NUI em meio segundo; o pedido cancelado não conta. */
+  const frames = () =>
+    call('nui_eval', {
+      resource: 'painel',
+      code: `new Promise((done) => {
+        let count = 0
+        let id
+        const step = () => { count++; id = requestAnimationFrame(step); cancelAnimationFrame(requestAnimationFrame(() => (count += 1000))) }
+        step()
+        setTimeout(() => { cancelAnimationFrame(id); done(count) }, 500)
+      })`,
+    })
+  const between = async (min, max) => {
+    const count = await frames()
+    if (count < min || count > max) throw new Error(`${count} quadros em meio segundo`)
+  }
+  await between(8, 17)
+  await lua('Turns = 0 CreateThread(function() while Turns < 1000 do Turns = Turns + 1 Wait(0) end end)')
+  await pause(300)
+  if ((await lua('return Turns')) < 15) throw new Error('os scripts pararam')
+  await api('/sim/screen?player=1')
+  await between(20, 33)
+  // De quem é a tela: dá a cor dele ao console do F8.
+  equal(await page.evaluate('document.body.dataset.player'), '1')
 })
 await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
   const look = async () => (await api('/sim/screen?player=1')).json()
@@ -345,6 +561,46 @@ await test('segurar W anda para onde a câmera olha, e soltar para', async () =>
   await api('/sim/view?player=1', { follow: true })
   await pause(300)
 })
+await test('ESC abre o mapa da cidade e volta, e os scripts mandam no menu de pausa', async () => {
+  const paused = async () => [await lua('return IsPauseMenuActive() == true or IsPauseMenuActive() == 1'), (await page.world()).paused]
+  const esc = async () => {
+    await page.press('Escape', 'Escape', 27)
+    await pause(200)
+    return paused()
+  }
+  const look = async () => (await (await api('/sim/screen?player=1')).json()).view.follow
+  equal(await paused(), [false, false])
+  equal([await esc(), await look()], [[true, true], false])
+  // Com o menu aberto o player não anda.
+  const { x, y } = await page.world()
+  await page.press('w', 'KeyW', 87, ['keyDown'])
+  await pause(300)
+  await page.press('w', 'KeyW', 87, ['keyUp'])
+  const after = await page.world()
+  equal([after.x, after.y], [x, y])
+  // Um clique no mapa marca o destino, e outro nele o tira.
+  await page.click([600, 300])
+  await pause(200)
+  const [there, wx, wy] = await lua('local at = GetBlipInfoIdCoord(GetFirstBlipInfoId(8)) return { IsWaypointActive(), at.x, at.y }')
+  if (!there || wx >= x || wy <= y) throw new Error(`o destino foi para ${wx}, ${wy}, e o player está em ${x}, ${y}`)
+  await page.click([600, 300])
+  await pause(200)
+  equal(await lua('return IsWaypointActive()'), false)
+  equal([await esc(), await look()], [[false, false], true])
+  // Um script que desabilita o controle, ou fecha o menu a cada frame, não o deixa abrir.
+  for (const block of ['DisableControlAction(0, 200, true)', 'SetPauseMenuActive(false)']) {
+    await lua(`Block = true CreateThread(function() while Block do ${block} Wait(0) end end)`)
+    equal(await esc(), [false, false])
+    await lua('Block = false')
+  }
+  await lua("ActivateFrontendMenu('FE_MENU_VERSION_MP_PAUSE', false, -1)")
+  equal(await paused(), [true, true])
+  await lua('SetFrontendActive(false)')
+  equal(await paused(), [false, false])
+  // O ESC do agente sem interface aberta não abre o menu.
+  equal('note' in (await call('nui_key', { key: 'Escape' })), true)
+  equal(await paused(), [false, false])
+})
 await test('a tecla à esquerda do 1 roda o que o servidor pôs na OEM_3', async () => {
   await lua("RegisterCommand('mochila', function() aberta = true end, false) RegisterKeyMapping('mochila', 'Mochila', 'keyboard', 'OEM_3')")
   await page.press("'", 'Backquote', 192)
@@ -373,7 +629,8 @@ await test('a planta traz veículos no tamanho deles e o que os scripts desenham
   equal([car.model, car.heading, car.box], ['adder', 90, [-1.07, -2.21, -0.6, 1.07, 2.29, 0.63]])
   const [marker] = world.drawn.markers
   equal([world.drawn.markers.length, marker.type, marker.w, marker.color], [1, 1, 1.5, [247, 129, 53, 180]])
-  equal([world.drawn.labels[0].text, world.drawn.help], ['Garagem', 'Pressione [E]'])
+  const [label] = world.drawn.hud
+  equal([label.text, label.parts, label.at.map(Math.round), world.drawn.help], ['Garagem', [['Garagem', [114, 204, 114]]], [world.x, world.y + 2, world.z].map(Math.round), 'Pressione [E]'])
   // Pela câmera do jogo o player fica no meio, um pouco abaixo dele.
   const [on, x, y] = await lua('SetGameplayCamRelativeHeading(0.0) local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }')
   equal([on, Math.round(x * 100), y > 0.5 && y < 0.7], [1, 50, true])
@@ -381,11 +638,167 @@ await test('a planta traz veículos no tamanho deles e o que os scripts desenham
   // Quem já tem as paredes daqui não as recebe de novo.
   equal([!!world.plan, 'plan' in (await page.evaluate(`fetch('world.json?known=${world.plan.at.join()}').then((r) => r.json())`))], [true, false])
 })
+await test('sprites, markers com textura e textos chegam à tela como o script pediu', async () => {
+  const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
+  const [size, width, loaded] = await lua(`
+    local p = GetEntityCoords(PlayerPedId())
+    local dict = CreateRuntimeTxd('Desenhos')
+    CreateRuntimeTextureFromImage(dict, 'ponto', '${dot}')
+    local led = CreateRuntimeTexture(dict, 'led', 8, 2)
+    SetRuntimeTexturePixel(led, 7, 1, 10, 20, 30, 255) CommitRuntimeTexture(led)
+    CreateRuntimeTextureFromImage(dict, 'sumida', 'nao/existe.png')
+    RegisterNamedRendertarget('tv', false)
+    CreateThread(function()
+      for _ = 1, 600 do
+        DrawMarker(3, p.x, p.y + 3.0, p.z, 0.0, 0.0, 0.0, 0.0, 90.0, 0.0, 0.5, 0.5, 0.5, 255, 255, 255, 255, true, true, 2, false, 'desenhos', 'PONTO', false)
+        DrawSprite('desenhos', 'led', 0.5, 0.5, 0.2, 0.1, 45.0, 255, 255, 255, 200)
+        DrawSprite('commonmenu', 'gradient_bgd', 0.5, 0.5, 0.2, 0.1, 0.0, 0, 0, 0, 200)
+        SetTextRenderId(GetNamedRendertargetRenderId('tv'))
+        DrawRect(0.5, 0.5, 1.0, 1.0, 255, 255, 255, 255)
+        SetTextRenderId(GetDefaultScriptRendertargetRenderId())
+        SetTextFont(4) SetTextScale(0.0, 0.35) SetTextOutline() SetTextRightJustify(true) SetTextWrap(0.0, 0.9)
+        BeginTextCommandDisplayText('STRING') AddTextComponentSubstringPlayerName('vida ~r~50~s~ de 100') EndTextCommandDisplayText(0.0, 0.8)
+        Wait(0)
+      end
+    end)
+    Wait(200)
+    SetTextFont(4) SetTextScale(0.0, 1.0)
+    BeginTextCommandGetWidth('STRING') AddTextComponentSubstringPlayerName('0123456789')
+    return { GetTextureResolution('desenhos', 'led'), EndTextCommandGetWidth(true), HasStreamedTextureDictLoaded('commonmenu') }`)
+  equal([[size.x, size.y], Math.round(width * 1000), loaded], [[8, 2], 77, 1])
+  const { hud, markers } = (await page.world()).drawn
+  const marker = markers.find(({ type }) => type === 3)
+  equal([marker.tilt, marker.bob, marker.face, marker.spin, marker.image !== undefined], [[0, 90], true, true, undefined, true])
+  equal(hud.filter(({ at }) => !at).map(({ kind, x, turn, name, image }) => [kind, Math.round(x * 100), turn, name, image !== undefined]), [
+    ['sprite', 40, 45, 'desenhos/led', true], ['sprite', 40, 0, 'commonmenu/gradient_bgd', false], ['text', 90, undefined, undefined, false],
+  ])
+  const text = hud.find(({ kind, at }) => kind === 'text' && !at)
+  equal([text.text, text.parts, text.align, text.font, text.outline], ['vida 50 de 100', [['vida '], ['50', [224, 50, 50]], [' de 100']], 'right', 4, true])
+  const led = hud.find(({ name }) => name === 'desenhos/led').image
+  equal(await page.evaluate(`fetch('picture/${led}').then(async (r) => [r.headers.get('x-size'), [...new Uint8Array(await r.arrayBuffer())].slice(-4)])`), ['8x2', [10, 20, 30, 255]])
+  equal(await page.evaluate(`fetch('picture/${marker.image}').then(async (r) => (await createImageBitmap(await r.blob())).width)`), 1)
+  equal((await call('logs', { source: 'simulator', contains: 'nao/existe.png' })).lines.length, 1)
+  // A de um .ytd da pasta stream vai como está no arquivo, e é a placa de vídeo da página que a lê.
+  equal(await lua("local r = GetTextureResolution('Recorte', 'radarmasksm') return { r.x, r.y }"), [64, 32])
+  const alphas = await page.evaluate(`(async () => {
+    const { pictureOf, picturesSettled } = await import('./pictures.js')
+    const id = 'recorte/radarmasksm.0'
+    pictureOf(id, () => {})
+    await picturesSettled()
+    const image = pictureOf(id, () => {})
+    const g = new OffscreenCanvas(64, 32).getContext('2d')
+    g.drawImage(image, 0, 0)
+    return [image.width, image.height, g.getImageData(5, 2, 1, 1).data[3], g.getImageData(5, 30, 1, 1).data[3]]
+  })()`)
+  equal(alphas, [64, 32, 255, 0])
+  if (process.env.SIM_SHOTS) writeFileSync(join(process.env.SIM_SHOTS, 'desenhos.jpg'), Buffer.from((await call('game_screenshot')).data, 'base64'))
+})
+/** As cores da captura em alguns pontos dela, em frações da tela: verde, vermelho, azul ou o que houver do mundo. */
+const colors = async (name, ...points) => {
+  const { data } = await call('game_screenshot')
+  if (process.env.SIM_SHOTS) writeFileSync(join(process.env.SIM_SHOTS, `${name}.jpg`), Buffer.from(data, 'base64'))
+  return page.evaluate(`fetch('data:image/jpeg;base64,${data}').then(async (r) => {
+    const image = await createImageBitmap(await r.blob())
+    const g = new OffscreenCanvas(image.width, image.height).getContext('2d')
+    g.drawImage(image, 0, 0)
+    return ${JSON.stringify(points)}.map(([x, y]) => {
+      const [r, green, b] = g.getImageData(Math.round(x * image.width), Math.round(y * image.height), 1, 1).data
+      return green > 150 && r < 60 && b < 120 ? 'verde' : r > 150 && green < 60 && b < 60 ? 'vermelho' : b > 120 && r < 40 && green < 40 ? 'azul' : 'mundo'
+    })
+  })`)
+}
+await test('uma página de CreateDui aparece onde o script a desenha, atrás de quem está na frente, e recebe mensagens e cliques', async () => {
+  const [size, handle] = await lua(`
+    SetGameplayCamRelativeHeading(0.0)
+    _G.Dito = {}
+    RegisterNUICallback('tela', function(dados, cb) _G.Dito[#_G.Dito + 1] = dados cb('ok') end)
+    local dui = CreateDui('nui://controles/web/tela.html', 256, 128)
+    _G.Dui = dui
+    CreateRuntimeTextureFromDuiHandle(CreateRuntimeTxd('Telas'), 'tela', GetDuiHandle(dui))
+    local o, h = GetEntityCoords(PlayerPedId()), math.rad(GetEntityHeading(PlayerPedId()))
+    local frente, direita = vector3(-math.sin(h), math.cos(h), 0.0), vector3(math.cos(h), math.sin(h), 0.0)
+    local function canto(a, b) return o + frente * 2.0 + direita * a * 2.0 + vector3(0.0, 0.0, b) end
+    _G.Parede = true
+    CreateThread(function()
+      while _G.Dui do
+        if _G.Parede then
+          local a, b, c, d = canto(-1.0, 1.0), canto(1.0, 1.0), canto(1.0, -1.0), canto(-1.0, -1.0)
+          DrawSpritePoly(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, 255, 255, 255, 255, 'telas', 'tela', 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0)
+          DrawSpritePoly(a.x, a.y, a.z, c.x, c.y, c.z, d.x, d.y, d.z, 255, 255, 255, 255, 'telas', 'tela', 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0)
+        else
+          DrawSprite('telas', 'tela', 0.8, 0.25, 0.2, 0.2, 0.0, 255, 255, 255, 255)
+        end
+        Wait(0)
+      end
+    end)
+    Wait(300)
+    return { GetTextureResolution('telas', 'tela'), GetDuiHandle(dui) }`)
+  equal([size.x, size.y, handle !== ''], [256, 128, true])
+  const at = (a, b) => lua(`
+    local o, h = GetEntityCoords(PlayerPedId()), math.rad(GetEntityHeading(PlayerPedId()))
+    local p = o + vector3(-math.sin(h), math.cos(h), 0.0) * 2.0 + vector3(math.cos(h), math.sin(h), 0.0) * ${a} + vector3(0.0, 0.0, ${b})
+    local _, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { x, y }`)
+  const chest = await lua('local p = GetPedBoneCoords(PlayerPedId(), 24818, 0.0, 0.0, 0.0) local _, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { x, y }')
+  // Perto de cada canto, no meio de cada lado e no peito do player, que está na frente.
+  equal(await colors('dui-parede', await at(-1.9, 0.9), await at(1.9, 0.9), await at(1.9, -0.9), await at(-1.9, -0.9), chest, await at(-2.3, 0.5)), ['verde', 'verde', 'verde', 'verde', 'mundo', 'mundo'])
+  const told = async (code) => lua(`${code} local n = #_G.Dito + 1 for _ = 1, 100 do if _G.Dito[n] then break end Wait(20) end return _G.Dito[#_G.Dito] or false`)
+  equal(await told("SendDuiMessage(_G.Dui, json.encode({ classe = 'vidro' }))"), { classe: 'vidro', lado: [256, 128] })
+  equal(await told("SendDuiMouseMove(_G.Dui, 40, 90) SendDuiMouseDown(_G.Dui, 'left') SendDuiMouseUp(_G.Dui, 'left')"), { clique: [40, 90] })
+  // Sem fundo, a página deixa ver o mundo atrás dela.
+  await lua('_G.Parede = false Wait(700)')
+  equal(await colors('dui-vidro', [0.8, 0.25], [0.8, 0.18], [0.6, 0.25]), ['vermelho', 'mundo', 'mundo'])
+  equal(await lua("local antes = IsDuiAvailable(_G.Dui) DestroyDui(_G.Dui) local depois = IsDuiAvailable(_G.Dui) _G.Dui = nil Wait(200) return { antes, depois }"), [1, false])
+  equal(await page.evaluate("document.querySelectorAll('iframe.dui').length"), 0)
+})
+await test('AddReplaceTexture troca a textura de um modelo por uma página ou por uma imagem, e o player na frente a cobre', async () => {
+  const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
+  await lua(`
+    SetGameplayCamRelativeHeading(0.0)
+    RequestModel('maquina') while not HasModelLoaded('maquina') do Wait(0) end
+    local o = GetOffsetFromEntityInWorldCoords(PlayerPedId(), 0.0, 3.0, -1.0)
+    _G.Maquina = CreateObject(GetHashKey('maquina'), o.x, o.y, o.z, false, false, false)
+    SetEntityHeading(_G.Maquina, GetEntityHeading(PlayerPedId()))
+    _G.Dui = CreateDui('nui://controles/web/tela.html', 256, 128)
+    CreateRuntimeTextureFromDuiHandle(CreateRuntimeTxd('maquina_tela'), 'tela', GetDuiHandle(_G.Dui))
+    CreateRuntimeTextureFromImage(CreateRuntimeTxd('maquina_foto'), 'foto', '${dot}')
+    Wait(500)`)
+  // Os cantos da face virada para quem olha, o peito do player e um ponto fora dela.
+  const points = await lua(`
+    local out = {}
+    for _, c in ipairs({ { -0.85, 1.8 }, { 0.85, 1.8 }, { 0.85, 0.4 }, { -0.85, 0.4 }, { -1.6, 1.0 } }) do
+      local p = GetOffsetFromEntityInWorldCoords(_G.Maquina, c[1], -1.0, c[2])
+      local _, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) out[#out + 1] = { x, y }
+    end
+    local p = GetPedBoneCoords(PlayerPedId(), 24818, 0.0, 0.0, 0.0) local _, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) out[#out + 1] = { x, y }
+    return out`)
+  equal(await colors('maquina-antes', ...points), ['azul', 'azul', 'azul', 'azul', 'mundo', 'mundo'])
+  await lua("AddReplaceTexture('Maquina', 'pintura', 'maquina_tela', 'tela') Wait(500)")
+  equal(await colors('maquina-dui', ...points), ['verde', 'verde', 'verde', 'verde', 'mundo', 'mundo'])
+  await lua("AddReplaceTexture('maquina', 'PINTURA', 'maquina_foto', 'foto') Wait(300)")
+  equal(await colors('maquina-foto', ...points), ['vermelho', 'vermelho', 'vermelho', 'vermelho', 'mundo', 'mundo'])
+  await lua("RemoveReplaceTexture('maquina', 'pintura') Wait(300)")
+  equal(await colors('maquina-depois', ...points), ['azul', 'azul', 'azul', 'azul', 'mundo', 'mundo'])
+  // O arquivo salvo por cima vale para o objeto que já está em cena, sem sair do servidor.
+  writeFileSync(join(dir, 'server/resources/[demo]/painel/stream/maquina.ydr'), boxYdr([-1, -1, 0], [1, 1, 2], 0xf800))
+  await call('server_command', { command: 'refresh' })
+  await lua('Wait(500)')
+  equal(await colors('maquina-trocada', ...points), ['vermelho', 'vermelho', 'vermelho', 'vermelho', 'mundo', 'mundo'])
+  await lua('DeleteEntity(_G.Maquina) DestroyDui(_G.Dui) _G.Dui = nil')
+})
+await test('as peças de um objeto sem modelo que se encostam viram uma caixa só', async () => {
+  const box = (x, z, half, model) => ({ m: [1, 0, 0, 0, 1, 0, 0, 0, 1], corners: [[x - half, -half, z], [x + half, half, z + 1]], low: [x - half, -half, z], high: [x + half, half, z + 1], reach: half * 2, model })
+  const groups = (boxes) => page.evaluate(`import('./scene.js').then(({ grouped }) => grouped(${JSON.stringify(boxes)}).map(({ models }) => models))`)
+  // A lâmpada em cima do rotor, ele em cima da base, e outra base longe deles.
+  equal(await groups([box(0, 2, 0.1, 'lampada'), box(0, 0, 0.5, 'base'), box(9, 0, 0.5, 'outra'), box(0, 1, 0.3, 'rotor')]), [['base', 'rotor', 'lampada'], ['outra']])
+  // A peça do meio, a menor, liga as duas de fora.
+  equal(await groups([box(-1, 0, 0.6, 'a'), box(1, 0, 0.6, 'b'), box(0, 0, 0.5, 'meio')]), [['a', 'meio', 'b']])
+  // Um mapa inteiro não junta o que está dentro dele.
+  equal(await groups([box(0, 0, 40, 'mapa'), box(0, 0, 0.5, 'base')]), [['mapa'], ['base']])
+})
 await test('a câmera de um script mostra o personagem, e a bone enquadra a cabeça', async () => {
   equal((await page.world()).scene.game, true)
   const [x, y] = await lua(`
     local ped = PlayerPedId()
-    SetPedComponentVariation(ped, 11, 7, 2, 0)
     cam = CreateCam('DEFAULT_SCRIPTED_CAMERA', true)
     local c = GetOffsetFromEntityInWorldCoords(ped, 0.0, 1.2, 0.6)
     SetCamCoord(cam, c.x, c.y, c.z)
@@ -397,11 +810,11 @@ await test('a câmera de um script mostra o personagem, e a bone enquadra a cabe
     return { x, y }`)
   equal([Math.round(x * 100), Math.round(y * 100)], [50, 50])
   const { scene } = await page.world()
-  equal([scene.game, scene.actors[0].type, scene.actors[0].components[11]], [false, 'ped', [7, 2]])
+  equal([scene.game, scene.actors[0].type, scene.actors[0].self], [false, 'ped', true])
   await lua('RenderScriptCams(false, false, 0, true, true) DestroyCam(cam, true) Wait(100)')
   equal((await page.world()).scene.game, true)
 })
-await test('natives que guardam estado o devolvem, e o que não faz nada fica no log do simulador', async () => {
+await test('natives que guardam estado o devolvem, e o que não faz nada fica nas notas', async () => {
   equal(
     await lua(`
       DecorRegister('fx_nivel', 3)
@@ -409,10 +822,226 @@ await test('natives que guardam estado o devolvem, e o que não faz nada fica no
       return { DecorSetInt(PlayerPedId(), 'fx_nivel', 7), DecorGetInt(PlayerPedId(), 'fx_nivel'), GetPlayerWantedLevel(PlayerId()) }`),
     [1, 7, 3],
   )
-  await lua('SetPlayerWantedLevel(PlayerId(), 0, false) SetPlayerWantedLevelNow(PlayerId(), false) SetVisualSettingFloat("a", 1.0)')
+  await lua('SetPlayerWantedLevel(PlayerId(), 0, false) SetPlayerWantedLevelNow(PlayerId(), false) SetVisualSettingFloat("a", 1.0) ClearAreaOfPeds(10.5, 20.5, 30.5, 5.0, 0)')
   const { lines } = await call('logs', { source: 'simulator', contains: 'SetVisualSettingFloat' })
-  equal([lines.length, lines[0].includes('FiveRunner')], [1, false])
+  equal([lines.length, BANNED.test(lines[0]), lines[0].includes('is not implemented'), lines[0].includes('returns zero values')], [1, false, true, true])
   equal((await call('logs', { source: 'client', contains: 'SetVisualSettingFloat' })).lines, [])
+  equal((await call('logs', { source: 'simulator', contains: 'ClearAreaOfPeds' })).lines, [])
+})
+await test('a garagem sabe que carro é cada um, e onde fica cada parte dele', async () => {
+  const [a, b, ...rest] = await lua(`
+    local model = GetHashKey('kuruma')
+    local a, b = GetModelDimensions(model)
+    return { a, b, IsModelAVehicle(model), IsThisModelACar(model), IsThisModelABike(GetHashKey('bati')), GetLabelText(GetDisplayNameFromVehicleModel(model)), GetVehicleClassFromName(model), GetVehicleModelNumberOfSeats(model), IsModelAVehicle('nao_existe') }`)
+  equal([b.y - a.y > 4 && b.y - a.y < 6, ...rest], [true, 1, 1, 1, 'Kuruma', 6, 4, false])
+  const [engine, none, forward, back] = await lua(`
+    local p = GetEntityCoords(PlayerPedId())
+    RequestModel('kuruma') while not HasModelLoaded('kuruma') do Wait(0) end
+    kuruma = CreateVehicle('kuruma', p.x, p.y + 8.0, p.z, 0.0, true, false)
+    local at = function(part) return (GetWorldPositionOfEntityBone(kuruma, GetEntityBoneIndexByName(kuruma, part)) - GetEntityCoords(kuruma)).y end
+    return { GetEntityBoneIndexByName(kuruma, 'engine') >= 0, GetEntityBoneIndexByName(kuruma, 'nada'), at('engine') > 1.0, at('boot') < -1.0 }`)
+  equal([engine, none, forward, back], [true, -1, true, true])
+})
+await test('quem vai numa moto aparece nela', async () => {
+  await lua(`
+    local p = GetEntityCoords(PlayerPedId())
+    RequestModel('bati') while not HasModelLoaded('bati') do Wait(0) end
+    bati = CreateVehicle('bati', p.x + 4.0, p.y, p.z, 0.0, true, false)
+    SetPedIntoVehicle(PlayerPedId(), bati, -1) Wait(500)`)
+  const bikes = (await page.world()).scene.actors.filter(({ bike }) => bike)
+  equal([bikes.length, bikes[0]?.riders.map(({ self }) => self)], [1, [true]])
+  await lua('TaskLeaveVehicle(PlayerPedId(), bati, 16) Wait(1500) DeleteEntity(bati)')
+})
+await test('o F entra e sai do carro, menos quando um script o desabilita ou tranca o carro', async () => {
+  const seat = () => lua('return { GetVehiclePedIsIn(PlayerPedId(), false) == sultan, GetPedInVehicleSeat(sultan, -1) == PlayerPedId(), GetIsVehicleEngineRunning(sultan) == 1 or GetIsVehicleEngineRunning(sultan) == true }')
+  const F = async (ms = 2500) => {
+    await page.press('f', 'KeyF', 70, ['keyDown'])
+    await pause(100)
+    await page.press('f', 'KeyF', 70, ['keyUp'])
+    await pause(ms)
+  }
+  await lua(`
+    antes = GetEntityCoords(PlayerPedId()) SetEntityCoords(PlayerPedId(), 150.0, 150.0, 30.0)
+    RequestModel('sultan') while not HasModelLoaded('sultan') do Wait(0) end
+    sultan = CreateVehicle('sultan', 154.0, 150.0, 30.0, 0.0, true, false) Wait(200)`)
+  // Trancado, ele vai até a porta e fica do lado de fora.
+  await lua('SetVehicleDoorsLocked(sultan, 2)')
+  await F()
+  equal(await seat(), [false, false, false])
+  await lua(`SetVehicleDoorsLocked(sultan, 1) SetEntityCoords(PlayerPedId(), 150.0, 150.0, 30.0)
+    preso = true CreateThread(function() while preso do DisableControlAction(0, 23, true) Wait(0) end end) Wait(100)`)
+  await F()
+  equal(await seat(), [false, false, false])
+  await lua('preso = false Wait(200)')
+  await F()
+  equal(await seat(), [true, true, true])
+  // Desabilitar o 75 é o que o cinto dos servidores faz.
+  await lua('preso = true CreateThread(function() while preso do DisableControlAction(0, 75, true) Wait(0) end end) Wait(100)')
+  await F(1000)
+  equal(await seat(), [true, true, true])
+  await lua('preso = false Wait(200)')
+  await F(1000)
+  equal(await seat(), [false, false, false])
+  const side = await lua('local o = GetOffsetFromEntityGivenWorldCoords(sultan, GetEntityCoords(PlayerPedId())) return { o.x, o.z }')
+  if (side[0] > -0.9 || side[0] < -2.5) throw new Error(`saiu a ${side[0]} m do meio do carro`)
+  // O carro que um script cria na altura do player e o põe ao volante: quem desce volta ao chão de antes.
+  await lua(`SetEntityCoords(PlayerPedId(), 170.0, 150.0, 30.0) Wait(100) altura = GetEntityCoords(PlayerPedId()).z
+    local car = CreateVehicle('sultan', 170.0, 150.0, altura, 0.0, true, false) SetPedIntoVehicle(PlayerPedId(), car, -1) Wait(300)`)
+  await F(1000)
+  equal(await lua('local car = GetVehiclePedIsIn(PlayerPedId(), true) DeleteEntity(car) return { IsPedInAnyVehicle(PlayerPedId(), false), math.abs(GetEntityCoords(PlayerPedId()).z - altura) < 0.01 }'), [false, true])
+  // Longe de qualquer veículo, o F não faz nada.
+  await lua('SetEntityCoords(PlayerPedId(), 190.0, 150.0, 30.0) Wait(100)')
+  await F(500)
+  equal(await seat(), [false, false, false])
+})
+await test('ao volante: buzina, farol e freio de mão; a pé: pulo e agachar', async () => {
+  const hold = async (key, code, keyCode, during) => {
+    await page.press(key, code, keyCode, ['keyDown'])
+    await pause(150)
+    const result = await lua(during)
+    await page.press(key, code, keyCode, ['keyUp'])
+    await pause(150)
+    return result
+  }
+  await lua('SetPedIntoVehicle(PlayerPedId(), sultan, -1) Wait(300)')
+  equal(await hold('e', 'KeyE', 69, 'return { IsHornActive(sultan) and true, IsControlPressed(0, 86) and true }'), [true, true])
+  equal(await lua('return IsHornActive(sultan) and true'), false)
+  await page.press('h', 'KeyH', 72)
+  await pause(200)
+  equal(await lua('local _, on, high = GetVehicleLightsState(sultan) return { on, high }'), [1, 0])
+  const drove = async (brake) => {
+    if (brake) await page.press(' ', 'Space', 32, ['keyDown'])
+    await page.press('w', 'KeyW', 87, ['keyDown'])
+    await pause(700)
+    const speed = await lua('return GetEntitySpeed(sultan)')
+    await page.press('w', 'KeyW', 87, ['keyUp'])
+    await page.press(' ', 'Space', 32, ['keyUp'])
+    await lua('SetVehicleForwardSpeed(sultan, 0.0) Wait(300)')
+    return speed
+  }
+  const [free, braked] = [await drove(false), await drove(true)]
+  if (free < 1 || braked > 0.5) throw new Error(`andou a ${free} m/s solto e a ${braked} com o freio de mão`)
+  await lua('TaskLeaveVehicle(PlayerPedId(), sultan, 16) Wait(1000) SetEntityCoords(PlayerPedId(), 190.0, 150.0, 30.0) Wait(200)')
+  const up = await hold(' ', 'Space', 32, 'return { IsPedJumping(PlayerPedId()) and true, GetEntityCoords(PlayerPedId()).z > 30.3 }')
+  equal(up, [true, true])
+  await pause(1200)
+  equal(await lua('return { IsPedJumping(PlayerPedId()) and true, GetEntityCoords(PlayerPedId()).z }'), [false, 30])
+  // Na tela é ele que sobe: o chão fica onde estava, e a câmera não o acompanha por inteiro.
+  const watching = page.evaluate(`(async () => {
+    const seen = []
+    for (const end = performance.now() + 1700; performance.now() < end; await new Promise((done) => setTimeout(done, 30))) {
+      const { floor, camera, actors } = (await fetch('world.json').then((r) => r.json())).scene
+      const { air, landing } = actors.find(({ self }) => self)
+      seen.push({ floor, camera: camera.z, air, landing })
+    }
+    return seen
+  })()`)
+  await pause(150)
+  await page.press(' ', 'Space', 32)
+  const seen = await watching
+  const top = seen.reduce((best, each) => (each.air > best.air ? each : best))
+  equal([seen.every(({ floor }) => floor === 29), top.air > 0.6, top.camera - seen[0].camera < top.air / 2, seen.some(({ landing }) => landing > 0), seen.at(-1).air], [true, true, true, true, 0])
+  const low = async () => (await page.world()).scene.actors.find(({ self }) => self).low
+  await page.press('Control', 'ControlLeft', 17)
+  await pause(200)
+  equal([await low(), await lua('return GetPedStealthMovement(PlayerPedId()) and true')], [true, true])
+  await page.press('Control', 'ControlLeft', 17)
+  await pause(200)
+  equal(await low(), false)
+  await lua('DeleteEntity(sultan) SetEntityCoords(PlayerPedId(), antes.x, antes.y, antes.z) Wait(300)')
+})
+await test('o minimapa: aparece no canto, e os scripts o escondem, movem, afastam, giram e recortam', async () => {
+  const radar = async () => (await pause(120), (await page.world()).radar)
+  const first = await radar()
+  const [hidden, rendering] = await lua('return { IsRadarHidden(), IsMinimapRendering() }')
+  equal([hidden, rendering, first.tilted, first.centered, first.north], [false, 1, false, false, 1])
+  // O lugar medido numa captura do FiveM, com a margem da zona segura.
+  const places = ({ x, y, w, h }) => [x, x + w, y, y + h].map((value) => Math.round(value * 100) / 100)
+  equal([places(first.at), Math.round((await lua('return GetSafeZoneSize()')) * 100)], [[0.02, 0.16, 0.81, 0.97], 97])
+  equal(await lua('local w, h = GetActiveScreenResolution() return { w, h }'), [1920, 1080])
+  /** A cor média de uma faixa do canto, de 0 a 1 na altura do minimapa, com ele e sem ele. */
+  const color = async (top) =>
+    page.evaluate(`(async () => {
+      const image = await createImageBitmap(await (await fetch('data:image/jpeg;base64,${(await call('game_screenshot')).data}')).blob())
+      const [width, height] = [Math.round(image.width * 0.13), 4]
+      const g = new OffscreenCanvas(width, height).getContext('2d')
+      g.drawImage(image, -Math.round(image.width * 0.02), -Math.round(image.height * (0.81 + 0.15 * ${top})))
+      const { data } = g.getImageData(0, 0, width, height)
+      return [0, 1, 2].map((channel) => data.filter((_, i) => i % 4 === channel).reduce((sum, value) => sum + value / width / height, 0))
+    })()`)
+  const far = (a, b) => Math.hypot(...a.map((value, i) => value - b[i])) > 20
+  const shown = [await color(0.2), await color(0.8)]
+  await lua('DisplayRadar(false)')
+  equal([await radar(), await lua('return { IsRadarHidden(), IsMinimapRendering() }')], [undefined, [1, false]])
+  const bare = [await color(0.2), await color(0.8)]
+  equal(shown.map((value, i) => far(value, bare[i])), [true, true])
+  // O recorte do servidor, que só deixa ver a metade de cima.
+  await lua("DisplayRadar(true) AddReplaceTexture('platform:/textures/graphics', 'radarmasksm', 'recorte', 'radarmasksm')")
+  equal((await radar()).mask, 'radarmasksm-64x32')
+  await color(0.2)
+  await pause(300)
+  equal([far(await color(0.2), bare[0]), far(await color(0.8), bare[1])], [true, false])
+  await lua("RemoveReplaceTexture('platform:/textures/graphics', 'radarmasksm')")
+
+  await lua('Block = true CreateThread(function() while Block do HideHudAndRadarThisFrame() Wait(0) end end)')
+  equal(await radar(), undefined)
+  await lua("Block = false SetMinimapComponentPosition('minimap', 'R', 'T', -0.01, 0.02, 0.15, 0.2) SetRadarZoom(1000) SetBlipAlpha(GetNorthRadarBlip(), 0) LockMinimapAngle(90)")
+  const moved = await radar()
+  equal([moved.at.x > 0.8, moved.at.y < 0.06, moved.width > first.width, moved.north, moved.heading], [true, true, true, 0, 90])
+  await lua("SetBigmapActive(true, false)")
+  const big = await radar()
+  equal([big.at.w > 0.3, big.width > moved.width, await lua('return IsBigmapActive()')], [true, true, 1])
+  await lua("SetBigmapActive(false, false) UnlockMinimapAngle() SetRadarZoom(0) SetBlipAlpha(GetNorthRadarBlip(), 255) SetMinimapComponentPosition('minimap', 'L', 'B', -0.0045, 0.002, 0.15, 0.188888)")
+
+  // Os blips: o de curto alcance some de longe, e o que o script só quer no mapa não entra.
+  const marks = async () => (await radar()).blips.filter(({ sprite }) => sprite === 361).map(({ short }) => short)
+  await lua(`local at = GetEntityCoords(PlayerPedId())
+    Marks = {}
+    for i, far in ipairs({ 20.0, 3000.0, 3000.0, 20.0 }) do
+      Marks[i] = AddBlipForCoord(at.x + far, at.y, at.z) SetBlipSprite(Marks[i], 361) SetBlipAsShortRange(Marks[i], i ~= 3)
+    end
+    SetBlipDisplay(Marks[4], 3)`)
+  equal([await marks(), await lua('return { IsBlipOnMinimap(Marks[1]), IsBlipOnMinimap(Marks[2]) }')], [[true, false], [1, false]])
+  await lua('for _, blip in ipairs(Marks) do RemoveBlip(blip) end')
+  // Dirigindo, ele deita. E cada player tem o seu.
+  const second = await open(2)
+  await lua('DisplayRadar(false)', { player: 2 })
+  await pause(120)
+  equal([(await second.world()).radar, (await radar()) !== undefined], [undefined, true])
+  second.close()
+  await lua('DisplayRadar(true)', { player: 2 })
+})
+await test('o servidor lê o que o client fez no veículo, e o blip dele aparece no client', async () => {
+  const net = await lua("SetVehicleBodyHealth(kuruma, 640.0) SetVehicleDoorOpen(kuruma, 0, false, false) SetVehicleColours(kuruma, 12, 27) Wait(300) return VehToNet(kuruma)")
+  const seen = await lua(
+    `
+      local car = NetworkGetEntityFromNetworkId(${net})
+      local p = GetEntityCoords(car)
+      blip = AddBlipForCoord(100.0, 200.0, 30.0) SetBlipSprite(blip, 357)
+      return { GetVehicleBodyHealth(car), GetVehicleDoorStatus(car, 0), GetVehicleDoorStatus(car, 1), { GetVehicleColours(car) }, GetEntitiesInRadius(p.x, p.y, p.z, 1.0, 2, true, { GetHashKey('kuruma') })[1] == car, IsPedAPlayer(GetPlayerPed(GetPlayers()[1])) }`,
+    { side: 'server' },
+  )
+  equal(seen, [640, 7, 0, [12, 27], true, 1])
+  equal(await lua('return DoesBlipExist(GetFirstBlipInfoId(357))'), 1)
+  await lua('RemoveBlip(blip) DeleteEntity(NetworkGetEntityFromNetworkId(' + net + '))', { side: 'server' })
+  equal(await lua('return DoesBlipExist(GetFirstBlipInfoId(357))'), false)
+})
+await test('queda, munição, partículas e cenas começam e acabam', async () => {
+  equal(
+    await lua(`
+      local ped = PlayerPedId()
+      SetPedToRagdoll(ped, 500, 500, 0, false, false, false)
+      GiveWeaponToPed(ped, 'WEAPON_PISTOL', 50, false, true)
+      local _, clip = GetAmmoInClip(ped, 'WEAPON_PISTOL')
+      local fx = StartParticleFxLoopedAtCoord('x', 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0, false, false, false, false)
+      local scene = NetworkCreateSynchronisedScene(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2, false, false, 1.0, 0.0, 1.0)
+      NetworkAddPedToSynchronisedScene(ped, scene, 'dict', 'clip', 1.0, 1.0, 1, 0, 1.0, 0)
+      NetworkStartSynchronisedScene(scene)
+      local during = { IsPedRagdoll(ped), DoesParticleFxLoopedExist(fx), IsEntityPlayingAnim(ped, 'dict', 'clip', 3), clip }
+      StopParticleFxLooped(fx, false) RemoveAllPedWeapons(ped, true) Wait(1100)
+      return { during, { IsPedRagdoll(ped), DoesParticleFxLoopedExist(fx), IsSynchronizedSceneRunning(NetworkGetLocalSceneFromNetworkId(scene)) } }`),
+    [[1, 1, 1, 12], [false, false, false]],
+  )
 })
 await test('coords_check sem mapa ali responde desconhecido', async () => {
   const { points } = await call('coords_check', { points: [{ x: 0, y: 0, z: 70 }] })
@@ -425,7 +1054,7 @@ await test('o daemon só responde a quem tem o token', async () => {
   equal((await fetch('http://127.0.0.1:30925/sim/screen')).status, 403)
   equal((await fetch('http://127.0.0.1:30940/sim/status', { method: 'POST' })).status, 403)
 })
-await test('o console da janela lê o log do simulador e manda o comando para ele', async () => {
+await test('o console da janela lê o log do emulador e manda o comando para ele', async () => {
   const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
   const api = (path, body) =>
     fetch(`http://127.0.0.1:30925${path}`, {
@@ -447,22 +1076,361 @@ await test('o console da janela lê o log do simulador e manda o comando para el
   // Sem env é o servidor de verdade, que aqui não está rodando.
   equal((await api('/logs/server')).status, 500)
 })
+await test('o player 1 vê o player 2 andar, com o passo e a velocidade dele', async () => {
+  await lua('SetEntityCoords(PlayerPedId(), 500.0, 500.0, 30.0) SetEntityHeading(PlayerPedId(), 0.0) Wait(100) SetGameplayCamRelativeHeading(0.0)')
+  await lua('SetEntityCoords(PlayerPedId(), 501.5, 502.0, 30.0) Wait(500) TaskGoStraightToCoord(PlayerPedId(), 501.5, 535.0, 30.0, 1.0, -1, 0.0, 0.0)', { player: 2 })
+  const two = async () => (await page.world()).scene.actors.find(({ type, self }) => type === 'ped' && !self)
+  // A cor da roupa diz quem é quem.
+  equal([(await page.world()).scene.actors.find(({ self }) => self)?.player, (await two())?.player], [1, 2])
+  const steps = []
+  for (let i = 0; i < 12; i++) steps.push((await two()) ?? {}), await pause(50)
+  const other = 'local me, ped = PlayerId() for _, id in ipairs(GetActivePlayers()) do if id ~= me then ped = GetPlayerPed(id) end end return '
+  const speed = await lua(`${other} { GetEntitySpeed(ped), not not IsPedStill(ped) }`)
+  const ahead = (key) => steps.every((step, i) => i === 0 || step[key] >= steps[i - 1][key])
+  equal([ahead('y'), ahead('walked'), steps.at(-1).walked - steps[2].walked > 0.4, steps.at(-1).sway], [true, true, true, 1])
+  if (speed[0] < 0.7 || speed[0] > 2.5 || speed[1]) throw new Error(JSON.stringify(speed))
+  await lua('ClearPedTasksImmediately(PlayerPedId()) Wait(600)', { player: 2 })
+  equal([(await two()).sway, await lua(`${other} GetEntitySpeed(ped)`)], [0, 0])
+  // O pulo e o andar agachado dele também se veem daqui.
+  const second = await open(2)
+  await second.press(' ', 'Space', 32)
+  const leap = []
+  for (const end = performance.now() + 1500; performance.now() < end; await pause(40)) leap.push(await two())
+  equal([leap.some(({ air }) => air > 0.5), leap.some(({ landing }) => landing > 0), leap.at(-1).air], [true, true, 0])
+  await second.press('Control', 'ControlLeft', 17)
+  await pause(300)
+  equal((await two()).low, true)
+  await second.press('Control', 'ControlLeft', 17)
+  second.close()
+})
+await test('dois players perto pisam no mesmo chão em todas as telas, e quem está noutro andar fica nele', async () => {
+  const put = async (one, two) => {
+    await lua(`SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, ${one}, false, false, false)`)
+    await lua(`SetEntityCoordsNoOffset(PlayerPedId(), 701.5, 500.0, ${two}, false, false, false)`, { player: 2 })
+    await pause(1200)
+    return [await lua('return GetEntityCoords(PlayerPedId()).z'), await lua('return GetEntityCoords(PlayerPedId()).z', { player: 2 })].map((z) => Math.round(z * 100) / 100)
+  }
+  // As alturas que os scripts do ecco deram aos dois no mesmo lugar.
+  equal(await put('11.5', '11.88'), [11.5, 11.5])
+  const second = await open(2)
+  for (const view of [page, second]) {
+    const { floor, actors } = (await view.world()).scene
+    const feet = actors.filter(({ type }) => type === 'ped').map(({ z, air }) => Math.abs(z - 1 - floor) < 0.03 && air === 0)
+    equal(feet, [true, true])
+  }
+  second.close()
+  equal(await put('11.9', '11.5'), [11.5, 11.5])
+  equal(await put('11.5', '15.0'), [11.5, 15])
+})
+await test('o que um script cria na altura do player cai no chão dele, e a tela do outro player concorda', async () => {
+  await lua('SetEntityCoordsNoOffset(PlayerPedId(), 701.5, 500.0, 11.88, false, false, false)', { player: 2 })
+  const bases = await lua(`
+    SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, 11.5, false, false, false)
+    for _, model in ipairs({ 'zentorno', 'polmav', 'a_m_y_business_01' }) do RequestModel(model) while not HasModelLoaded(model) do Wait(0) end end
+    local at = GetEntityCoords(PlayerPedId())
+    local function base(entity) local low = GetModelDimensions(GetEntityModel(entity)) return GetEntityCoords(entity).z + (IsEntityAPed(entity) and -1.0 or low.z) end
+    carros = {
+      CreateVehicle('zentorno', at.x + 3.0, at.y, at.z, 0.0, true, false),
+      CreateVehicle('zentorno', at.x + 6.0, at.y, at.z - 1.0, 0.0, true, false),
+      CreatePed(4, 'a_m_y_business_01', at.x, at.y + 3.0, at.z + 0.3, 0.0, true, false),
+      CreateVehicle('zentorno', at.x, at.y + 9.0, at.z, 0.0, true, false),
+      CreateVehicle('polmav', at.x + 12.0, at.y, at.z + 1.0, 0.0, true, false),
+    }
+    FreezeEntityPosition(carros[4], true)
+    local before = { base(carros[4]), base(carros[5]) }
+    Wait(1500)
+    local all = {} for i, entity in ipairs(carros) do all[i] = base(entity) end
+    return { all[1], all[2], all[3], all[4] - before[1], all[5] - before[2] }`)
+  equal(bases.map((z) => Math.round(z * 100) / 100), [10.5, 10.5, 10.5, 0, 0])
+  const second = await open(2)
+  const { floor, actors } = (await second.world()).scene
+  second.close()
+  const near = actors.filter(({ type, x, y }) => type === 'vehicle' && y < 505 && x < 708).map(({ z, box }) => Math.abs(z + box[2] - floor) < 0.03)
+  equal(near, [true, true])
+  // Quem entra no carro e sai volta ao mesmo chão.
+  const out = await lua(`SetPedIntoVehicle(PlayerPedId(), carros[1], -1) Wait(300) TaskLeaveVehicle(PlayerPedId(), carros[1], 16) Wait(1200)
+    local z = GetEntityCoords(PlayerPedId()).z for _, entity in ipairs(carros) do DeleteEntity(entity) end return z`)
+  equal(Math.round(out * 100) / 100, 11.5)
+})
+await test('PlaceObjectOnGroundProperly assenta a base do modelo, e sem ele o objeto fica onde o script o pôs', async () => {
+  const bases = await lua(`
+    SetEntityCoordsNoOffset(PlayerPedId(), 700.0, 500.0, 11.5, false, false, false)
+    local all = {}
+    for i, model in ipairs({ 'maquina', 'luz', 'luz' }) do
+      RequestModel(model) while not HasModelLoaded(model) do Wait(0) end
+      local at = GetOffsetFromEntityInWorldCoords(PlayerPedId(), 0.0, 2.2, 0.0)
+      local object = CreateObjectNoOffset(model, at.x, at.y, at.z, false, false, false)
+      if i < 3 then PlaceObjectOnGroundProperly(object) end
+      Wait(300)
+      all[i] = GetEntityCoords(object).z + GetModelDimensions(model).z
+      DeleteEntity(object)
+    end
+    return all`)
+  equal(bases.map((z) => Math.round(z * 100) / 100), [10.5, 10.5, 11.93])
+})
+await test('trocar de roupa muda só a cor do boneco, e os scripts leem as peças que puseram', async () => {
+  const wear = (pieces) => lua(`for slot, piece in pairs({ ${pieces} }) do SetPedComponentVariation(PlayerPedId(), slot, piece, 1, 0) end Wait(150)`)
+  const seen = async () => (await page.world()).scene.actors.map(({ self, player, outfit }) => ({ self, player, outfit })).find(({ self }) => self)
+  // A roupa que o servidor põe inteira na entrada é a do player; o cabelo não é roupa.
+  await wear('[3] = 1, [4] = 10, [6] = 5, [8] = 15, [11] = 7')
+  await wear('[2] = 12')
+  equal(await seen(), { self: true, player: 1, outfit: 0 })
+  await pause(2100)
+  await wear('[11] = 8')
+  equal((await seen()).outfit, 1)
+  await wear('[1] = 51')
+  equal((await seen()).outfit, 2)
+  equal(await lua('local ped = PlayerPedId() return { GetPedDrawableVariation(ped, 11), GetPedTextureVariation(ped, 11), GetPedDrawableVariation(ped, 1), GetPedDrawableVariation(ped, 2) }'), [8, 1, 51, 12])
+  // De volta à de entrada, a cor também volta.
+  await wear('[11] = 7')
+  await lua('SetPedComponentVariation(PlayerPedId(), 1, 0, 0, 0) Wait(150)')
+  equal((await seen()).outfit, 0)
+})
 await test('a planta mostra quem está longe, fora do escopo do client', async () => {
   await lua('SetEntityCoords(PlayerPedId(), 3000.0, 4000.0, 30.0) Wait(2000)', { player: 2 })
   const far = (await page.world()).entities.filter((entity) => entity.x > 2900)
   equal([far.length, far[0]?.type, !!far[0]?.name, Math.round(far[0]?.y / 10)], [1, 'ped', true, 400])
 })
+await test('quem olha vê a loading screen do servidor, com o progresso dela, até as resources subirem', async () => {
+  const entrada = () => lua('return exports.entrada:entrada()', { player: 2 })
+  // Sem ninguém olhando ela não segura a entrada, e some assim que um script a fecha.
+  equal(await entrada(), { antes: 1, depois: false, enviou: 1 })
+  await api('/sim/disconnect?player=2', {})
+  let joined = false
+  const look = async () => (await api('/sim/screen?player=2')).json()
+  await look()
+  const joining = api('/sim/connect?player=2', {}).then(() => (joined = true))
+  const seen = []
+  let two
+  for (const end = performance.now() + 25_000; performance.now() < end; await pause(100)) {
+    const screen = await look()
+    if (screen === null) continue
+    two ??= await open(2).catch(() => undefined)
+    const shown = await two?.evaluate(`(() => { const f = document.querySelector('iframe[name="loadingScreen"]'); return f?.contentDocument?.body && { text: f.contentDocument.body.innerText, over: document.elementFromPoint(960, 540) === f } })()`)
+    if (shown) seen.push({ ...shown, joined, loading: screen.loading, at: performance.now() })
+    else if (joined) break
+  }
+  await joining
+  const full = seen.filter(({ text }) => text.includes('Teste Agente 2'))
+  if (full.length < 10) throw new Error(JSON.stringify(seen.slice(0, 5)))
+  equal([full[0].joined, full.some(({ loading, over }) => loading && over), full.at(-1).joined], [false, true, true])
+  // Fechada pelos scripts, ela ainda fica até completar os 5 s, sem tomar os cliques.
+  equal([full.at(-1).loading, full.at(-1).over, full.at(-1).text.includes('quase')], [false, false, true])
+  const lasted = full.at(-1).at - full[0].at
+  if (lasted < 3500 || lasted > 9000) throw new Error(`durou ${Math.round(lasted)} ms`)
+  equal(await entrada(), { antes: 1, depois: false, enviou: 1 })
+  two.close()
+})
+await test('F8 abre o console do player: Enter roda o comando e ESC fecha só ele', async () => {
+  const shown = () => page.evaluate("!document.querySelector('#console').hidden")
+  const said = () => page.evaluate("document.querySelector('#console output').textContent")
+  await lua("Ditos = {} RegisterCommand('ditado', function(_, args) Ditos[#Ditos + 1] = table.concat(args, ' ') print('^2anotado') end)")
+  await page.press('F8', 'F8', 119)
+  equal(await shown(), true)
+  // As letras são do campo: o E e o P do texto não chegam aos scripts nem abrem o mapa.
+  await page.press('p', 'KeyP', 80)
+  await page.evaluate("document.querySelector('#console input').value = ''")
+  await page.call('Input.insertText', { text: '/ditado olá mundo' })
+  await page.press('Enter', 'Enter', 13)
+  await pause(700)
+  equal(await lua('return Ditos'), ['olá mundo'])
+  if (!/> \/ditado olá mundo\n.*anotado/.test(await said())) throw new Error(await said())
+  await page.press('ArrowUp', 'ArrowUp', 38)
+  equal(await page.evaluate("document.querySelector('#console input').value"), '/ditado olá mundo')
+  await page.press('Escape', 'Escape', 27)
+  await pause(200)
+  equal([await shown(), (await page.world()).paused], [false, false])
+  // Por cima de uma interface com o foco, o ESC não chega a ela.
+  await page.press('F5', 'F5', 116)
+  await run({ do: 'nui_wait', resource: 'painel', text: 'Sacar' })
+  await page.press('F8', 'F8', 119)
+  equal(await shown(), true)
+  await page.press('Escape', 'Escape', 27)
+  await pause(200)
+  equal([await shown(), await focus()], [false, true])
+  await page.press('Escape', 'Escape', 27)
+  await pause(300)
+  equal([await focus(), (await page.world()).paused], [false, false])
+})
+await test('até 4 players no emulador, cada um com a sua conta, cor, tela e log; o Game fica com 2', async () => {
+  const daemon = async (path, body) => {
+    const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
+    const r = await fetch(`http://127.0.0.1:30925${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'x-fxpilot-token': token, 'content-type': 'application/json' },
+      body: body && JSON.stringify(body),
+    })
+    return { status: r.status, ...(await r.json().catch(() => ({}))) }
+  }
+  const inside = async () => (await daemon('/status')).sim
+  equal((await inside()).max_players, 4)
+  // Ao mesmo tempo, como dois cliques seguidos no botão de criar.
+  equal((await Promise.all([3, 4].map((n) => daemon(`/sim/connect?player=${n}`, {})))).map(({ ok }) => ok), [true, true])
+  equal((await inside()).players.toSorted(), [1, 2, 3, 4])
+  equal((await daemon('/sim/connect?player=5', {})).status, 400)
+  const licenses = () => lua('(function() local all = {} for _, id in ipairs(GetPlayers()) do all[GetPlayerName(id)] = GetPlayerIdentifierByType(id, "license") end return all end)()', { side: 'server' })
+  const before = await licenses()
+  equal([Object.keys(before).toSorted(), new Set(Object.values(before)).size], [['Agente', 'Agente 2', 'Agente 3', 'Agente 4'], 4])
+
+  // As telas dividem um navegador, e o que uma guarda as outras não veem.
+  const pages = await Promise.all([1, 2, 3, 4].map(open))
+  const note = "new URLSearchParams(location.search).get('player')"
+  for (const it of pages) await it.evaluate(`localStorage.setItem('quem', ${note}), document.cookie = 'quem=' + ${note}`)
+  equal(await Promise.all(pages.map((it) => it.evaluate("localStorage.getItem('quem') + document.cookie"))), ['1quem=1', '2quem=2', '3quem=3', '4quem=4'])
+  for (const it of pages) it.close()
+
+  // Lado a lado na câmera do 1.
+  await run(
+    ...[2, 3, 4].map((player) => ({ do: 'lua', player, code: `SetEntityCoords(PlayerPedId(), ${497 + player}.0, 503.0, 30.0)` })),
+    { do: 'lua', code: 'SetEntityCoords(PlayerPedId(), 500.0, 500.0, 30.0) SetEntityHeading(PlayerPedId(), 0.0) Wait(600) SetGameplayCamRelativeHeading(0.0) Wait(100)' },
+  )
+  equal((await page.world()).scene.actors.map(({ player }) => player).toSorted(), [1, 2, 3, 4])
+
+  const { state, state3, state4, state2 } = await call('game_run', { steps: [{ do: 'lua', code: 'print("daqui o 3")', player: 3 }, { do: 'sleep', ms: 100, player: 4 }] })
+  equal([state, state3, state4].map((it) => typeof it?.serverId), ['number', 'number', 'number'])
+  equal([new Set([state.serverId, state3.serverId, state4.serverId]).size, state2], [3, undefined])
+  await pause(300)
+  const said = async (name) => (await daemon(`/logs/${name}?env=sim&raw=1`)).lines.some((line) => line.includes('daqui o 3'))
+  equal([await said('client3'), await said('client4'), (await daemon('/logs/nui4?env=sim')).status], [true, false, 200])
+  equal((await daemon('/client-command?env=sim&player=4', { command: 'nada' })).status, 200)
+  const real = await daemon('/logs/client3')
+  equal([real.status, real.error?.includes('só tem os players 1 e 2')], [500, true])
+  const error = await call('game_state', { env: 'game', player: 3 }).then(() => '', (error) => error.message)
+  if (!error.includes('só tem os players 1 e 2')) throw new Error(error)
+
+  // Quem sai deixa a vaga, e quem volta a ela é a mesma conta.
+  await daemon('/sim/disconnect?player=2', {})
+  equal((await inside()).players.toSorted(), [1, 3, 4])
+  await daemon('/sim/connect?player=2', {})
+  equal(await licenses(), before)
+  for (const n of [3, 4]) await daemon(`/sim/disconnect?player=${n}`, {})
+  equal((await inside()).players.toSorted(), [1, 2])
+})
+await test('perf_check aponta a resource pesada, com o arquivo, a linha e o motivo, e poupa o que está certo', async () => {
+  await call('server_command', { command: 'ensure pesada' })
+  // O relógio do emulador corre enquanto um script espera.
+  const wait = (ms) => run({ do: 'lua', code: `Wait(${ms})`, timeoutMs: 60_000 })
+  await wait(11_000)
+  await wait(12_000)
+  await call('server_command', { command: 'pesada_nomes' })
+  const report = await call('perf_check', { resource: 'pesada' })
+  const client = readFileSync(join(here, 'server/resources/[demo]/pesada/client.lua'), 'utf8').split('\n')
+  const server = readFileSync(join(here, 'server/resources/[demo]/pesada/server.lua'), 'utf8').split('\n')
+  const at = ({ kind, side, file, line, certainty }) => [kind, side, file, line ? (side === 'client' ? client : server)[line - 1].trim().slice(0, 22) : 'sem linha', certainty]
+  const counted = report.problems.filter(({ certainty }) => certainty === 'measured').map(at).sort((a, b) => (a.join() < b.join() ? -1 : 1))
+  equal(counted, [
+    ['event', 'client', 'pesada/client.lua', "TriggerServerEvent('pe", 'measured'],
+    ['loop', 'client', 'pesada/client.lua', 'CreateThread(function(', 'measured'],
+    ['loop', 'server', 'pesada/ofuscada.lua', 'sem linha', 'measured'],
+    ['native', 'client', 'pesada/client.lua', 'GetGameTimer()', 'measured'],
+    ['nui', 'client', 'pesada/client.lua', 'SendNUIMessage({ hora ', 'measured'],
+    ['query', 'server', 'pesada/server.lua', "MySQL.scalar('SELECT n", 'measured'],
+    ['query', 'server', 'pesada/server.lua', 'nome(1)', 'measured'],
+  ])
+  const loop = report.problems.find(({ kind, side }) => kind === 'loop' && side === 'client')
+  equal([loop.line, loop.players, loop.text.includes('Wait na linha 9')], [6, [1, 2], true])
+  // Num arquivo de uma linha só, dois loops não são duas cópias de um.
+  const packed = report.problems.find(({ file }) => file === 'pesada/ofuscada.lua')
+  equal([packed.code, packed.text.startsWith('2 loops rodam a cada tick')], [undefined, true])
+  // As medidas do resmon, por resource e somadas por lado e player.
+  const row = report.resources.find(({ side }) => side === 'server')
+  if (!(row.memory_mb > 2)) throw new Error(`sem a memória do JavaScript: ${JSON.stringify(row)}`)
+  if (!(row.share > 0 && row.share <= 100 && row.inclusive_ms >= row.ms)) throw new Error(JSON.stringify(row))
+  equal(report.totals.map(({ side, player }) => [side, player]), [['server', undefined], ['client', 1], ['client', 2]])
+  const one = await call('perf_check', { side: 'server', all: true })
+  equal([...new Set([...one.resources, ...one.problems, ...one.totals].map(({ side }) => side))], ['server'])
+  const query = report.problems.find(({ kind, text }) => kind === 'query' && text.includes('20 vezes no mesmo tick'))
+  if (!query) throw new Error(JSON.stringify(report.problems.filter(({ kind }) => kind === 'query')))
+
+  // O histórico do servidor só cresce: aparece depois de algumas limpezas seguidas.
+  for (let i = 0; i < 4; i++) await wait(40_000)
+  const leak = (await call('perf_check', { resource: 'pesada', reset: true })).problems.find(({ kind }) => kind === 'memory')
+  equal([leak?.side, leak?.file], ['server', 'pesada/server.lua'])
+
+  // Reiniciada, ou com as medidas zeradas, começa do zero.
+  equal((await call('perf_check', { resource: 'pesada' })).problems, [])
+  const all = await call('perf_check')
+  equal(all.problems.some(({ resource }) => resource === 'agent_bridge' || resource === 'oxmysql'), false)
+  await fails('perf_check', { resource: 'nada' }, 'nada')
+  await call('server_command', { command: 'stop pesada' })
+})
 await test('a janela acompanha o modo de quem foi iniciado', async () => {
   const mode = async () => (await call('env_status')).mode
-  equal(await mode(), 'headless')
+  equal(await mode(), 'emulator')
   const token = readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
   await fetch('http://127.0.0.1:30925/mode/game', { method: 'POST', headers: { 'x-fxpilot-token': token } })
   equal(await mode(), 'game')
   await call('game_connect')
-  equal(await mode(), 'headless')
+  equal(await mode(), 'emulator')
 })
-page.close()
+await test('nenhuma linha dos logs cita o motor nem se diz simulador ou emulador', async () => {
+  const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
+  const logs = {}
+  for (const name of ['server', 'client', 'client2', 'nui', 'nui2']) {
+    logs[name] = (await (await fetch(`http://127.0.0.1:30925/logs/${name}?env=sim&raw=1&limit=100000`, { headers })).json()).lines
+  }
+  logs.notes = (await call('logs', { source: 'simulator', limit: 100_000 })).lines
+  equal([logs.server.length > 0, logs.client.length > 0, logs.notes.length > 0], [true, true, true])
+  equal(Object.entries(logs).flatMap(([name, lines]) => lines.filter((line) => BANNED.test(line)).map((line) => `${name}: ${line}`)), [])
+})
+page?.close()
 await test('para limpo', async () => equal((await call('env_control', { target: 'sim', action: 'stop' })).status.sim.running, false))
+await test('o player 2 tem um personagem pronto, que volta com o que mudou nele, e some numa conta nova', async () => {
+  const people = async () => (await call('db_query', { sql: 'SELECT id, name, name2, bank FROM characters ORDER BY id' })).rows.map(({ id, name, name2, bank }) => [id, name, name2, bank])
+  const ana = [1, 'Ana', 'Lima', 50]
+  await call('env_control', { target: 'sim', action: 'start' })
+  // Ele ganhou o dele na primeira vez que entrou, no outro início; os outros players também entraram, cada um com o seu.
+  equal((await people()).slice(0, 2), [ana, [2, 'Player', '2', 50]])
+  await call('db_query', { sql: "UPDATE characters SET bank = 777, name = 'Bia' WHERE id IN (1, 2)" })
+  await call('env_control', { target: 'sim', action: 'restart' })
+  equal((await people()).slice(0, 2), [ana, [2, 'Bia', '2', 777]])
+  const refused = await call('game_connect', { player: 1, new_account: true }).then(() => '', (error) => error.message)
+  equal(refused.includes('conta nova é para os players de 2 a 4'), true)
+  equal((await call('game_connect', { player: 2, new_account: true })).ok, true)
+  equal((await people()).some(([id]) => id === 2), false)
+  await call('env_control', { target: 'sim', action: 'stop' })
+})
+await test('fechada a janela, o emulador para sozinho', async () => {
+  const headers = { 'x-fxpilot-token': readFileSync(join(dir, '.bridge-token'), 'utf8').trim() }
+  const running = () => fetch('http://127.0.0.1:30940/').then(() => true, () => false)
+  await call('env_control', { target: 'sim', action: 'start' })
+  const closing = new AbortController()
+  equal((await fetch('http://127.0.0.1:30925/window', { headers, signal: closing.signal })).status, 200)
+  // Quem usava por último era a janela: o agente acabou faz tempo.
+  const long = new Date(Date.now() - 3600_000)
+  utimesSync(join(dir, '.sim/used'), long, long)
+  await pause(7000)
+  equal(await running(), true)
+  closing.abort()
+  for (let i = 0; i < 40 && (await running()); i++) await pause(500)
+  equal(await running(), false)
+})
+
+await test('com create_tables = false nada é criado nem listado como pendente', async () => {
+  // O emulador sozinho, sem o daemon, que leu a config com a opção ligada.
+  const bridge = Object.fromEntries(['fxmanifest.lua', 'shared.lua', 'server.lua', 'client.lua', 'ui.html'].map((name) => [name, readFileSync(join(here, '../../bridge/agent_bridge', name), 'utf8')]))
+  const settings = { dir: join(dir, 'server'), cfg: 'server.cfg', args: ['+exec', 'server.cfg'], only: [], http: false, seed: join(dir, 'snapshots/base.sql'), createTables: false, identifiers: [], map: false, bridge, token: 'teste', listen: '127.0.0.1:30940', devtools: 13982, players: 4, daemon: '127.0.0.1:30925', work: join(dir, '.sim') }
+  const sim = spawn(process.execPath, [join(here, '../dist/fxpilot-sim.js')], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const rcon = createSocket('udp4')
+  try {
+    sim.stdin.write(`${JSON.stringify(settings)}\n`)
+    const [ready] = await once(sim.stdout, 'data')
+    equal(JSON.parse(String(ready)).created, [])
+    const ask = async (route, body = {}) =>
+      (await fetch(`http://127.0.0.1:30940/sim/${route}`, { method: 'POST', headers: { 'x-agent-token': 'teste' }, body: JSON.stringify(body) })).json()
+    const { missing, next } = await ask('db_tables')
+    equal([missing, next.includes('desligado')], [[], true])
+    if (!(await ask('db_query', { sql: 'SELECT * FROM loja' })).error?.includes("doesn't exist")) throw new Error('loja foi criada')
+    const reply = once(rcon, 'message')
+    rcon.send(Buffer.concat([Buffer.alloc(4, 0xff), Buffer.from('rcon teste montada')]), 30940, '127.0.0.1')
+    const [answer] = await reply
+    if (!String(answer).includes("doesn't exist")) throw new Error(String(answer))
+  } finally {
+    rcon.close()
+    sim.stdin.end()
+    await once(sim, 'exit')
+  }
+})
 
 child.kill()
 const last = token()

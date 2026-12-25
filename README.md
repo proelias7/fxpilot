@@ -12,7 +12,7 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 |---|---|---|
 | Core | `src/` (Rust) | One binary: the `mcp`, `daemon` and `install` modes, plus `call` to run one tool from a shell |
 | Bridge | `bridge/agent_bridge/` (Lua) | Resource that runs the actions in the game; embedded in the binary |
-| Simulator | `sim/` (TypeScript, on Node 22+) | A fake server and fake clients that run your resources without the game; embedded in the binary |
+| Emulator | `sim/` (TypeScript, on Node 22+) | A fake server and fake clients that run your resources without the game; embedded in the binary |
 | Interface | `ui/` (Tauri + React) | Window with process state, logs and the docked game |
 | Claude Code plugin | `plugins/fxpilot/` (JS) | Serves the MCP and brings what you draw over the game into the open conversation |
 
@@ -21,7 +21,7 @@ For local development only. The bridge runs arbitrary Lua on the server and the 
 - **Client actions:** the core talks to the FiveM NUI DevTools (`localhost:13172`) and calls a bridge NUI callback. It does not go through the server; about 10 ms per call.
 - **Server Lua:** bridge HTTP route at `http://127.0.0.1:30120/agent_bridge/`, guarded by a token and restricted to `127.0.0.1` and `server_mode "development"`. About 50 ms.
 - **NUI:** clicks, keys and DOM reads go through DevTools, without moving the cursor.
-- **Daemon:** resident process that owns the database and any FXServer it starts. It exposes a local API (`daemon.listen`) used by the MCP and the interface. The MCP starts it on its own when needed. The daemon and the window are started through Explorer with shortcuts written next to `fxpilot.toml` (`fxpilot-daemon.lnk`, `fxpilot-ui.lnk`), so they survive the Claude app updating or closing.
+- **Daemon:** resident process that owns the database and any FXServer it starts. It exposes a local API (`daemon.listen`) used by the MCP and the interface. The MCP starts it on its own when needed. It leaves by itself after 10 minutes with no window open, no agent using it and nothing of yours to look after (the database or server it started, or an open FiveM). The daemon and the window are started through Explorer with shortcuts written next to `fxpilot.toml` (`fxpilot-daemon.lnk`, `fxpilot-ui.lnk`), so they survive the Claude app updating or closing.
 - **Server logs:** complete when fxpilot starts the server (process output, also written to `logs/server.log`). With a server started elsewhere, only what the bridge captured since it came up.
 
 ## Claude Code plugin (recommended)
@@ -346,28 +346,28 @@ Text results go to stdout; images are saved as `.jpg` in `screenshots/` next to 
 
 | Group | Tools |
 |---|---|
-| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (simulator maps) |
+| Game | `game_state`, `game_lua`, `game_run`, `game_screenshot`, `game_connect`, `user_drawing`, `coords_check` (emulator maps), `perf_check` (emulator) |
 | NUI | `nui_list`, `nui_snapshot`, `nui_click`, `nui_type`, `nui_key`, `nui_eval`, `nui_screenshot` |
 | Environment | `env_status`, `env_control`, `server_command`, `logs` |
 | Interface | `ui_open` |
-| Database | `db_query`, `db_snapshot`, `db_restore`, `db_snapshots` |
+| Database | `db_query`, `db_snapshot`, `db_restore`, `db_snapshots`, `db_tables` (emulator) |
 
 `ui_open` opens the fxpilot interface window (`fxpilot-ui.exe`, next to `fxpilot.exe`) and confirms the process is running; it fails if the window does not appear within 15 s. `game_connect` and `env_control` (client/all) already open it along with the game (`client.open_ui`); call `ui_open` when the user asks only to open fxpilot, or when `interface` came back as `failed`. The same thing is available from the shell as `fxpilot.exe --config fxpilot.toml ui`.
 
 `game_run` runs several steps in one call, stops at the first one that fails, and returns the player's final state and the new errors from all three logs. When the last step is `nui_click`, `nui_key` or `command`, it also waits up to `settle_ms` (default 1000, 0 turns it off) for the interface to react and returns it in `screen`: the new `nui_snapshot`, the interfaces that opened or closed, or a note that nothing changed. The standalone `nui_click` and `nui_key` do the same, so the agent does not need a second call to see the result.
 
-## Headless and Game modes
+## Emulator and Game modes
 
-fxpilot has two modes. The agent picks one by context and prefers Headless; the window follows its choice, and you can switch at the top of the sidebar. Switching starts and stops nothing.
+fxpilot has two modes. The agent picks one by context and prefers Emulator; the window follows its choice, and you can switch at the top left. The buttons of the window are icons: point at one to see its name. Switching starts and stops nothing.
 
 | Mode | `env` | What runs | Use it for |
 |---|---|---|---|
-| **Headless** | `"sim"` (default) | A simulated server (**Server**) with a player inside it (**Simulator**). No FiveM, FXServer or MariaDB | Logic, events, commands, NUI and database |
+| **Emulator** | `"sim"` (default) | An emulated server (**Server**) with up to 4 players inside it. No FiveM, FXServer or MariaDB | Logic, events, commands, NUI and database |
 | **Game** | `"game"` | The real database, FXServer and FiveM, with player 2 | Physics, vehicles, animations, visuals and the GTA map |
 
-### Headless: test without the game
+### Emulator: test without the game
 
-Every game, NUI, server, log and database tool takes `env`, and acts on the simulator without it. The simulator runs the resources of `server.dir` in a fake server with fake clients, with no FiveM, FXServer or MariaDB, and it stays up between calls.
+Every game, NUI, server, log and database tool takes `env`, and acts on the emulator without it. The emulator runs the resources of `server.dir` in a fake server with fake clients, with no FiveM, FXServer or MariaDB, and it stays up between calls.
 
 ```json
 {"steps": [
@@ -376,36 +376,55 @@ Every game, NUI, server, log and database tool takes `env`, and acts on the simu
 ]}
 ```
 
-1. `game_connect` starts it and joins. `player: 2` joins a second player.
+1. `game_connect` starts it and joins. `player: 2`, `3` or `4` joins another player, up to four.
 2. Use the same tools you would use on the game. For the real one, pass `env: "game"`.
-3. After editing a script, `server_command` with `restart <resource>` reads it from disk again.
+3. After editing a script, `server_command` with `restart <resource>` reads it from disk again. For a model or texture in a `stream` folder, `refresh` is enough: objects already in the scene change too.
 4. `env_control` with `target: sim` starts, stops or restarts it. It is not part of `all`.
 
 What it does:
 
 - Runs client and server Lua and JavaScript, events, exports, state bags, commands and `oxmysql`, on the [FiveRunner](https://github.com/DariusHQ/fiverunner) engine (MIT).
-- Shows the NUIs in a real browser, so clicks, keys and screenshots work as in the game. On Windows it is a WebView2 window that fxpilot puts on its stage: you and the agent use the same page. Where `fxpilot-ui.exe` is missing it is the installed Edge or Chrome with no window, and only the agent can use it.
+- Shows the NUIs in a real browser, so clicks, keys and screenshots work as in the game. On Windows it is a WebView2 window that fxpilot puts on its stage: you and the agent use the same page. It never opens your Edge or Chrome: if `fxpilot-ui.exe` is missing or does not start, joining fails and says why, unless `sim.browser` points to a browser to use with no window. Then only the agent can use it.
 - Reads the collision of the maps your resources stream (`.ybn`, placed by `.ymap`): walls stop the ped, `go_to` walks around them, and ground height, raycasts and line of sight answer from it.
-- Draws what the game camera sees, from behind the player: the player and everyone around as stand-in figures, vehicles at their real size, objects as boxes, the walls and floors of your maps, and what scripts draw (markers, lines, boxes, 3D text). `game_screenshot` returns that view, and the fxpilot window shows it live: WASD moves the player where the camera looks, dragging turns the camera, scrolling moves it closer. The ground is the drawn map of Los Santos, laid flat. It is only a background and says nothing about collision. Its tiles are downloaded from [gtav-map-tiles](https://github.com/VIRUXE/gtav-map-tiles) as you look at them and kept in `~/.fxpilot/map`; the artwork belongs to Rockstar Games. Offline, the ground is plain.
-- Shows the map from above, too: **Map** has the player in the middle, **City** the whole map with every player, vehicle and blip, and **Camera** goes back.
-- Shows the script interfaces (NUI) over that view. Click it and the keyboard and mouse go to the simulated game, or to the interface that has the focus; **Interfaces** hides them.
-- Shows what a script camera sees while one is on (character selection and creation, clothes, barber, garage). The colours of a figure change with its clothes, but it is not the real model or outfit. A character the script hid is see-through.
+- Draws what the game camera sees, from behind the player: the player and everyone around as low-poly stand-in figures, vehicles at their real size, objects with the real shape and textures of the models in your `stream` folders (those of the base game show as one see-through collision box, whatever number of pieces they have), the walls and floors of your maps, and what scripts draw: markers of every type, lines, boxes, texts and sprites, with the textures the scripts create and those of your `stream` folders (`.ytd`), live DUI pages (`CreateDui`) included, also over the texture of a streamed model (`AddReplaceTexture`). A texture of the base game shows as a frame with its name. `game_screenshot` returns that view, and the fxpilot window shows it live: WASD moves the player where the camera looks, dragging turns the camera, scrolling moves it closer. The ground is the drawn map of Los Santos, laid flat. It is only a background and says nothing about collision. Its tiles are downloaded from [gtav-map-tiles](https://github.com/VIRUXE/gtav-map-tiles) as you look at them and kept in `~/.fxpilot/map`; the artwork belongs to Rockstar Games. Offline, the ground is plain.
+- Does what the game itself does with your keys: **F** gets in and out of vehicles, **Space** jumps, or pulls the handbrake at the wheel, left **Ctrl** crouches, **E** is the horn and **H** the headlights. Scripts have the last word, as in the game: a disabled control, a locked door or a task given to the ped stops the key. Every default keyboard and mouse control of GTA V reaches `IsControlPressed` and the like.
+- Shows the map from above, too: **Map** has the player in the middle, **City** the whole map with every player, vehicle and blip, and **Camera** goes back. Clicking the map sets the waypoint, and clicking the waypoint removes it.
+- Puts up to four players on the stage. **Add player** in the sidebar creates one, drag the gaps between the views to resize them, and the arrows at the end of a player's bar, or its name in the sidebar, give it the whole preview and bring the others back.
+- Has the pause menu: **Esc** or **P** opens the map of the city, and again goes back to the player. As in the game, an interface with the focus gets the Esc first, and scripts can tell the menu is open (`IsPauseMenuActive`), open it, close it or keep it from opening.
+- Joins as the game does: with the window open, the loading screen of the server (`loadscreen` in a manifest) covers the view until the scripts shut it down, with its progress, its cursor and what `deferrals.handover` sent. Then come the character selection and the spawn.
+- Has the F8 console: **F8** opens a field over the view that runs a command as that player and shows the answer. The arrows bring back earlier commands, and **Esc** closes only the field.
+- Has the minimap of the game, in the corner of each player's screen: it turns with the camera, tilts while driving and shows blips, the waypoint and the north. Scripts show, hide, move, zoom and lock it as in the game, and a mask that a resource streams (`AddReplaceTexture` on `radarmasksm`) cuts it. Its place, size, colors and zoom were measured on a FiveM screenshot. It has no route to the waypoint and no health or armour bars.
+- Shows the script interfaces (NUI) over that view. Click it and the keyboard and mouse go to the emulated game, or to the interface that has the focus; **Interfaces** hides them.
+- Shows what a script camera sees while one is on (character selection and creation, clothes, barber, garage). Everyone has the same body, clothes and skin tone, and only the colour of the clothes changes: player 1 wears blue, 2 purple, 3 teal and 4 pink until they change clothes, each other outfit has a colour of its own, and going back to an outfit brings its colour back. Scripts still read the pieces they set. It is not the real model or outfit. A character the script hid is see-through.
+- Keeps the state scripts set and read back: vehicle models, parts, damage and paint, weapons and ammo, ragdoll, scenarios, synchronized scenes, particles, relationship groups, the HUD. The server reads what each client did to its entities. The models are those of GTA V, plus the ones in the `vehicles.meta` and `weapons.meta` of your resources.
 - Lists the natives that do nothing in it, and return zero, in `logs` with `source: simulator`.
 - Checks coordinates. `coords_check` says whether a ped fits at a position, whether it is inside a wall, under the ground or in the air, and the nearest free spot. Where no resource brings a map it answers `unknown`, never free: the GTA base map is not read.
+- Reports performance problems. `perf_check` lists the resources with problems and where each one is (file, line, function and reason), plus what `resmon` shows for every resource on the server and on the client (ms, time %, inclusive ms and memory), and its peak, threads, natives, events and queries. `all` returns every resource and `side` picks one side. Streaming memory is not measured. Counts (`measured`) hold in the game; what depends on time (`suspect`) is to be confirmed with `resmon`: the milliseconds here are only for comparing resources, and before and after a change. In the window, the pulse icon in the log panel shows the same report, with the server and the client scripts apart (side by side when there is room), and a click on a file copies its path and line.
 - Skips waiting: while a call waits on the game (`Wait`, `go_to`, `wait_until`) and nothing else is going on, its clock runs as fast as the machine allows.
 - Keeps the database in memory, starting from a copy of the real one made at every start. The real database is only read; if it is stopped, fxpilot starts it for the copy and stops it again. The copy stays in `.sim/database.sql`, next to `fxpilot.toml`, and holds the same data as your database, so do not share it. To always start from the same data, point `sim.seed` at a `db_snapshot`. Your server folder is only read.
+- Creates the tables your scripts use and the real database lacks, in memory only, and says so in the server console. The structure comes from a `.sql` of the resources, from the `CREATE TABLE` of a script or, with neither, from a guess by the queries, adjusted to the values the scripts send. Tables with a definition are created at start; one that would be a guess only when a script first queries it, and `db_tables` shows it as `pending` until then. `db_tables` lists them, and `define` replaces a wrong guess. The real database still lacks them: run the SQL there yourself. `sim.create_tables = false` turns it off.
 
-What it does not do: the base map of GTA V, physics, traffic, animations and 3D images. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and are listed in the `simulator` log. Check the work in the real game before calling it done.
+It does not stay behind: closing the fxpilot window stops the emulator and the screen of each player, unless an agent used it in the last two minutes. An agent can also use it with no window; it then stops 10 minutes after the last tool call. Players 2 to 4 have accounts of their own, each with its own license, and each number is always the same account. The first time one of them joins without a character, it gets a ready one: a copy of the most complete character of player 1, with another name (`Player 2`), phone and documents, and without the cars, houses and jobs. It shows on the character screen of your server, where a new one can be created too. The accounts and characters these players create, and what they get in the game, come back at the next start: they are kept in `.sim/players.json`, next to `fxpilot.toml`, and never reach the real database. To test a brand new account, use `game_connect` with `new_account: true`; deleting `.sim/players.json` forgets everyone. They get ids in a range of their own (1001 and up in a small database), so they do not clash with the ids of the real one.
+
+What it does not do: the base map of GTA V and its roads, physics, traffic, sound and 3D images. An animation or scene counts as playing, always for one second, but moves nobody. Maps encrypted by Cfx escrow cannot be read, and natives the engine does not implement return zero and are listed in the `simulator` log. Check the work in the real game before calling it done.
 
 It needs Node 22 or newer. The optional `[sim]` section of `fxpilot.toml` is described in `fxpilot.example.toml`.
 
 ## Show the agent what you mean
 
-Two icons sit over the top left corner of the docked game. **Control** (gamepad) hands your keyboard and mouse to the game, until you press left Ctrl+Alt or switch windows, and **Draw** (pencil) freezes the game image so you can draw on top of it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard.
+**Draw** (in the top bar) freezes the preview so you can draw on top of any player in it. **Send** delivers the annotated image to the agent, which reads it with `user_drawing`, and also copies it to the clipboard. With several players in the preview, the agent gets the view you drew on, or the whole preview, with the name of each player, when you drew on more than one.
+
+In Game mode, **Control** (gamepad, over the top left corner of the docked game) hands your keyboard and mouse to the game, until you press left Ctrl+Alt or switch windows. The emulator does not need it: a click on a view already gives it your keyboard and mouse.
 
 ### Straight to the open conversation
 
-Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude Code](#claude-code-plugin-recommended) installed, the message goes to the most recently used open Claude Code conversation of the project, which receives it as a prompt. Otherwise (no plugin or no open conversation) the drawing stays pending and the agent reads it with `user_drawing`.
+Draw, type in the balloon and press Enter. With the [fxpilot plugin for Claude Code](#claude-code-plugin-recommended) installed, the message can go straight to an open Claude Code conversation of the project, which receives it as a prompt.
+
+The **To** list under your message says who gets it: the Claude Code conversations open on this PC, the open windows of the Claude desktop app, or nobody (the drawing is only saved). fxpilot never picks one for you. It remembers your choice for each server and asks again when that conversation is not open, or when two have the same name. It also asks for a message, so the agent does not have to guess what you want.
+
+Pick a window of the Claude app when you are talking to Claude in the cloud, or the plugin is not installed: fxpilot pastes the image and your message there and sends them. It takes the keyboard for a few seconds, never touches a draft you left in the chat, sends nothing if the window moved to another conversation, and tells you when it could not send. In that case the drawing stays pending and the agent reads it with `user_drawing`.
+
+Log lines work the same way: select them in the log panel, type in the balloon that opens next to them and press Enter. The agent gets the lines, which log they came from (server, client or NUI, player 1 or 2, simulator or real game) and your message, and the same **To** list says who gets them. Ctrl+C still copies the selection.
 
 The plugin finds the daemon through `~/.fxpilot/daemons/<port>.json` (`%USERPROFILE%` on Windows), written when the daemon starts. It holds the local API token, so do not share it.
 
@@ -416,6 +435,8 @@ A remote agent (for example one that reaches your PC through Portspace and runs 
 - It may use another `fxpilot.toml`: if a daemon of the same `server.dir` is already on the same `daemon.listen` (found through the file above, under the same user), it shares that daemon's token and drawings, and never restarts or stops it over a version difference.
 
 ## Testing multiplayer with a second player
+
+In the emulator, `game_connect` with `player` 2, 3 or 4 is all it takes, and each one is its own account. The rest of this section is about the real game.
 
 FiveM can run a second client on the same PC (`FiveM.exe -cl2`), and fxpilot drives both.
 
@@ -445,6 +466,14 @@ fxpilot opens player 2 through a shortcut it writes next to `fxpilot.toml` (`fxp
 - Stopping the daemon while it owns the server leaves FXServer with nowhere to write. Stop the server first (`env_control`).
 - `db_restore` overwrites the current database with the snapshot.
 
+## Developing
+
+```powershell
+node scripts/dev.mjs --config <fxpilot.toml>
+```
+
+Opens the window from source. Changes in `ui/src` show up at once, changes in `sim/` are bundled again in about a second and apply when the emulator restarts, and changes in Rust are compiled in debug with the window still open, which then reopens. Closing the window (or Ctrl+C) stops everything it started: the daemon, the emulator and the Vite server. Debug builds read the emulator from `sim/dist` instead of embedding it.
+
 ## Tests
 
 ```powershell
@@ -459,7 +488,7 @@ node tests/e2e.mjs --reconnect
 node sim/build.mjs; cargo build; node sim/test/run.mjs
 ```
 
-`sim/build.mjs` downloads the engine at the commit in `sim/engine.json` and bundles the simulator into `sim/dist`, which `cargo build` embeds. Without it fxpilot still builds, and only the simulator is missing. `sim/test/run.mjs` tests the simulator through the MCP and needs no game.
+`sim/build.mjs` downloads the engine at the commit in `sim/engine.json` and bundles the emulator into `sim/dist`, which `cargo build` embeds. Without it fxpilot still builds, and only the emulator is missing. `sim/test/run.mjs` tests the emulator through the MCP and needs no game.
 
 `cargo test` covers the pure parts of the core. `tests/e2e.mjs` exercises the tools through the MCP and needs the environment up, with the character in game. It was written against a specific server (its own panel, commands and login screen): on another server, some tests need adjusting. With `--reconnect` it also drops the client from the server and tests the way back, picking the `FXPILOT_E2E_CHARACTER` character at login.
 

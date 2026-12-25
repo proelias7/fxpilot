@@ -1,7 +1,7 @@
-import type { NativeContext, ResourceManager } from '../engine/src/core/engine/index.ts'
+import type { ResourceManager } from '../engine/src/core/engine/index.ts'
 import type { ClientEntity } from '../engine/src/core/engine/world/client.ts'
 import { hashString } from '../engine/src/core/natives/index.ts'
-import { setterOf } from './natives.ts'
+import { callerOf, contextSetterOf, setterOf } from './natives.ts'
 
 /** Veículos que IsPedInAnyPoliceVehicle reconhece no jogo. */
 const POLICE = new Set(
@@ -33,36 +33,20 @@ export function missing(client: ResourceManager): void {
     wanted.next = Math.min(wanted.next, wanted.most)
   })
 
-  // Ninguém pula nem troca de arma com animação aqui: false é a resposta certa.
-  set('IsPedJumping', 'BOOL', 'Ped ped', () => false)
-  set('IsPedJumpingOutOfVehicle', 'BOOL', 'Ped ped', () => false)
+  // Ninguém troca de arma com animação aqui: false é a resposta certa.
   set('IsPedSwappingWeapon', 'BOOL', 'Ped ped', () => false)
   set('IsPedInAnyPoliceVehicle', 'BOOL', 'Ped ped', (ped: number) => {
     const vehicle = entity(ped)?.vehicle
     return vehicle !== undefined && POLICE.has(vehicle.model >>> 0)
   })
-  const create = client.natives.byName('CreatePed')!.impl as (ctx: NativeContext, ...args: unknown[]) => number
-  const inside = client.natives.byName('CreatePedInsideVehicle')!
-  client.natives.register({
-    ...inside,
-    result: 'Ped',
-    params: ['Vehicle vehicle', 'int pedType', 'Hash model', 'int seat', 'BOOL networked', 'BOOL script'].map((param) => {
-      const [type, name] = param.split(' ') as [never, string]
-      return { type, name }
-    }),
-    impl: (ctx: NativeContext, vehicle: number, type: number, model: number, seat: number, networked: boolean, script: boolean) => {
-      const car = entity(vehicle)
-      if (car === undefined) return 0
-      const handle = create(ctx, type, model, car.x, car.y, car.z, 0, networked, script)
-      entity(handle)?.enterVehicle(car, seat)
-      return handle
-    },
+  const create = callerOf(client, 'CreatePed')
+  contextSetterOf(client)('CreatePedInsideVehicle', 'Ped', 'Vehicle vehicle, int type, Hash model, int seat, BOOL networked, BOOL script', (ctx, vehicle, type, model, seat, networked, script) => {
+    const car = entity(vehicle)
+    if (car === undefined) return 0
+    const handle = create(ctx, type, model, car.x, car.y, car.z, 0, networked, script) as number
+    entity(handle)?.enterVehicle(car, seat)
+    return handle
   })
-
-  let bigmap = { on: false, full: false }
-  set('SetBigmapActive', 'void', 'BOOL on, BOOL full', (on: boolean, full: boolean) => void (bigmap = { on, full }))
-  set('IsBigmapActive', 'BOOL', '', () => bigmap.on)
-  set('IsBigmapFull', 'BOOL', '', () => bigmap.on && bigmap.full)
 
   // Decorators: valores presos a uma entidade, só depois de registrados com o tipo.
   const types = new Map<string, number>()
@@ -94,16 +78,4 @@ export function missing(client: ResourceManager): void {
   set('DecorGetBool', 'BOOL', DECORATED, (handle: number, name: string | null) => read(handle, name) === true)
   set('DecorGetInt', 'int', DECORATED, (handle: number, name: string | null) => Number(read(handle, name) ?? 0))
   set('DecorGetFloat', 'float', DECORATED, (handle: number, name: string | null) => Number(read(handle, name) ?? 0))
-
-  // Telas de DUI: existem para o script, que recebe um identificador, mas a página não é desenhada.
-  let lastDui = 0
-  const duis = new Set<number>()
-  set('CreateDui', 'int', 'char* url, int width, int height', () => {
-    if (lastDui === 0) client.output.diagnose('dui', 'CreateDui devolve um identificador, mas a página não é aberta nem desenhada em textura nenhuma.')
-    duis.add(++lastDui)
-    return lastDui
-  })
-  set('GetDuiHandle', 'char*', 'int dui', (dui: number) => (duis.has(dui) ? `dui_${dui}` : ''))
-  set('IsDuiAvailable', 'BOOL', 'int dui', (dui: number) => duis.has(dui))
-  set('DestroyDui', 'void', 'int dui', (dui: number) => void duis.delete(dui))
 }

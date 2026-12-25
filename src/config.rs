@@ -125,7 +125,7 @@ impl Default for Update {
 pub struct Sim {
     /// Endereço do servidor simulado (HTTP das resources e RCON).
     pub listen: String,
-    /// DevTools do player 1 simulado; o do player 2 fica na porta seguinte.
+    /// DevTools do player 1 simulado; os dos players 2 a 4 ficam nas portas seguintes.
     pub devtools: String,
     /// Só estas resources, com as dependências delas. Vazio: as do cfg do servidor.
     pub resources: Vec<String>,
@@ -133,11 +133,16 @@ pub struct Sim {
     pub http: bool,
     /// Snapshot (db_snapshot) fixo para o banco simulado. Sem ele, uma cópia nova do banco real a cada início.
     pub seed: Option<String>,
+    /// Cria, só na memória do emulador, as tabelas que os scripts usam e o banco não tem.
+    pub create_tables: bool,
+    /// Identificadores dos players simulados (license:..., steam:...). Sem eles, os de quem entrou no servidor de
+    /// verdade pelo fxpilot (`identity_file`).
+    pub identifiers: Vec<String>,
     /// Lê a colisão dos mapas das resources.
     pub map: bool,
     /// node (22 ou mais novo) que roda o simulador.
     pub node: PathBuf,
-    /// Edge ou Chrome que abre as NUIs, sem janela. Sem ele, o que estiver instalado.
+    /// Edge ou Chrome que abre as NUIs, sem janela, quando o fxpilot-ui.exe não abre. No Windows, sem ele, dá erro.
     pub browser: Option<PathBuf>,
 }
 
@@ -149,6 +154,8 @@ impl Default for Sim {
             resources: Vec::new(),
             http: false,
             seed: None,
+            create_tables: true,
+            identifiers: Vec::new(),
             map: true,
             node: "node".into(),
             browser: None,
@@ -164,14 +171,25 @@ impl Config {
         cfg.simulated = true;
         cfg.server.endpoint = self.sim.listen.clone();
         cfg.client.devtools = self.sim.devtools.clone();
-        cfg.client.devtools2 = self.sim.devtools.rsplit_once(':').map(|(host, _)| format!("{host}:{}", self.sim_port(Player::Two)));
         cfg
     }
 
-    /// Porta de DevTools do player no simulador.
-    pub fn sim_port(&self, player: Player) -> u16 {
-        let first: u16 = self.sim.devtools.rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or(13182);
-        first + u16::from(player.number()) - 1
+    /// Os identificadores que o servidor de verdade viu no player, para o simulado achar os personagens dele na cópia do banco.
+    pub fn identity_file(&self) -> PathBuf {
+        self.dir.join(".sim").join("identity.json")
+    }
+
+    /// Os identificadores dos players simulados; vazio: os de um player novo.
+    pub fn identifiers(&self) -> Vec<String> {
+        if !self.sim.identifiers.is_empty() {
+            return self.sim.identifiers.clone();
+        }
+        std::fs::read_to_string(self.identity_file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// Porta de DevTools do simulador: a página de cada player é achada nela por `nui_root`.
+    pub fn sim_devtools_port(&self) -> u16 {
+        self.sim.devtools.rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or(13182)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -186,13 +204,26 @@ impl Config {
     /// Endereço do DevTools da NUI do player. Os dois FiveM usam a mesma porta: o primeiro fica com o
     /// IPv4 e o segundo, achando a porta ocupada, com o IPv6.
     pub fn devtools(&self, player: Player) -> String {
+        if self.simulated {
+            return self.sim.devtools.clone();
+        }
         match player {
             Player::One => self.client.devtools.clone(),
-            Player::Two => self.client.devtools2.clone().unwrap_or_else(|| {
+            // O Game não tem os players 3 e 4 (Players::get).
+            _ => self.client.devtools2.clone().unwrap_or_else(|| {
                 let port = self.client.devtools.rsplit_once(':').map_or("13172", |(_, port)| port);
                 format!("[::1]:{port}")
             }),
         }
+    }
+
+    /// A página raiz da NUI do player. O navegador do simulador não tem o esquema nui:// e mostra a de todos os
+    /// players, cada uma com o número no endereço (sim/src/browser.ts).
+    pub fn nui_root(&self, player: Player) -> String {
+        if self.simulated {
+            return format!("https://cfx-nui-game/ui/root.html?player={}", player.number());
+        }
+        "nui://game/ui/root.html".into()
     }
 
     /// Linhas do cfg do servidor na ordem em que o FXServer as lê, seguindo cada `exec`

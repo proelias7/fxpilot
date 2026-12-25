@@ -104,7 +104,7 @@ impl Db {
         let bytes = size["rows"][0]["bytes"].as_u64().unwrap_or(0);
         if bytes > MAX_COPY {
             bail!(
-                "ele tem {} MB e o simulador guarda o banco na memória; faça um snapshot menor e aponte-o em sim.seed",
+                "ele tem {} MB e o emulador guarda o banco na memória; faça um snapshot menor e aponte-o em sim.seed",
                 bytes / 1024 / 1024
             );
         }

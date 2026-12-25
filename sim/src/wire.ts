@@ -2,15 +2,19 @@ import { createSocket, type Socket } from 'node:dgram'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 import type { Screen } from './browser.ts'
+import { forAgent } from './performance.ts'
 import type { Simulator } from './simulator.ts'
 import { placeOf } from './world.ts'
 
 /** O que o fxpilot pede ao simulador além do que pediria a um servidor de verdade. */
 export interface Control {
   status(): unknown
-  connect(player: number): Promise<unknown>
+  /** `fresh`: como uma conta nova, sem o personagem guardado nem um pronto. */
+  connect(player: number, fresh: boolean): Promise<unknown>
   disconnect(player: number): unknown
   screen(player: number): Screen | undefined
+  /** A janela do fxpilot está olhando a tela deste player, ou esperando por ela. */
+  look(player: number): ReturnType<Screen['look']> | undefined
   shutdown(): void
 }
 
@@ -95,28 +99,30 @@ export class Wire {
       case 'status':
         return this.#control.status()
       case 'connect':
-        return this.#control.connect(player)
+        return this.#control.connect(player, args.new_account === true)
       case 'disconnect':
         return this.#control.disconnect(player)
       case 'shutdown':
         setTimeout(() => this.#control.shutdown(), 50)
         return { ok: true }
       case 'map':
+        await this.#simulator.mapped
         return map.report
       case 'screen': {
         const client = clients.get(player)
-        const screen = this.#control.screen(player)
-        return client === undefined || screen === undefined ? null : { ...placeOf(client.manager, map), ...screen.look() }
+        const look = this.#control.look(player)
+        return client === undefined || look === undefined ? null : { ...placeOf(client.manager, map), ...look }
       }
       case 'view':
         this.#control.screen(player)?.choose(args.view as Record<string, unknown>)
         return { ok: true }
       case 'shoot': {
         const screen = this.#control.screen(player)
-        if (screen === undefined) throw new Error(`o player ${player} não está no simulador`)
+        if (screen === undefined) throw new Error(`o player ${player} não está no emulador`)
         return { data: await screen.shoot() }
       }
       case 'coords': {
+        await this.#simulator.mapped
         const radius = Math.min(50, Number(args.radius) || 15)
         const points = args.points as { x: number; y: number; z: number }[]
         return {
@@ -132,16 +138,31 @@ export class Wire {
         const log = args.source === 'server' ? serverLog : args.source === 'notes' ? notes : clients.get(player)?.log
         return log?.since(Number(args.since ?? 0), args.colored === true) ?? { lines: [], cursor: 0 }
       }
-      case 'db_query':
-        return database.query(String(args.sql))
+      case 'perf': {
+        const only = typeof args.resource === 'string' ? args.resource : undefined
+        if (only !== undefined && this.#simulator.engine.server.getResource(only) === undefined) throw new Error(`não há a resource ${only} no emulador`)
+        const report = this.#simulator.performance(only, args.reset === true)
+        return args.full === true ? report : forAgent(report, only, { all: args.all === true, side: typeof args.side === 'string' ? args.side : undefined })
+      }
+      case 'db_query': {
+        const answer = database.query(String(args.sql))
+        // O que o agente dá a um player de teste também volta depois.
+        this.#simulator.keeper.wrote(String(args.sql))
+        return answer
+      }
       case 'db_snapshot':
         return database.snapshot(String(args.name))
       case 'db_restore':
         return database.restore(String(args.name))
       case 'db_snapshots':
         return database.snapshots()
+      case 'db_tables': {
+        const { tables } = this.#simulator
+        if (typeof args.define === 'string') return tables.define(args.define)
+        return typeof args.table === 'string' ? tables.describe(args.table) : tables.report()
+      }
       default:
-        throw new Error(`o simulador não conhece ${name}`)
+        throw new Error(`o emulador não conhece ${name}`)
     }
   }
 

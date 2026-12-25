@@ -1,4 +1,5 @@
 // Desenha o mundo simulado visto de cima: é o que a janela mostra no lugar da câmera quando se escolhe o mapa.
+import { drawItem, layered } from './hud.js'
 
 const COLORS = { ped: '#e8e4dc', player: '#f78135', vehicle: '#4f8fcf', object: '#a8937a', edge: 'rgba(13,15,20,.8)' }
 
@@ -53,13 +54,13 @@ function drawCity(g, tile, X, Y, scale) {
  * @typedef {[number, number, number, number]} Color
  * @typedef {{ type: 'ped' | 'vehicle' | 'object', self: boolean, player: boolean, x: number, y: number, z: number, heading: number,
  *   box: number[], name: string, model: string, plate: string, hidden: boolean, dead: boolean, inside: boolean }} Entity
- * @typedef {{ kind: 'rect', x: number, y: number, w: number, h: number, color: Color }
- *   | { kind: 'text', x: number, y: number, text: string, scale: number, align: 'left' | 'center' | 'right', color: Color }} Hud
+ * @typedef {{ at?: [number, number, number], x: number, y: number, color: Color } & ({ kind: 'rect', w: number, h: number }
+ *   | { kind: 'sprite', w: number, h: number, turn: number, name: string, image?: string, uv?: number[] }
+ *   | { kind: 'text', text: string, parts?: [string, number[]?][], scale: number, align: 'left' | 'center' | 'right', font: number, letter: number, outline?: true, shadow?: true, wrap?: [number, number] })} Hud
  * @typedef {{
- *   markers: { type: number, x: number, y: number, z: number, w: number, l: number, h: number, heading: number, color: Color }[],
+ *   markers: import('./markers.js').Marker[],
  *   lines: [number, number, number, number, number, number, Color][],
- *   areas: { points: number[], rise?: number, color: Color }[],
- *   labels: { x: number, y: number, z: number, text: string, color: Color }[],
+ *   areas: { points: number[], rise?: number, color: Color, image?: string, uv?: number[] }[],
  *   hud: Hud[], help: string, notices: string[],
  * }} Drawn
  * @typedef {{ at: number[], walls: number[], floors: number[] }} Plan
@@ -182,12 +183,12 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
   }
 
   const placed = []
-  const label = (text, x, y, color, size = 12) => {
+  const label = (text, x, y, color) => {
     if (!text) return
-    g.font = `600 ${size * ratio}px ${UI}`
+    g.font = `600 ${12 * ratio}px ${UI}`
     const half = g.measureText(text).width / 2
     // Nome em cima de nome (o jogador e o veículo dele): o segundo sobe uma linha.
-    const line = (size + 3) * ratio
+    const line = 15 * ratio
     for (let i = 0; i < placed.length; i++) {
       const other = placed[i]
       if (Math.abs(other.x - x) >= other.half + half || Math.abs(other.y - y) >= line) continue
@@ -211,7 +212,6 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
   }
   // Vista de longe, a cidade inteira cabe na tela: só o essencial tem nome.
   const far = scale < 0.4 * ratio
-  const close = scale >= 4 * ratio
   const inView = (x, y, margin) => x > -margin && y > -margin && x < width + margin && y < height + margin
 
   for (const { x, y, radius, color } of world.blips) {
@@ -228,7 +228,7 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
     g.globalAlpha = 1
   }
 
-  const { markers, lines, areas, labels } = world.drawn
+  const { markers, lines, areas } = world.drawn
   for (const { points, color } of areas) {
     g.beginPath()
     for (let i = 0; i < points.length; i += 3) g.lineTo(X(points[i]), Y(points[i + 1]))
@@ -303,10 +303,11 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
     }
     g.restore()
     if (far && !entity.player) continue
-    const what = entity.type === 'ped' ? entity.name : close ? [entity.model, entity.plate].filter(Boolean).join(' · ') : ''
-    const color = entity.self ? COLORS.player : entity.type === 'object' ? '#d9ccba' : '#fff'
-    label([entity.dead ? '✕' : '', what, what || entity.type === 'vehicle' ? height : ''].filter(Boolean).join(' '), x, y - top - 5 * ratio, color, entity.type === 'object' ? 10 : 12)
+    const what = entity.type === 'ped' ? entity.name : ''
+    label([entity.dead ? '✕' : '', what, what || entity.type === 'vehicle' ? height : ''].filter(Boolean).join(' '), x, y - top - 5 * ratio, entity.self ? COLORS.player : '#fff')
   }
+
+  if (!far) for (const { at, kind, text, color } of world.drawn.hud) if (at && kind === 'text') label(text, X(at[0]), Y(at[1]), rgba(color))
 
   for (const blip of world.blips) {
     const [x, y] = [X(blip.x), Y(blip.y)]
@@ -319,14 +320,6 @@ export function drawWorld(g, world, scale, center = world, tile, ratio = 1) {
     g.stroke()
     g.fill()
     if (!far) label(blip.name, x, y - 10 * ratio, blip.color)
-  }
-
-  if (close) {
-    for (const { x, y, z, text, color } of labels) {
-      if (!inView(X(x), Y(y), 100 * ratio) || Math.abs(z - world.z) > 6) continue
-      const rows = text.split('\n')
-      rows.forEach((row, i) => label(row, X(x), Y(y) + (i - rows.length + 1) * 15 * ratio, rgba(color)))
-    }
   }
 }
 
@@ -363,10 +356,10 @@ function drawCard(g, text, x, y, size, most) {
  * @param {CanvasRenderingContext2D} g
  * @param {World} world
  * @param {{ x: number, y: number, width: number, height: number }} screen onde fica a tela simulada
+ * @param {() => void} arrived uma textura chegou, e há o que desenhar de novo
  */
-export function drawHud(g, world, screen) {
+export function drawHud(g, world, screen, arrived) {
   const { hud, help, notices } = world.drawn
-  const at = (x, y) => [screen.x + x * screen.width, screen.y + y * screen.height]
   g.save()
   g.beginPath()
   g.rect(screen.x, screen.y, screen.width, screen.height)
@@ -375,25 +368,8 @@ export function drawHud(g, world, screen) {
     g.fillStyle = `rgba(0,0,0,${world.fade * 0.75})`
     g.fillRect(screen.x, screen.y, screen.width, screen.height)
   }
-  for (const item of hud) {
-    const [x, y] = at(item.x, item.y)
-    g.fillStyle = rgba(item.color)
-    if (item.kind === 'rect') {
-      g.fillRect(x, y, item.w * screen.width, item.h * screen.height)
-      continue
-    }
-    // Na escala 1 uma linha do jogo tem uns 5,4% da altura da tela.
-    const size = Math.max(7, item.scale * 0.046 * screen.height)
-    g.font = `600 ${size}px ${UI}`
-    g.textAlign = item.align
-    g.lineWidth = size * 0.12
-    g.strokeStyle = 'rgba(0,0,0,.6)'
-    item.text.split('\n').forEach((row, i) => {
-      g.strokeText(row, x, y + size * (1.05 + i * 1.25))
-      g.fillText(row, x, y + size * (1.05 + i * 1.25))
-    })
-    g.textAlign = 'left'
-  }
+  // Os presos a um lugar do mundo são da cena.
+  for (const item of layered(hud.filter(({ at }) => at === undefined))) drawItem(g, item, screen, arrived)
   const size = Math.max(11, screen.height * 0.019)
   const gap = size * 0.7
   if (help) drawCard(g, help, screen.x + gap, screen.y + gap, size, screen.width * 0.28)
@@ -416,7 +392,7 @@ export function drawStatus(g, world, note) {
     ['Z', world.z.toFixed(2)],
     ['H', `${world.heading.toFixed(0)}°`],
   ].flatMap(([name, value]) => [[name, '#98a2a6', 6], [value, '#eef1ef', 16]])
-  parts.push([world.map ? 'simulated' : 'simulated, no collision here', COLORS.player, note ? 16 : 0])
+  parts.push([world.map ? 'emulated' : 'emulated, no collision here', COLORS.player, note ? 16 : 0])
   if (note) parts.push([note, '#98a2a6', 0])
   g.font = `12px ${MONO}`
   const width = parts.reduce((sum, [text, , gap]) => sum + g.measureText(text).width + gap, 0)

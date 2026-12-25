@@ -70,7 +70,7 @@ async fn open_by_shell(cfg: &Config, exe: &Path) -> Result<()> {
 }
 
 /// A janela da interface está aberta? Pela janela e não pelo processo: as telas do simulador são do mesmo
-/// executável (`fxpilot-ui --screen`).
+/// executável (`fxpilot-ui --screens`).
 #[cfg(windows)]
 fn is_open() -> bool {
     #[link(name = "user32")]

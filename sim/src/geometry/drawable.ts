@@ -1,0 +1,214 @@
+import { joaat } from './meta.ts'
+import { apply, compose, fromQuaternion, IDENTITY, type Rsc, type Transform, type Vec3 } from './rsc.ts'
+
+/** Acima disto, um modelo com versões mais simples vai numa delas. */
+const MANY = 60_000
+/** O lado maior que uma textura leva para a tela, em pontos: as maiores vão por uma versão menor, que o arquivo já traz. */
+const LARGEST = 512
+
+/** Um pedaço de um modelo com a mesma aparência. */
+export interface Part {
+  /** Posição (3 floats), textura (2 floats) e normal (3 bytes com sinal e um de folga) por ponto: 24 bytes. */
+  readonly points: Uint8Array
+  readonly indices: Uint8Array
+  /** Nome da textura de cor. */
+  readonly texture: string | undefined
+  /** Como a transparência da textura vale: nada, um furo onde ela falta, ou um vidro. */
+  readonly blend: 'opaque' | 'cutout' | 'glass'
+}
+
+/** Uma textura no formato em que a placa de vídeo já a lê. */
+export interface Texture {
+  readonly name: string
+  readonly format: 'dxt1' | 'dxt3' | 'dxt5' | 'bc7' | 'bgra'
+  readonly width: number
+  readonly height: number
+  readonly data: Uint8Array
+}
+
+/** Onde está o modelo num arquivo: o único de um .ydr ou de um .yft, ou o de nome `name` num .ydd. */
+export function drawableIn(rsc: Rsc, extension: 'ydr' | 'ydd' | 'yft', name: number): number | undefined {
+  if (extension === 'ydr') return 0
+  if (extension === 'yft') return rsc.pointer(0x30)
+  const [hashes, list] = [rsc.pointer(0x20), rsc.pointer(0x30)]
+  if (hashes === undefined || list === undefined) return undefined
+  for (let i = 0; i < rsc.u16(0x28); i++) if (rsc.u32(hashes + i * 4) === name) return rsc.pointer(list + i * 8)
+  return undefined
+}
+
+/** Os cantos da caixa do modelo em `at`. */
+export const cornersOf = (rsc: Rsc, at: number): [min: Vec3, max: Vec3] => [rsc.vec3(at + 0x30), rsc.vec3(at + 0x40)]
+
+/** As partes do modelo em `at`, na versão mais detalhada que não pesa demais. */
+export function partsOf(rsc: Rsc, at: number): Part[] {
+  const shaders = shadersOf(rsc, at)
+  let best: Part[] = []
+  // Alta, média, baixa e muito baixa.
+  for (const level of [0x50, 0x58, 0x60, 0x68]) {
+    const parts = levelOf(rsc, at, rsc.pointer(at + level), shaders)
+    if (parts.length === 0) continue
+    best = parts
+    if (parts.reduce((sum, { indices }) => sum + indices.length / 6, 0) <= MANY) break
+  }
+  return best
+}
+
+type Shader = Pick<Part, 'texture' | 'blend'>
+
+function shadersOf(rsc: Rsc, at: number): Shader[] {
+  const group = rsc.pointer(at + 0x10)
+  const list = group === undefined ? undefined : rsc.pointer(group + 0x10)
+  if (list === undefined) return []
+  return Array.from({ length: rsc.u16(group! + 0x18) }, (_, i) => {
+    const shader = rsc.pointer(list + i * 8)
+    const parameters = shader === undefined ? undefined : rsc.pointer(shader)
+    if (parameters === undefined) return { texture: undefined, blend: 'opaque' }
+    const bucket = rsc.u8(shader! + 0x11)
+    return { texture: diffuseOf(rsc, parameters, rsc.u8(shader! + 0x10)), blend: bucket === 1 || bucket === 2 ? 'glass' : bucket === 3 ? 'cutout' : 'opaque' }
+  })
+}
+
+const DIFFUSE = joaat('DiffuseSampler')
+
+/** O nome da textura de cor nos parâmetros de um shader: primeiro os valores, depois os vetores e, no fim, o hash do nome de cada um. */
+function diffuseOf(rsc: Rsc, at: number, count: number): string | undefined {
+  let names = at + count * 16
+  for (let i = 0; i < count; i++) names += rsc.u8(at + i * 16) * 16
+  let first: string | undefined
+  for (let i = 0; i < count; i++) {
+    // Tipo 0 é textura; os outros dizem quantos vetores o valor tem.
+    const texture = rsc.u8(at + i * 16) === 0 ? rsc.pointer(at + i * 16 + 8) : undefined
+    const name = texture === undefined ? undefined : rsc.pointer(texture + 0x28)
+    if (name === undefined) continue
+    const text = rsc.text(name).toLowerCase()
+    if (rsc.u32(names + i * 4) === DIFFUSE) return text
+    first ??= text
+  }
+  return first
+}
+
+function levelOf(rsc: Rsc, drawable: number, list: number | undefined, shaders: readonly Shader[]): Part[] {
+  const models = list === undefined ? undefined : rsc.pointer(list)
+  if (models === undefined) return []
+  const parts: Part[] = []
+  for (let i = 0; i < rsc.u16(list! + 8); i++) {
+    const model = rsc.pointer(models + i * 8)
+    const geometries = model === undefined ? undefined : rsc.pointer(model + 8)
+    if (geometries === undefined) continue
+    const mapping = rsc.pointer(model! + 0x20)
+    const skinned = rsc.u8(model! + 0x29) !== 0
+    const transform = skinned ? IDENTITY : boneOf(rsc, rsc.pointer(drawable + 0x18), rsc.u8(model! + 0x2b))
+    for (let k = 0; k < rsc.u16(model! + 0x10); k++) {
+      const geometry = rsc.pointer(geometries + k * 8)
+      const shader = shaders[mapping === undefined ? 0 : rsc.u16(mapping + k * 2)] ?? { texture: undefined, blend: 'opaque' }
+      const part = geometry === undefined ? undefined : partOf(rsc, geometry, transform, shader)
+      if (part !== undefined) parts.push(part)
+    }
+  }
+  return parts
+}
+
+/** Onde um osso está com o modelo em repouso: as peças que não dobram são gravadas a partir do osso delas. */
+function boneOf(rsc: Rsc, skeleton: number | undefined, index: number): Transform {
+  const bones = skeleton === undefined ? undefined : rsc.pointer(skeleton + 0x20)
+  const count = skeleton === undefined ? 0 : rsc.u16(skeleton + 0x5e)
+  let transform = IDENTITY
+  // O pai vem sempre antes: a conta acaba mesmo num arquivo torto.
+  for (let i = index, before = count; bones !== undefined && i >= 0 && i < before; ) {
+    const at = bones + i * 80
+    const turn = [0, 4, 8, 12].map((k) => rsc.f32(at + k))
+    transform = compose(fromQuaternion(turn, rsc.vec3(at + 0x10), rsc.vec3(at + 0x20)), transform)
+    before = i
+    i = rsc.i16(at + 0x32)
+  }
+  return transform
+}
+
+/** Bytes de cada tipo de dado de um ponto: meio, float, cor... */
+const SIZES = [2, 4, 4, 8, 0, 8, 12, 16, 4, 4, 4]
+const [POSITION, NORMAL, TEXTURE] = [0, 3, 6]
+const [HALF2, FLOAT2, FLOAT3, FLOAT4, SIGNED] = [1, 5, 6, 7, 10]
+
+function partOf(rsc: Rsc, geometry: number, transform: Transform, shader: Shader): Part | undefined {
+  const [vertices, triangles] = [rsc.pointer(geometry + 0x18), rsc.pointer(geometry + 0x38)]
+  if (vertices === undefined || triangles === undefined) return undefined
+  // Há dois lugares para os pontos, e muitos dos modelos feitos pela comunidade só preenchem o segundo.
+  const [data, layout, list] = [rsc.pointer(vertices + 0x10) ?? rsc.pointer(vertices + 0x20), rsc.pointer(vertices + 0x30), rsc.pointer(triangles + 0x10)]
+  if (data === undefined || layout === undefined || list === undefined) return undefined
+  const [stride, count] = [rsc.u16(vertices + 8), rsc.u32(vertices + 0x18)]
+  const indices = rsc.bytes(list, rsc.u32(triangles + 8) * 2)
+  if (indices === undefined || indices.length === 0 || count > 0x10000 || data + count * stride > rsc.view.byteLength) return undefined
+  // Quais dados cada ponto tem, um por bit, e o tipo de cada um, em 4 bits.
+  const flags = rsc.u32(layout)
+  const typeOf = (semantic: number) => (rsc.u32(layout + (semantic < 8 ? 8 : 12)) >>> ((semantic % 8) * 4)) & 15
+  const placeOf = (semantic: number) => {
+    if ((flags & (1 << semantic)) === 0) return undefined
+    let at = 0
+    for (let i = 0; i < semantic; i++) if (flags & (1 << i)) at += SIZES[typeOf(i)] ?? 0
+    return at
+  }
+  const [position, normal, uv] = [placeOf(POSITION), placeOf(NORMAL), placeOf(TEXTURE)]
+  if (position === undefined || ![FLOAT3, FLOAT4].includes(typeOf(POSITION))) return undefined
+  const [normalType, uvType] = [typeOf(NORMAL), typeOf(TEXTURE)]
+  const out = new DataView(new ArrayBuffer(count * 24))
+  const turned = [...transform.slice(0, 9), 0, 0, 0]
+  for (let i = 0; i < count; i++) {
+    const [from, to] = [data + i * stride, i * 24]
+    apply(transform, ...rsc.vec3(from + position)).forEach((value, k) => out.setFloat32(to + k * 4, value, true))
+    if (uv !== undefined) {
+      const at = from + uv
+      const [u, v] = uvType === FLOAT2 ? [rsc.f32(at), rsc.f32(at + 4)] : uvType === HALF2 ? [half(rsc.u16(at)), half(rsc.u16(at + 2))] : [0, 0]
+      out.setFloat32(to + 12, u, true)
+      out.setFloat32(to + 16, v, true)
+    }
+    if (normal === undefined) continue
+    const at = from + normal
+    const facing = normalType === FLOAT3 || normalType === FLOAT4 ? rsc.vec3(at) : normalType === SIGNED ? ([0, 1, 2].map((k) => rsc.view.getInt8(at + k) / 127) as Vec3) : ([0, 0, 0] as Vec3)
+    const [x, y, z] = apply(turned, ...facing)
+    const length = Math.hypot(x, y, z) || 1
+    ;[x, y, z].forEach((value, k) => out.setInt8(to + 20 + k, Math.round((value / length) * 127)))
+  }
+  return { points: new Uint8Array(out.buffer), indices: indices.slice(), ...shader }
+}
+
+/** Um float de 16 bits. */
+function half(bits: number): number {
+  const [sign, power, rest] = [bits & 0x8000 ? -1 : 1, (bits >> 10) & 31, bits & 1023]
+  return power === 0 ? sign * 2 ** -24 * rest : sign * 2 ** (power - 15) * (1 + rest / 1024)
+}
+
+/** As texturas que vêm dentro do modelo em `at`. */
+export function embeddedIn(rsc: Rsc, at: number): number | undefined {
+  const group = rsc.pointer(at + 0x10)
+  return group === undefined ? undefined : rsc.pointer(group + 8)
+}
+
+const FORMATS: Record<number, readonly [Texture['format'], bytesPerBlock: number]> = {
+  0x31545844: ['dxt1', 8], 0x33545844: ['dxt3', 16], 0x35545844: ['dxt5', 16], 0x20374342: ['bc7', 16], 21: ['bgra', 4],
+}
+
+/** As texturas de nomes `wanted` de um .ytd, ou do dicionário de um modelo, que começa em `at`, com no máximo `largest` pontos de lado. */
+export function texturesOf(rsc: Rsc, at: number, wanted: ReadonlySet<string>, largest = LARGEST): Texture[] {
+  const list = rsc.pointer(at + 0x30)
+  if (list === undefined) return []
+  const found: Texture[] = []
+  for (let i = 0; i < rsc.u16(at + 0x38); i++) {
+    const texture = rsc.pointer(list + i * 8)
+    const named = texture === undefined ? undefined : rsc.pointer(texture + 0x28)
+    const name = named === undefined ? '' : rsc.text(named).toLowerCase()
+    if (!wanted.has(name)) continue
+    const format = FORMATS[rsc.u32(texture! + 0x58)]
+    let data = rsc.pointer(texture! + 0x70)
+    if (format === undefined || data === undefined) continue
+    let [width, height] = [rsc.u16(texture! + 0x50), rsc.u16(texture! + 0x52)]
+    const size = () => (format[0] === 'bgra' ? width * height * 4 : Math.max(1, Math.ceil(width / 4)) * Math.max(1, Math.ceil(height / 4)) * format[1])
+    // Cada versão tem metade do lado da anterior e vem logo depois dela.
+    for (let level = 1; level < rsc.u8(texture! + 0x5d) && Math.max(width, height) > largest; level++) {
+      data += size()
+      ;[width, height] = [Math.max(1, width >> 1), Math.max(1, height >> 1)]
+    }
+    const bytes = rsc.bytes(data, size())
+    if (bytes !== undefined) found.push({ name, format: format[0], width, height, data: bytes })
+  }
+  return found
+}

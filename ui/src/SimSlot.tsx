@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, inTauri, joinSim, setSimView, undockScreen } from "./api";
+import { FPS, Fps, Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, getUsage, inTauri, joinSim, setMeter, setSimView, undockScreen } from "./api";
+import { Icon, Tool } from "./Icon";
+import { latest } from "./latest";
 
 /** O maior 16:9 que cabe na área, em pixels da tela. */
 function rectOf(area: HTMLElement): Rect {
@@ -11,19 +13,68 @@ function rectOf(area: HTMLElement): Rect {
   return { x: Math.round(left * k), y: Math.round(top * k), width: Math.round(width * k), height: Math.round(height * k) };
 }
 
+/** A posição do jogador: um clique copia "x, y, z, h", pronto para um vec4. */
+function Coords({ screen, onNotice }: { screen: SimScreen; onNotice: Props["onNotice"] }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const xyz = [screen.x, screen.y, screen.z].map((n) => n.toFixed(2)).join(", ");
+  const copy = () =>
+    navigator.clipboard.writeText(`${xyz}, ${screen.heading.toFixed(2)}`).then(
+      () => setCopied(true),
+      (e) => onNotice(`Could not copy the position: ${e.message ?? e}`, true),
+    );
+  return (
+    <button className="sim-coords" data-copied={copied || undefined} onClick={copy} aria-label={copied ? "Position copied" : "Copy position"} title={`Copy position (x, y, z, heading): ${xyz}, ${screen.heading.toFixed(2)}`}>
+      <span className="sim-xyz">
+        {xyz}, {screen.heading.toFixed(0)}°
+      </span>
+      <Icon name={copied ? "check" : "copy"} />
+    </button>
+  );
+}
+
+type Props = {
+  player: Player;
+  up: boolean;
+  /** Entrando agora, a pedido da lateral. */
+  entering: boolean;
+  /** O primeiro do palco: é dele o F8 apertado fora das telas. */
+  first: boolean;
+  /** Quem mais está no emulador, para trocar de um para o outro com a tela expandida. */
+  players: Player[];
+  /** Ocupa o preview inteiro, sozinho? */
+  expanded: boolean;
+  /** Expande a tela de um jogador; null volta a dividir o preview. */
+  onExpand: (player: Player | null) => void;
+  /** O limite de FPS da tela com o teclado, o mesmo para todas. */
+  fps: Fps;
+  onFps: (fps: Fps) => void;
+  /** Esta tela passou a ser a em uso: ganhou o teclado ou um clique na barra. */
+  onSelect: (player: Player) => void;
+  onNotice: (text: string, error: boolean) => void;
+};
+
 /**
- * Lugar do simulador no palco. A tela do jogador é uma janela do próprio simulador, com as NUIs de verdade sobre o
+ * Lugar de um jogador do emulador no palco. A tela dele é uma janela do próprio emulador, com as NUIs de verdade sobre o
  * mundo dele (sim/src/page/root.js): aqui ela só ganha lugar, e o mouse e o teclado vão do Windows direto para ela.
  */
-export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text: string, error: boolean) => void }) {
+export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, fps, onFps, onSelect, onNotice }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
-  const [player, setPlayer] = useState<Player>(1);
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [read, setScreen] = useState<SimScreen | null | undefined>(undefined);
   // Parado, a última leitura não vale mais.
   const screen = up ? read : null;
   const hosted = screen?.window ?? null;
-  const [joining, setJoining] = useState(false);
+  const playing = screen?.playing ?? false;
+  useEffect(() => {
+    if (playing) onSelect(player);
+  }, [playing, player, onSelect]);
+  const [clicked, setJoining] = useState(false);
+  const joining = clicked || entering;
   // Quem clicou para entrar quer jogar: a tela já recebe o teclado. Quando é o agente que entra, ele fica onde está.
   const keyboard = useRef(false);
   const placeRef = useRef(() => {});
@@ -52,7 +103,7 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
       if (!live) return;
       if (next !== undefined) setScreen(next);
       placeRef.current();
-      timer = window.setTimeout(tick, next ? 150 : 1000);
+      timer = window.setTimeout(tick, next ? 150 : 300);
     };
     void tick();
     return () => {
@@ -64,82 +115,144 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
   useEffect(() => {
     if (!inTauri || hosted === null) return;
     const area = areaRef.current!;
+    let live = true;
     let last = "";
-    const place = (placeRef.current = () => {
+    const place = (placeRef.current = latest(() => {
       const rect = rectOf(area);
-      if (JSON.stringify(rect) === last || rect.width < 1) return;
+      if (!live || JSON.stringify(rect) === last || rect.width < 1) return;
       last = JSON.stringify(rect);
-      dockScreen(hosted, rect, keyboard.current).catch(() => (last = ""));
+      const focus = keyboard.current;
       keyboard.current = false;
-    });
+      return dockScreen(player, hosted, rect, focus).catch(() => void (last = ""));
+    }));
     place();
     void setSimView(player, { ratio: window.devicePixelRatio }).catch(() => {});
     const observer = new ResizeObserver(place);
     observer.observe(area);
     return () => {
+      live = false;
       placeRef.current = () => {};
       observer.disconnect();
-      void undockScreen(hosted);
+      void undockScreen(player, hosted);
     };
   }, [hosted, player]);
 
+  useEffect(() => {
+    if (hosted !== null) void setSimView(player, { fps }).catch(() => {});
+  }, [hosted, player, fps]);
+
+  // O medidor por cima da tela. A CPU e a RAM são do fxpilot inteiro: só a primeira tela as mostra, e as outras, o FPS delas.
+  useEffect(() => {
+    if (!inTauri || hosted === null) return;
+    let live = true;
+    let timer = 0;
+    const tick = async () => {
+      if (!document.hidden) await setMeter(player, first ? await getUsage().catch(() => ({})) : {}).catch(() => {});
+      if (live) timer = window.setTimeout(tick, 2000);
+    };
+    void tick();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [hosted, player, first]);
+
+  // F8 fora da tela (na lateral, nos logs) abre o console do primeiro jogador do palco e leva o teclado para ele.
+  useEffect(() => {
+    if (!inTauri || !first || hosted === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "F8" || e.repeat) return;
+      e.preventDefault();
+      void setSimView(player, { console: true }).catch(() => {});
+      void dockScreen(player, hosted, rectOf(areaRef.current!), true).catch(() => {});
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [hosted, player, first]);
+
   const choose = (view: Partial<SimView> & { city?: true }) => void setSimView(player, view).catch((e) => onNotice(String(e.message ?? e), true));
-  const place = screen && `${[screen.x, screen.y, screen.z].map((n) => n.toFixed(2)).join(", ")}, ${screen.heading.toFixed(0)}°`;
   const { interfaces = true, follow = true } = screen?.view ?? {};
 
   return (
-    <section className="slot" aria-label="Simulator" data-docked={screen ? "" : undefined}>
-      <header className="slot-bar sim-bar">
-        <span className="slot-name">Simulator</span>
-        {screen && (
-          <span className="sim-place">
-            <span className="sim-coords" title={`Player position (x, y, z, heading): ${place}`}>
-              {place}
-            </span>
-            {!screen.map && (
-              <span
-                className="sim-unknown"
-                role="img"
-                aria-label="No collision here"
-                title="No collision here: no resource brings a readable map for this place, so walls and floors are unknown"
-              />
-            )}
+    <section className="slot sim-slot" aria-label={`Player ${player}`} data-player={player} data-docked={screen ? "" : undefined} data-playing={playing || undefined} onPointerDown={() => onSelect(player)}>
+      <header className="bar" onDoubleClick={(e) => players.length > 1 && !(e.target as Element).closest("button") && onExpand(expanded ? null : player)}>
+        <span className="slot-name" title={`Player ${player}`}>
+          <Icon name="player" />
+          {player}
+        </span>
+        {screen?.loading && (
+          <span className="sim-loading">
+            <span className="spinner" />
+            Loading…
           </span>
         )}
-        {screen && hosted !== null && (
-          <span className="sim-keys" data-on={screen.playing || undefined}>
-            {screen.playing ? "Keyboard on" : "Click the view to play"}
-          </span>
+        {screen && !screen.loading && (
+          <>
+            <Coords screen={screen} onNotice={onNotice} />
+            {playing && (
+              <span className="sim-keys" role="img" aria-label="Keyboard on" title="Keyboard on: what you type goes to this player. F8 opens the console">
+                <Icon name="keyboard" />
+              </span>
+            )}
+          </>
         )}
         <span className="sim-tools">
-          <span role="group" aria-label="Player">
-            {([1, 2] as const).map((n) => (
-              <button key={n} aria-pressed={player === n} aria-label={`Player ${n}`} title={`Player ${n}`} onClick={() => setPlayer(n)}>
-                P{n}
-              </button>
-            ))}
-          </span>
-          <span role="group" aria-label="View">
-            <button aria-pressed={interfaces} onClick={() => choose({ interfaces: !interfaces })} disabled={!screen} title="Show the script interfaces over the view">
-              Interfaces
-            </button>
-            <button aria-pressed={follow} onClick={() => choose({ follow: true })} disabled={!screen} title="See the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer">
-              Camera
-            </button>
-            <button aria-pressed={!follow} onClick={() => choose({ follow: false })} disabled={!screen} title="See the player from above, on the map. Drag to move it, scroll to zoom">
-              Map
-            </button>
-            <button onClick={() => choose({ city: true })} disabled={!screen} title="Show the whole map">
-              City
-            </button>
+          {expanded && players.length > 1 && (
+            <span className="seg" role="group" aria-label="Player on screen">
+              {players.map((n) => (
+                <Tool key={n} label={`Player ${n}`} pressed={n === player} onClick={() => onExpand(n)}>
+                  {n}
+                </Tool>
+              ))}
+            </span>
+          )}
+          {screen && (
+            <span className="seg" role="group" aria-label="View">
+              <Tool label="Camera" hint="the world from behind the player, or through the camera of a script. Drag to look around, scroll to move closer" pressed={follow} onClick={() => choose({ follow: true })}>
+                <Icon name="camera" />
+              </Tool>
+              <Tool label="Map" hint="the player from above. Drag to move it, scroll to zoom, click to set the waypoint. In the game, Esc or P opens the map too" pressed={!follow} onClick={() => choose({ follow: false })}>
+                <Icon name="map" />
+              </Tool>
+            </span>
+          )}
+          <span className="tools">
+            {screen && (
+              <>
+                <Tool
+                  label={`FPS limit: ${fps}`}
+                  hint="click to change. It applies to the screen you are playing on, and costs more CPU as it goes up. The others stay at 60"
+                  onClick={() => onFps(FPS[(FPS.indexOf(fps) + 1) % FPS.length])}
+                >
+                  <span className="sim-fps">{fps}</span>
+                </Tool>
+                <Tool label="City" hint="the whole map" onClick={() => choose({ city: true })}>
+                  <Icon name="globe" />
+                </Tool>
+                <Tool label="Interfaces" hint="show the script interfaces over the view" pressed={interfaces} onClick={() => choose({ interfaces: !interfaces })}>
+                  <Icon name="layers" />
+                </Tool>
+              </>
+            )}
+            {players.length > 1 && (
+              <Tool label={expanded ? "Show all players" : `Expand player ${player}`} onClick={() => onExpand(expanded ? null : player)}>
+                <Icon name={expanded ? "shrink" : "expand"} />
+              </Tool>
+            )}
           </span>
         </span>
       </header>
       <div ref={areaRef} className="slot-area">
-        {screen === null && (
+        {!screen && entering && (
           <div className="stage-empty">
-            <h2>{up ? `Player ${player} is not in the simulator` : "Simulator stopped"}</h2>
-            <p>Your scripts run here without FiveM, on a copy of your database. The agent starts it when a test needs it.</p>
+            <span className="spinner" />
+            <p>Player {player} is joining…</p>
+          </div>
+        )}
+        {screen === null && !entering && (
+          <div className="stage-empty">
+            <h2>{up ? `Player ${player} is not in the emulator` : "Emulator stopped"}</h2>
+            <p>Your scripts run here without FiveM, on a copy of your database.</p>
             <button className="btn primary" onClick={join} disabled={joining}>
               {joining ? "Joining…" : `Join as player ${player}`}
             </button>
@@ -148,7 +261,7 @@ export default function SimSlot({ up, onNotice }: { up: boolean; onNotice: (text
         {screen && hosted === null && (
           <div className="stage-empty">
             <h2>Player {player} has no window to show</h2>
-            <p>The interfaces could not open in a window, so only the agent can use them. The simulator log says why. Stop and start the simulator to try again.</p>
+            <p>The interfaces could not open in a window, so only the agent can use them. The emulator log says why. Stop and start the emulator to try again.</p>
           </div>
         )}
       </div>

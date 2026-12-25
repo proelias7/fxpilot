@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
-import { Player, actionsReady, controlGame, startDrawing } from "./api";
+import { Player, actionsReady, controlGame } from "./api";
 
 /**
  * Conteúdo das janelas "actions-1" e "actions-2", que o backend mantém no canto superior esquerdo do game
- * encaixado: Control entrega teclado e mouse ao game, Draw congela a imagem dele para desenhar por cima.
- * Durante o Control os cliques atravessam a janela, e ela só lembra como sair.
+ * encaixado: Control entrega teclado e mouse ao game. Durante ele os cliques atravessam a janela, e ela só lembra
+ * como sair. Na tela do emulador o clique já controla o jogador, e nada fica por cima dela.
  */
 export default function GameActions({ player }: { player: Player }) {
   const [controlling, setControlling] = useState(false);
@@ -36,12 +36,6 @@ export default function GameActions({ player }: { player: Player }) {
           <path d="M5 6.6v2M4 7.6h2" />
           <circle cx="10.8" cy="7.2" r=".5" fill="currentColor" />
           <circle cx="11.9" cy="8.4" r=".5" fill="currentColor" />
-        </svg>
-      </button>
-      <button onClick={() => startDrawing(player).catch(failed)} title="Draw on the game to show the agent what you mean" aria-label="Draw on the game for the agent">
-        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M3 13l.7-3L10.8 2.9a1.4 1.4 0 0 1 2 0l.3.3a1.4 1.4 0 0 1 0 2L6 12.3z" />
-          <path d="M9.6 4.1l2.3 2.3" />
         </svg>
       </button>
     </div>
