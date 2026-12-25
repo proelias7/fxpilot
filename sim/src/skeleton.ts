@@ -64,6 +64,8 @@ const FINGERS: readonly number[] = [
 export const TRACKED: readonly number[] = [...POSED, ...FINGERS]
 /** Quem leva cada um de `TRACKED` que é de um dedo, na mesma ordem: a mão, ou o osso antes dele. */
 const LED = FINGERS.map((_, i) => (i % 3 === 0 ? POSED.indexOf(i < 15 ? 18905 : 57005) : POSED.length + i - 1))
+/** O que leva o tronco: ele e as pernas saem da raiz. */
+const TRUNK = 57597
 /** Os ossos que um clipe só da parte de cima move. */
 const UPPER = new Set<number>()
 for (const [bone, parent] of SKELETON) if (bone === 23553 || UPPER.has(parent!)) UPPER.add(bone)
@@ -213,6 +215,8 @@ export interface Playing {
   readonly upper: boolean
   /** Quanto dele já aparece por cima do que o ped fazia antes, de 0 a 1. */
   readonly weight: number
+  /** Se o tronco fica virado para onde este clipe o vira, e não para onde as pernas viram: quem mira anda de lado sem tirar a arma do alvo. */
+  readonly facing?: boolean
 }
 
 /** O corpo de um ped tocando um ou mais clipes. */
@@ -249,19 +253,30 @@ export function poseOf(playing: readonly Playing[]): Pose | undefined {
   const locals = new Map<number, Turn>()
   let root: Vec | undefined
   let [whole, weight] = [false, 0]
-  for (const { clip, seconds, upper, weight: own } of playing) {
+  for (const { clip, seconds, upper, weight: own, facing } of playing) {
     let moved = false
+    const base = new Map<number, Turn>()
     for (const layer of clip.layers) {
       const frame = frameOf(layer, seconds)
       for (const track of layer.tracks) {
+        if (facing && track.kind === TURN && (track.bone === 0 || track.bone === TRUNK)) base.set(track.bone, sample(track, 4, frame) as unknown as Turn)
         if (upper && !UPPER.has(track.bone)) continue
         if (track.kind === TURN && (REST.has(track.bone) || FINGERS.includes(track.bone))) {
           const turn = sample(track, 4, frame) as unknown as Turn
           const under = locals.get(track.bone)
           locals.set(track.bone, under === undefined ? turn : toward(under, turn, own))
           moved ||= REST.has(track.bone)
-        } else if (track.kind === PLACE && track.bone === 0) root = minus(sample(track, 3, frame) as unknown as Vec, ROOT)
+        } else if (track.kind === PLACE && track.bone === 0) {
+          const to = minus(sample(track, 3, frame) as unknown as Vec, ROOT)
+          const from = root
+          root = from === undefined ? to : plus(from, minus(to, from).map((n) => n * own) as unknown as Vec)
+        }
       }
+    }
+    if (base.has(TRUNK)) {
+      const legs = locals.get(0) ?? REST.get(0)!.local
+      const turn = times(back(legs), times(base.get(0) ?? REST.get(0)!.local, base.get(TRUNK)!))
+      locals.set(TRUNK, toward(locals.get(TRUNK) ?? REST.get(TRUNK)!.local, turn, own))
     }
     // O de cima, por cima de outro, já entra aos poucos nos ossos dele.
     if (moved && weight === 0) weight = own

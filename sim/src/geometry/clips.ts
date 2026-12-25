@@ -5,13 +5,15 @@ import type { Rsc } from './rsc.ts'
 const [STILL_TURN, STILL_POINT, STILL, RAW, STEPS, LISTED, SLOPES, MISSING, WHOLE] = [0, 1, 2, 3, 4, 5, 6, 7, 8]
 /** O que uma trilha move: a posição ou o giro de um osso. */
 export const [PLACE, TURN] = [0, 1]
+/** A trilha que leva o ped inteiro pelo chão. */
+const MOVER = 5
 /** Um .ycd com mais quadros que isto está corrompido. */
 const ENDLESS = 60_000
 
 /** Os valores de um osso, quadro a quadro: 4 por quadro num giro (x, y, z, w), 3 numa posição. Um só quadro vale para todos. */
 export interface Track {
   readonly bone: number
-  readonly kind: typeof PLACE | typeof TURN
+  readonly kind: typeof PLACE | typeof TURN | typeof MOVER
   readonly values: Float32Array
 }
 
@@ -31,6 +33,8 @@ export interface Layer {
 /** Um clipe pronto para tocar: camadas que tocam juntas, como o corpo e o rosto. */
 export interface Clip {
   readonly seconds: number
+  /** Quantos metros o ped anda enquanto o clipe toca uma vez, nos de andar e de correr. */
+  readonly travel: number
   readonly layers: readonly Layer[]
 }
 
@@ -77,28 +81,31 @@ export function clipOf(rsc: Rsc, name: string, bones: ReadonlySet<number>): Clip
   for (const [key, at] of entriesOf(rsc, rsc.pointer(0x28), rsc.u16(0x30))) {
     if (key !== hash) continue
     const parts = partsOf(rsc, at)
+    let travel = 0
     const layers = parts.map(({ animation, ...times }) => {
       const [frames, seconds] = [rsc.u16(animation + 0x14), rsc.f32(animation + 0x18)]
       // Muitos clipes são pedaços de uma mesma animação comprida.
       const frame = (time: number) => (seconds > 0 ? Math.max(0, Math.min(1, time / seconds)) * (frames - 1) : 0)
       const [first, last] = [Math.floor(frame(times.start) + 1e-3), Math.ceil(frame(times.end) - 1e-3)]
+      const path = tracksOf(rsc, animation, new Set([0]), first, last, [MOVER])[0]?.values
+      if (path !== undefined) travel = Math.max(travel, Math.hypot(...[0, 1].map((axis) => path.at(axis - 3)! - path[axis]!)))
       return { ...times, frames, seconds, first, tracks: tracksOf(rsc, animation, bones, first, last) }
     })
     // A lista de um clipe pode ter só o rosto numa das partes.
-    return { seconds: Math.max(0, ...parts.map(lasting)), layers: layers.filter(({ tracks }) => tracks.length > 0) }
+    return { seconds: Math.max(0, ...parts.map(lasting)), travel, layers: layers.filter(({ tracks }) => tracks.length > 0) }
   }
   return undefined
 }
 
 /** As trilhas de uma animação, do quadro `first` ao `last`. */
-function tracksOf(rsc: Rsc, animation: number, bones: ReadonlySet<number>, first: number, last: number): Track[] {
+function tracksOf(rsc: Rsc, animation: number, bones: ReadonlySet<number>, first: number, last: number, kinds: readonly number[] = [PLACE, TURN]): Track[] {
   const [frames, limit] = [rsc.u16(animation + 0x14), Math.max(1, rsc.u16(animation + 0x16))]
   const [blocks, ids] = [rsc.pointer(animation + 0x40), rsc.pointer(animation + 0x50)]
   if (blocks === undefined || ids === undefined || frames === 0 || frames > ENDLESS || !(first <= last)) return []
-  const wanted = new Map<number, { bone: number; kind: typeof PLACE | typeof TURN; size: number; blocks: Float32Array[] }>()
+  const wanted = new Map<number, { bone: number; kind: Track['kind']; size: number; blocks: Float32Array[] }>()
   for (let i = 0; i < rsc.u16(animation + 0x58); i++) {
     const [bone, kind] = [rsc.u16(ids + i * 4), rsc.u8(ids + i * 4 + 3)]
-    if ((kind === PLACE || kind === TURN) && bones.has(bone)) wanted.set(i, { bone, kind, size: kind === TURN ? 4 : 3, blocks: [] })
+    if (kinds.includes(kind) && bones.has(bone)) wanted.set(i, { bone, kind: kind as Track['kind'], size: kind === TURN ? 4 : 3, blocks: [] })
   }
   if (wanted.size === 0) return []
   // Um bloco tem `limit` quadros e, no fim, o primeiro do próximo; o último vai até o fim.

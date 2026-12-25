@@ -207,6 +207,7 @@ export class Body {
       note,
     })
     this.scene.armed = (ped) => this.combat.look(ped)
+    this.scene.entering = (ped) => (ped === this.#world.playerPed ? this.actions.entering : undefined)
     this.pause = new Pause(client)
     this.actions = new Actions(client, {
       map,

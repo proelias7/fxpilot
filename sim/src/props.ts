@@ -28,6 +28,16 @@ export interface Dictionaries {
   readonly of: ReadonlyMap<number, number>
   readonly parents: ReadonlyMap<number, number>
 }
+/** Os .ycd de uma pasta e das de dentro dela, pelo hash do nome; de dois com o mesmo nome vale o da pasta que vem depois, como nas atualizações do jogo. */
+function clipsIn(folder: string, found = new Map<number, string>()): Map<number, string> {
+  for (const entry of (attempt(() => readdirSync(folder, { withFileTypes: true })) ?? []).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const file = join(folder, entry.name)
+    if (entry.isDirectory()) clipsIn(file, found)
+    else if (/\.ycd$/i.test(entry.name)) found.set(joaat(entry.name.slice(0, -4).toLowerCase()), file)
+  }
+  return found
+}
+
 const NONE: Dictionaries = { of: new Map(), parents: new Map() }
 
 /** Em quantos .ytd, um atrás do outro, se procura a textura de um veículo. */
@@ -47,6 +57,8 @@ export class Props {
   /** As roupas que cada resource traz, na ordem delas (sim/src/clothes.ts). */
   racks: readonly Rack[] = []
   #vehicles = NONE
+  /** As animações do jogo que o usuário exportou para uma pasta do PC dele. */
+  #exported: ReadonlyMap<number, string> = new Map()
   /** De cada modelo, a caixa e, num veículo, a altura em que as rodas tocam o chão. */
   readonly #measures = new Map<number, { readonly box: Box; readonly bottom: number | undefined } | undefined>()
   readonly #stamps = new Map<number, string>()
@@ -124,9 +136,15 @@ export class Props {
     return this.#index.files[extension].get(name >>> 0)
   }
 
-  /** O arquivo das animações `dict`, se uma resource o traz. */
-  clipsOf(dict: string): string | undefined {
-    return this.#index.files.ycd.get(joaat(dict))
+  /** Procura as animações exportadas do jogo. São milhares e não mudam: depois de achadas, a pasta não é lida de novo. */
+  learnClips(folder: string | undefined): void {
+    if (this.#exported.size === 0 && folder !== undefined) this.#exported = clipsIn(folder)
+  }
+
+  /** O arquivo das animações `dict`: o de uma resource, ou o que o usuário exportou do jogo. */
+  clipsOf(dict: string | number): string | undefined {
+    const name = typeof dict === 'number' ? dict : joaat(dict)
+    return this.#index.files.ycd.get(name) ?? this.#exported.get(name)
   }
 
   /** Se uma resource traz o .ytd `dict`. */

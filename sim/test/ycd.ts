@@ -9,8 +9,8 @@ export type Axis = number | { readonly as: 'raw' | 'steps' | 'listed' | 'slopes'
 
 export interface TrackOf {
   readonly bone: number
-  /** 0 é a posição, com 3 eixos; 1 é o giro, com 4, ou com 3 e `missing`, o que sai deles. */
-  readonly kind: 0 | 1
+  /** 0 é a posição, com 3 eixos, e 5, a do ped inteiro pelo chão; 1 é o giro, com 4, ou com 3 e `missing`, o que sai deles. */
+  readonly kind: 0 | 1 | 5
   readonly axes: readonly Axis[]
   readonly missing?: number
 }

@@ -27,6 +27,9 @@ export const ragdolled = (ped: ClientEntity, now: number): boolean => kept.get(p
 /** Se um ped anda agachado: o andar furtivo do jogo, ou o clipset que os servidores usam para agachar. */
 export const crouched = (ped: ClientEntity): boolean => kept.get(ped, 'stealth', false) || kept.get(ped, 'clipset', 0) === CROUCHED
 
+/** O jeito de andar que um script pôs num ped. */
+export const clipsetOf = (ped: ClientEntity): number | undefined => kept.get<number | undefined>(ped, 'clipset', undefined)
+
 /** As natives de peds que o motor não tem: queda, dano, grupos, cenários, cópias e fôlego. `walking` diz se um ped vai a algum lugar, e `errand`, o que ele passeia, foge ou dirige. */
 export function peds(client: ResourceManager, walking: (ped: ClientEntity) => boolean, errand: (ped: ClientEntity) => number | undefined): void {
   const set = setterOf(client)

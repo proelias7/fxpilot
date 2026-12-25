@@ -7,8 +7,9 @@ import { hashString } from '../engine/src/core/natives/index.ts'
 import { type GameMap, PED_HEIGHT } from './geometry/map.ts'
 import { clips } from './clips.ts'
 import { Attachments, type Joint } from './game/attachments.ts'
-import { crouched } from './game/peds.ts'
+import { clipsetOf, crouched } from './game/peds.ts'
 import { playing as playingOf } from './game/anims.ts'
+import { type Doing, Gait, styleOf } from './gait.ts'
 import type { Motion, Posture } from './game/motion.ts'
 import { placeOfPart, placeOfSeat } from './game/vehicles.ts'
 import { fallen } from './game/wounds.ts'
@@ -54,6 +55,22 @@ const INDEXED = 0x10000
 const rgbOf = (index: number) => [0, 2, 4].map((at) => Number.parseInt((colours[index] ?? colours[0]!).slice(at, at + 2), 16))
 
 const FEMALE = hashString('mp_f_freemode_01')
+/** Os .ycd de quem entra num carro, por banco, do motorista para trás. */
+const DOORS = ['ds', 'ps', 'rds', 'rps'].map((side) => `veh@std@${side}@enter_exit`)
+/** O jeito de sentar numa moto, conforme o modelo dela; as outras são esportivas. */
+const SADDLES: readonly (readonly [RegExp, string])[] = [
+  [/faggio|scooter|pizzaboy/, 'scooter'],
+  [/blazer|quad|verus/, 'quad'],
+  [/sanchez|manchez|bf400|enduro|esskey|gargoyle|cliffhanger|dirt|xre|crf|tenere/, 'dirt'],
+  [/hexer|daemon|zombie|bagger|sovereign|innovation|avarus|chimera|nightblade|sanctus|wolfsbane|ratbike|harley|chopper/, 'chopper'],
+  [/policeb/, 'police'],
+]
+/** O .ycd de quem vai numa moto ou bicicleta, ou undefined num carro. */
+function saddleOf(model: number, seat: number): string | undefined {
+  const { name = '', kind } = vehicleModel(model) ?? {}
+  if (kind === 'BICYCLE') return 'veh@bicycle@cruiserfront@base'
+  return kind === 'BIKE' ? `veh@bike@${SADDLES.find(([like]) => like.test(name))?.[1] ?? 'sport'}@${seat === -1 ? 'front' : 'rear'}@base` : undefined
+}
 
 /** O número do player emulado que é dono de um ped, e como ele está, pelo net id do client dele; sem ele, só o número do próprio client. */
 export type PlayerOf = (netId: number | undefined) => { readonly number: number; readonly posture?: Posture } | undefined
@@ -75,6 +92,8 @@ export class Scene {
   zoomed: number | undefined
   /** A arma na mão de cada ped e o que ele faz com ela, para o desenho. */
   armed: (ped: ClientEntity) => object = () => ({})
+  /** O banco do carro cuja porta um ped está abrindo, se está. */
+  entering: (ped: ClientEntity) => number | undefined = () => undefined
   /** O chão que se desenha enquanto o player voa sem colisão, parado embaixo dele; sem valor no resto do tempo. */
   plane: number | undefined
   readonly #client: ResourceManager
@@ -87,6 +106,9 @@ export class Scene {
   readonly #links = new Map<Camera, Link>()
   /** A pose de quem toca um clipe, neste frame, e a última inteira de quem parou em `stopped`. */
   readonly #poses = new WeakMap<ClientEntity, { at: number; pose: Pose; full: Pose; stopped: number | undefined }>()
+  readonly #gait = new Gait(clips)
+  /** O que os scripts tocavam por último em cada ped que anda com os clipes do jogo: some aos poucos quando acaba. */
+  readonly #scripted = new WeakMap<ClientEntity, { at: number; playing: readonly Playing[] }>()
   readonly #game: Camera = { handle: 0, script: '', x: 0, y: 0, z: 0, rotation: IDENTITY, fov: DEFAULT_FOV }
   /** Para onde a câmera do jogo olha, em graus do mundo; sem valor, ela recomeça atrás do player. */
   #heading: number | undefined
@@ -332,7 +354,20 @@ export class Scene {
       const looped = (flags & LOOPING) !== 0 && clip.seconds > 0
       playing.push({ clip, seconds: looped ? seconds % clip.seconds : seconds, upper: (flags & UPPER) !== 0 || entity.vehicle !== undefined, weight: Math.min(1, (at + 1) / BLEND) })
     }
+    const ground = this.#ground(entity)
+    if (ground.length > 0) {
+      const before = this.#scripted.get(entity)
+      if (playing.length > 0) this.#scripted.set(entity, { at: now, playing })
+      else if (before !== undefined) {
+        const left = 1 - (now - before.at) / BLEND
+        if (left > 0) playing.push(...before.playing.map((old) => ({ ...old, weight: old.weight * left })))
+        else this.#scripted.delete(entity)
+      }
+      playing.unshift(...ground)
+    }
     let pose = poseOf(playing)
+    // A tela põe quem vai numa moto pelo quadril.
+    if (pose !== undefined && ground.length > 0 && entity.vehicle !== undefined) pose = { ...pose, parts: pose.parts.map((value, i) => (i % 7 > 3 ? value - pose!.parts[i % 7]! : value)) }
     // Quem para de tocar volta aos poucos ao que fazia.
     const stopped = pose === undefined ? last?.stopped ?? now : undefined
     const left = stopped === undefined ? 0 : 1 - (now - stopped) / BLEND
@@ -340,6 +375,29 @@ export class Scene {
     if (pose === undefined) this.#poses.delete(entity)
     else this.#poses.set(entity, { at: now, pose, full: stopped === undefined ? pose : last!.full, stopped })
     return pose
+  }
+
+  /** Os clipes do jogo para o que o ped faz, por baixo dos que os scripts tocam. */
+  #ground(entity: ClientEntity): Playing[] {
+    const { vehicle } = entity
+    const riding = vehicle && saddleOf(vehicle.model, entity.seat)
+    // Num carro ninguém aparece.
+    if (vehicle !== undefined && riding === undefined) return []
+    const [x, y] = this.#motion.place(entity)
+    const entering = this.entering(entity)
+    return this.#gait.of(entity, this.#client.time(), {
+      ...(this.armed(entity) as Partial<Doing>),
+      at: [x, y],
+      heading: headingOf(entity.rotation),
+      speed: Math.abs(entity.speed),
+      sway: this.#motion.step(entity).sway,
+      air: this.#motion.air(entity),
+      crouched: crouched(entity),
+      female: entity.model === FEMALE,
+      clipset: styleOf(clipsetOf(entity)),
+      ...(riding !== undefined && { riding }),
+      ...(entering !== undefined && { entering: DOORS[entering + 1] ?? DOORS[0]! }),
+    })
   }
 
   /** Onde está um osso de um ped, com o clipe que ele toca, ou uma parte de um veículo. */

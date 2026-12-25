@@ -142,6 +142,8 @@ pub struct Sim {
     pub map: bool,
     /// Pasta com os corpos freemode exportados do GTA V do usuário. Sem ela, `~/.fxpilot/peds`.
     pub peds: Option<PathBuf>,
+    /// Pasta com as animações (.ycd) exportadas do GTA V do usuário. Sem ela, `~/.fxpilot/anims`.
+    pub anims: Option<PathBuf>,
     /// node (22 ou mais novo) que roda o simulador.
     pub node: PathBuf,
     /// Edge ou Chrome que abre as NUIs, sem janela, quando o fxpilot-ui.exe não abre. No Windows, sem ele, dá erro.
@@ -160,6 +162,7 @@ impl Default for Sim {
             identifiers: Vec::new(),
             map: true,
             peds: None,
+            anims: None,
             node: "node".into(),
             browser: None,
         }

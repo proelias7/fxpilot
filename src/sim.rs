@@ -173,6 +173,7 @@ impl Simulator {
             "identifiers": cfg.identifiers(),
             "map": cfg.sim.map,
             "peds": cfg.sim.peds.clone().or_else(|| Some(crate::agents::home_dir()?.join(".fxpilot").join("peds"))),
+            "anims": cfg.sim.anims.clone().or_else(|| Some(crate::agents::home_dir()?.join(".fxpilot").join("anims"))),
             "bridge": bridge,
             "token": cfg.token()?,
             "listen": cfg.sim.listen,

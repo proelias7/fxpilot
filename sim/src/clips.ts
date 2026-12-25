@@ -6,7 +6,7 @@ import { joaat } from './geometry/meta.ts'
 import { Rsc } from './geometry/rsc.ts'
 import { props } from './props.ts'
 import { attempt } from './shapes.ts'
-import { POSED } from './skeleton.ts'
+import { TRACKED } from './skeleton.ts'
 
 /** Quanto os clipes guardados ocupam, em bytes: passou disso, saem os que ninguém toca há mais tempo. */
 const ROOM = 16 << 20
@@ -19,8 +19,8 @@ const sizeOf = (clip: Clip | undefined): number => clip?.layers.reduce((sum, { t
  */
 class Clips {
   /** Quanto dura cada clipe dos dicts já lidos, em segundos; undefined se o arquivo não dá para ler. */
-  readonly #lengths = new Map<string, ReadonlyMap<number, number> | undefined>()
-  readonly #asked = new Set<string>()
+  readonly #lengths = new Map<string | number, ReadonlyMap<number, number> | undefined>()
+  readonly #asked = new Set<string | number>()
   /** Os tocados por último ficam no fim. Um que ainda está sendo lido, ou que não existe, é undefined. */
   readonly #clips = new Map<string, Clip | undefined>()
   #room = 0
@@ -37,7 +37,7 @@ class Clips {
   }
 
   /** Um script pediu o dict: ele é aberto sem parar o jogo. */
-  request(dict: string): void {
+  request(dict: string | number): void {
     const file = props.clipsOf(dict)
     if (file === undefined || this.#lengths.has(dict) || this.#asked.has(dict)) return
     const turn = this.#turn
@@ -51,12 +51,12 @@ class Clips {
   }
 
   /** Se um dict já pedido abriu. O do jogo base, que ninguém lê, abre na hora. */
-  ready(dict: string): boolean {
+  ready(dict: string | number): boolean {
     return !this.#asked.has(dict)
   }
 
   /** Quanto dura um clipe, em ms; undefined se ele é do jogo base ou se o arquivo dele não dá para ler. */
-  lengthOf(dict: string, name: string): number | undefined {
+  lengthOf(dict: string | number, name: string): number | undefined {
     if (!this.#lengths.has(dict)) {
       const file = props.clipsOf(dict)
       if (file === undefined) return undefined
@@ -68,8 +68,14 @@ class Clips {
     return seconds === undefined || seconds === 0 ? undefined : seconds * 1000
   }
 
+  /** Se um dict traz o clipe, sem parar o jogo para o abrir: enquanto isso, não. */
+  has(dict: string | number, name: string): boolean {
+    this.request(dict)
+    return this.#lengths.get(dict)?.has(joaat(name)) === true
+  }
+
   /** Os movimentos de um clipe; undefined enquanto ele não chega, ou se não dá para ler. */
-  of(dict: string, name: string): Clip | undefined {
+  of(dict: string | number, name: string): Clip | undefined {
     const file = props.clipsOf(dict)
     if (file === undefined) return undefined
     const key = `${dict}/${name}`
@@ -82,7 +88,7 @@ class Clips {
     const turn = this.#turn
     this.#clips.set(key, undefined)
     // Na frente dos modelos dos mapas: o ped já está tocando.
-    reader.read('clip', { file, name, bones: POSED }, true).then(
+    reader.read('clip', { file, name, bones: TRACKED }, true).then(
       (clip) => {
         if (turn === this.#turn) this.#keep(key, clip)
       },

@@ -275,6 +275,11 @@ export class Actions {
     this.#doors.set(vehicle, { door, until })
   }
 
+  /** O banco do carro em que o player entra agora, já à porta. */
+  get entering(): number | undefined {
+    return this.#move?.kind === 'in' && !twoWheels(this.#move.vehicle) ? this.#move.seat : undefined
+  }
+
   cancel(): void {
     if (this.#move?.kind === 'walk') this.#ground.stop(this.#world.playerPed)
     this.#move = undefined
