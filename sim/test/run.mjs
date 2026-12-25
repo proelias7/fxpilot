@@ -2062,7 +2062,8 @@ await test('em primeira pessoa a câmera não treme: parada, andando, na escada 
     await page.press('w', 'KeyW', 87, ['keyDown'])
     // Sete metros de laje, os quatro degraus e o patamar.
     await pause(400)
-    const rows = await watch(1900)
+    // Com folga: a câmera ainda assenta no patamar por uns 2 m depois do último degrau. Ele acaba em 3018, e dali ela desce.
+    const rows = (await watch(2300)).filter((row) => row[2] < 3017)
     await page.press('w', 'KeyW', 87, ['keyUp'])
     const [first, last] = [rows[0], rows.at(-1)]
     if (last[2] - first[2] < 6 || Math.abs(last[3] - first[3] - 0.8) > 0.05) throw new Error(`${fps}: foi de ${first} a ${last}`)
