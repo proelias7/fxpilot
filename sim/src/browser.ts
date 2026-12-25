@@ -218,9 +218,15 @@ type Told =
   | { readonly type: 'silent'; readonly name: string }
   /** A loading screen do servidor já carregou e está à vista. */
   | { readonly type: 'covered' }
+  /** Quantos quadros por segundo a tela mediu. */
+  | { readonly type: 'measured'; readonly fps: number }
+  | { readonly type: 'mouse'; readonly mouse: Mouse }
   /** O mouse, que estava preso na tela, foi solto sem ela pedir. */
   | { readonly type: 'escaped' }
   | { readonly type: 'look'; readonly right: number; readonly down: number; readonly zoom: number }
+
+/** O mouse na tela: solto, preso por ela, ou à espera de uma interface fechar para ser preso de novo. */
+type Mouse = 'free' | 'held' | 'waiting'
 
 /** O que a janela do fxpilot escolheu ver (sim/src/page/root.js). */
 export interface View {
@@ -266,6 +272,8 @@ export class Screen {
   /** Uma captura por vez: durante ela a página não obedece à janela. */
   #shot: Promise<unknown> = Promise.resolve()
   #view: View = { interfaces: true, follow: true }
+  #mouse: Mouse = 'free'
+  #fps: number | undefined
   /** A janela tem o teclado: quem testa está jogando nela. */
   #playing = false
   /** Quando a página contou um ESC pela última vez. */
@@ -420,24 +428,25 @@ export class Screen {
   }
 
   /** O que a janela do fxpilot mostra desta tela. Enquanto ela pergunta, a página desenha o mundo ao vivo. */
-  look(): { window: number | null; playing: boolean; loading: boolean; view: View } {
+  look(): { window: number | null; playing: boolean; loading: boolean; mouse: Mouse; fps: number | undefined; view: View } {
     if (this.#watched === undefined) this.#tell({ type: 'watch', on: true })
     clearTimeout(this.#watched)
     this.#watched = setTimeout(() => {
       this.#watched = undefined
       this.#tell({ type: 'watch', on: false })
     }, UNWATCHED)
-    return { window: this.#page.window ?? null, playing: this.#playing, loading: this.#client.loading.open, view: { ...this.#view, follow: this.#view.follow && !this.#client.body.pause.open } }
+    return { window: this.#page.window ?? null, playing: this.#playing, loading: this.#client.loading.open, mouse: this.#mouse, fps: this.#fps, view: { ...this.#view, follow: this.#view.follow && !this.#client.body.pause.open } }
   }
 
   /** Uma escolha dos botões da janela do fxpilot. */
   choose(view: Record<string, unknown>): void {
     // O som é da janela: a página não fica sabendo, para os scripts não notarem.
-    const { muted, ...rest } = view
+    const { muted, control, ...rest } = view
     if (typeof muted === 'boolean') this.#page.mute(muted)
-    if (muted !== undefined && Object.keys(rest).length === 0) return
     if (rest.follow === true) this.#client.body.pause.open = false
-    this.#tell({ ...rest, type: 'view' })
+    if (Object.keys(rest).length > 0) this.#tell({ ...rest, type: 'view' })
+    // O navegador só prende o mouse a pedido de quem usa a página, e o clique foi na barra da janela: ele vale aqui.
+    if (typeof control === 'boolean') void this.#call('Runtime.evaluate', { expression: `__control(${control})`, userGesture: true }).catch(() => {})
   }
 
   /** JPEG (base64) da tela inteira: as NUIs sobre o mundo ou, sem `interfaces`, só o cenário. */
@@ -473,6 +482,9 @@ export class Screen {
 
   /** O que uma página contou: uma tecla, onde está o mouse, para onde ele girou a câmera ou como ficou a vista. */
   #heard(told: Told): void {
+    // Notícias da própria página, e não alguém a usando.
+    if (told.type === 'measured') return void (this.#fps = told.fps)
+    if (told.type === 'mouse') return void (this.#mouse = told.mouse)
     const nui = this.#client.manager.nui!
     this.#stir()
     if (told.type === 'view') this.#view = told.view

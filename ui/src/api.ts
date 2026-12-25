@@ -6,8 +6,6 @@ export const inTauri = "__TAURI_INTERNALS__" in window;
 // A janela "draw" é a folha que fica por cima do game encaixado enquanto o usuário desenha.
 const windowLabel: string | undefined = inTauri ? (window as any).__TAURI_INTERNALS__.metadata?.currentWindow?.label : undefined;
 export const isDrawWindow = windowLabel === "draw";
-/** As janelas "actions-1" a "actions-4" são o ícone por cima do game de cada jogador. */
-export const actionsPlayer = windowLabel?.startsWith("actions-") ? (Number(windowLabel.slice(8)) as Player) : null;
 
 type Info = { url: string; token: string };
 let info: Promise<Info> | undefined;
@@ -89,21 +87,21 @@ export type SimView = { interfaces: boolean; follow: boolean };
  * A tela de um jogador simulado: onde ele está, a janela dela (null = roda num navegador sem janela) e se o teclado
  * está com ele. `map` diz se algum mapa traz a colisão dali, e `loading`, se a loading screen do servidor ainda está aberta.
  */
-export type SimScreen = { x: number; y: number; z: number; heading: number; map: boolean; window: number | null; playing: boolean; loading?: boolean; view: SimView };
+export type SimScreen = { x: number; y: number; z: number; heading: number; map: boolean; window: number | null; playing: boolean; loading?: boolean; /** `held`: preso na tela; `waiting`: volta a ela quando a interface fechar. */ mouse?: "free" | "held" | "waiting"; fps?: number; view: SimView };
 
 /** null = o jogador ainda não entrou. Enquanto alguém pergunta, a tela desenha o mundo ao vivo. */
 export const getSimScreen = (player: Player) => call<SimScreen | null>(`/sim/screen?player=${player}`);
 /** Os limites de quadros por segundo da tela em que se joga. */
 export const FPS = [30, 60] as const;
 export type Fps = (typeof FPS)[number];
-/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8; `fps` é o limite da tela; `textures`, se os mapas das resources vêm com elas; `muted` cala a tela. */
-export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true; fps?: Fps; textures?: boolean; muted?: boolean }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
+/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8; `fps` é o limite da tela; `textures`, se os mapas das resources vêm com elas; `muted` cala a tela; `control` prende o mouse nela ou o solta. */
+export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true; fps?: Fps; textures?: boolean; muted?: boolean; control?: boolean }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
 
 /** O que o fxpilot inteiro gasta: ele, o emulador e os navegadores das janelas. `cpu` é da máquina toda, em %. */
 export type Usage = { cpu: number | null; memory_mb: number };
 export const getUsage = () => invoke<Usage>("usage");
-/** Mostra o medidor na tela do jogador, com o FPS que ela mesma mede. Some sozinho se ninguém o renova. */
-export const setMeter = (player: Player, usage: Partial<Usage>) => call<unknown>(`/sim/view?player=${player}`, "POST", { meter: usage });
+/** Pede à tela que meça o próprio FPS, que volta em `SimScreen`. Ela para sozinha se ninguém o pede de novo. */
+export const measureSim = (player: Player) => call<unknown>(`/sim/view?player=${player}`, "POST", { meter: true });
 
 /** Põe o jogador no servidor simulado, subindo-o se preciso. */
 export const joinSim = (player: Player) => call<{ ok: boolean }>(`/sim/connect?player=${player}`, "POST");
@@ -160,9 +158,7 @@ export const undockGame = (player: Player) => invoke<void>("undock_game", { play
 /** Encaixa a janela da tela simulada na área do palco; `focus` dá o teclado a ela. */
 export const dockScreen = (player: Player, screen: number, rect: Rect, focus: boolean) => invoke<void>("dock_screen", { player, screen, rect, focus });
 export const undockScreen = (player: Player, screen: number) => invoke<void>("undock_screen", { player, screen });
-/** Põe o ícone Control por cima do game encaixado. */
-export const openActions = (player: Player) => invoke<void>("open_actions", { player });
-export const actionsReady = (player: Player) => invoke<void>("actions_ready", { player });
+/** Entrega teclado e mouse ao game encaixado, até "control-ended". */
 export const controlGame = (player: Player) => invoke<void>("control_game", { player });
 
 /** `sentTo`: conversa do Claude que recebeu o desenho na hora; null = nenhuma aberta. */

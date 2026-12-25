@@ -427,7 +427,6 @@ export default function App() {
     if (!inTauri) return;
     const off = [
       listen("draw-started", () => setDrawing(true)),
-      listen<string>("action-failed", ({ payload }) => onNotice(payload, true)),
       listen<DrawingEnded>("draw-ended", ({ payload }) => {
         setDrawing(false);
         if (!payload.sent) return;
@@ -511,11 +510,11 @@ export default function App() {
             aria-selected={showPerf}
             className="tab"
             data-report=""
-            aria-label="Performance"
-            title={`Performance: ${troubles ? `${troubles} ${troubles === 1 ? "problem" : "problems"} in the scripts` : "scripts that cost too much, and where"}`}
+            title={`Resmon: ${troubles ? `${troubles} ${troubles === 1 ? "problem" : "problems"} in the scripts` : "scripts that cost too much, and where"}`}
             onClick={() => setReport("perf")}
           >
             <Icon name="pulse" />
+            Resmon
             {troubles > 0 && <span className="tab-count">{troubles}</span>}
           </button>
         )}
@@ -554,6 +553,25 @@ export default function App() {
     </>
   );
 
+  // Uma linha do modo Game: o banco e o servidor na barra da janela, os FiveM na lateral.
+  const procRow = ({ id, label, icon, player }: (typeof PROCS)[number]) => {
+    const p = known?.[id];
+    // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
+    const external = !!p?.running && !p.owned && ["db", "server"].includes(id);
+    const state = p && (!p.running ? "stopped" : external ? "running, started outside fxpilot" : "running");
+    // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
+    const waitsPlayer1 = id === "client2" && !player1Up;
+    return (
+      <ProcRow key={id} {...row(id)} label={label} icon={icon} player={player} state={state} up={p?.running ?? false} external={external} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)}>
+        {id === "db" && p?.running && (
+          <Tool label="Open database" hint="HeidiSQL, already connected to the server database" onClick={openEditor}>
+            <Icon name="table" />
+          </Tool>
+        )}
+      </ProcRow>
+    );
+  };
+
   return (
     <div
       className="app"
@@ -590,13 +608,20 @@ export default function App() {
         <Tool label="Settings" hint="what applies to every player, like the FPS limit" pressed={settings} onClick={() => setSettings(!settings)}>
           <Icon name="settings" />
         </Tool>
-        <div className="tools" role="group" aria-label="Everything">
+        <div className="run" role="group" aria-label="Server and everything">
+          <ul className="run-procs" aria-label="Server">
+            {emulated ? (
+              <ProcRow {...row("sim")} label="Server" icon="server" state={!known ? undefined : simUp ? "emulated" : "stopped"} up={simUp} busy={busy !== null} onRun={(a) => runSim("server", a)} />
+            ) : (
+              PROCS.filter((p) => !p.player).map(procRow)
+            )}
+          </ul>
           {/* Um botão só: parado, inicia; rodando, para. O segundo clique de um clique duplo não desfaz o primeiro. */}
           <button
             className="play"
             aria-label={running ? "Stop all" : "Start all"}
             aria-busy={busy !== null || undefined}
-            title={busy ? "Please wait" : !running ? "Start all" : everyUp ? "Stop all" : "Stop all. To start what is missing, use the sidebar"}
+            title={busy ? "Please wait" : !running ? "Start all" : everyUp ? "Stop all" : "Stop all. To start what is missing, use its own icon"}
             disabled={!known}
             onClick={(e) => !busy && e.detail < 2 && runAll(running ? "stop" : "start")}
           >
@@ -627,11 +652,10 @@ export default function App() {
 
       {/* Estados e preview do game de um lado da divisória; os logs do outro, embaixo ou numa das laterais. */}
       <div className="workspace" ref={workspaceRef}>
-        <aside className="side" aria-label="Processes">
+        <aside className="side" aria-label="Players">
           <ul className="procs">
             {emulated ? (
               <>
-                <ProcRow {...row("sim")} label="Server" icon="server" state={!known ? undefined : simUp ? "emulated" : "stopped"} up={simUp} busy={busy !== null} onRun={(a) => runSim("server", a)} />
                 {roster.map((n) => (
                   <ProcRow
                     key={n}
@@ -657,23 +681,7 @@ export default function App() {
                 )}
               </>
             ) : (
-              PROCS.map(({ id, label, icon, player }) => {
-                const p = known?.[id];
-                // O FiveM é sempre aberto pelo shell do Windows: "external" ali não diria nada.
-                const external = !!p?.running && !p.owned && ["db", "server"].includes(id);
-                const state = p && (!p.running ? "stopped" : external ? "running, started outside fxpilot" : "running");
-                // O segundo FiveM só ganha a própria porta do DevTools se o primeiro já estiver aberto.
-                const waitsPlayer1 = id === "client2" && !player1Up;
-                return (
-                  <ProcRow key={id} {...row(id)} label={label} icon={icon} player={player} state={state} up={p?.running ?? false} external={external} busy={busy !== null} startDisabled={waitsPlayer1} onRun={(a) => run(id, a)}>
-                    {id === "db" && p?.running && (
-                      <Tool label="Open database" hint="HeidiSQL, already connected to the server database" onClick={openEditor}>
-                        <Icon name="table" />
-                      </Tool>
-                    )}
-                  </ProcRow>
-                );
-              })
+              PROCS.filter((p) => p.player).map(procRow)
             )}
           </ul>
         </aside>
