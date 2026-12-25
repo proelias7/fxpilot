@@ -1463,7 +1463,7 @@ await test('a janela acompanha o modo de quem foi iniciado', async () => {
   await call('game_connect')
   equal(await mode(), 'emulator')
 })
-// O /ai: uma conversa de mentira pede as mensagens ao daemon como o plugin faz.
+// O pedido de ajuda do preview: uma conversa de mentira pede as mensagens ao daemon como o plugin faz.
 const inbox = []
 let listening = true
 const conversation = (async () => {
@@ -1483,38 +1483,25 @@ const until = async (what, find, ms = 8000) => {
 /** Os avisos no feed do GTA na tela de um player. */
 const notices = async (screen) => (await screen.world()).drawn.notices
 const noticed = (screen, part) => until(part, async () => (await notices(screen)).find((text) => text.includes(part)))
-const ai = (text, player = 1) => run({ do: 'command', command: `ai ${text}`.trim(), player })
+/** O que o botão Ask Claude do preview faz. */
+const ask = async (text, to = 'falsa', player = 1) => (await api('/ask', { env: 'sim', player, text, to })).json()
 let second
-await test('/ai sem conversa escolhida avisa o player, e o relógio não corre enquanto se espera', async () => {
+await test('o pedido do preview chega à conversa escolhida, com quem pediu e onde, e a resposta volta ao jogo', async () => {
   second = await open(2)
   await until('a escuta do daemon', async () => (await (await api('/agents')).json()).conversations.length > 0)
-  await ai('')
-  await noticed(page, 'Type /ai and what you need')
-  await ai('me dá um fuzil')
-  await noticed(page, 'Choose who answers /ai')
-  equal(inbox, [])
-  await pause(500)
-  const skipped = async () => (await call('env_status')).sim.skipped_ms
-  const before = await skipped()
-  await pause(1500)
-  const ran = (await skipped()) - before
-  if (ran > 200) throw new Error(`o relógio pulou ${ran} ms sem ninguém esperando`)
-})
-await test('/ai chega à conversa escolhida, com quem pediu e onde, e a resposta volta ao jogo', async () => {
-  const chosen = sorted({ session: 'falsa', title: 'Falsa', open: true })
-  equal(sorted((await (await api('/asks/to', { session: 'falsa' })).json()).asks_to), chosen)
-  equal(sorted((await (await api('/agents')).json()).asks_to), chosen)
   await lua('SetEntityCoords(PlayerPedId(), 100.0, 200.0, 30.0) SetEntityHeading(PlayerPedId(), 90.0)')
-  await ai('me dá um fuzil "]] \\ já')
+  const answer = await ask('me dá um fuzil "]] \\ já')
   const first = await until('o pedido do player 1', () => inbox.shift())
+  equal([answer.sent_to, answer.busy, answer.id], ['Falsa', false, first.id])
   equal([first.kind, first.id.startsWith('ask-'), first.player], ['log', true, 1])
-  const head = 'me dá um fuzil "]] \\ já\n\n[Sent from inside the game with /ai, by player 1 in the emulator, at 100.0, 200.0, 30.0 (heading 90), on foot.'
+  const head = 'me dá um fuzil "]] \\ já\n\n[Sent from the fxpilot preview, about player 1 in the emulator, at 100.0, 200.0, 30.0 (heading 90), on foot.'
   if (!first.text.startsWith(head)) throw new Error(first.text)
-  await noticed(page, 'Sent to Falsa.')
-  await ai('e eu?', 2)
+  await ask('e eu?', 'falsa', 2)
   const other = await until('o pedido do player 2', () => inbox.shift())
-  equal([other.player, other.text.includes('by player 2 in the emulator')], [2, true])
-  await noticed(second, 'Sent to Falsa.')
+  equal([other.player, other.text.includes('about player 2 in the emulator')], [2, true])
+  // Sem conversa, volta só o texto para colar.
+  const loose = await ask('me cura', null)
+  equal([loose.prompt.startsWith('me cura\n'), loose.sent_to, inbox.length], [true, undefined, 0])
   // Mais de 99 bytes com acentos: o feed recebe em pedaços, sem cortar um caractere.
   const reply = `Pronto: ${'é'.repeat(150)}.`
   const skipped = async () => (await call('env_status')).sim.skipped_ms
@@ -1526,6 +1513,9 @@ await test('/ai chega à conversa escolhida, com quem pediu e onde, e a resposta
   await noticed(second, reply)
   await api('/agent/result', { id: other.id, delivered: false })
   await noticed(second, 'It did not get into the conversation')
+})
+await test('o jogo não tem comando para pedir ajuda', async () => {
+  equal(await lua("local n = 0 for _, c in ipairs(GetRegisteredCommands()) do if c.name == 'ai' then n = n + 1 end end return n", { side: 'server' }), 0)
 })
 await test('game_action faz as ações embutidas', async () => {
   const listed = await call('game_action')
@@ -1560,41 +1550,32 @@ await test('uma ação say salva responde no lugar da embutida', async () => {
   await call('game_action_save', { name: 'say', description: '{text} O chat do servidor', side: 'server', code: 'GlobalState.fala = src .. ": " .. a.text' })
   await call('game_reply', { text: 'pelo chat "do" servidor é' })
   equal((await lua('return GlobalState.fala', { side: 'server' })).split(': ')[1], 'pelo chat "do" servidor é')
-  await ai('de novo')
-  await until('o pedido', () => inbox.shift())
-  await until('a resposta pela ação salva', async () => (await lua('return GlobalState.fala', { side: 'server' })).endsWith('Sent to Falsa.'))
   await call('game_action_save', { name: 'say', description: '', side: 'server', code: '' })
 })
-await test('/ai com a conversa fechada não vai para outra', async () => {
+await test('o pedido para uma conversa fechada não vai para outra', async () => {
   listening = false
   await conversation
   await pause(5500)
-  await ai('alguém aí?')
-  await noticed(page, 'Falsa is closed or not listening')
-  equal((await (await api('/asks/to', { session: null })).json()).asks_to, null)
+  const { error } = await ask('alguém aí?')
+  if (!error.includes('closed or not listening')) throw new Error(error)
 })
-await test('um agente com nome que está ocupado recebe o /ai quando volta a perguntar', async () => {
+await test('um agente com nome que está ocupado recebe o pedido quando volta a perguntar', async () => {
   const poll = async () => (await (await api('/agent/poll', { session: 'agent-nuvem', title: 'Nuvem', active_at: 1, logs: true, hold: true })).json()).message
   equal(await poll(), null)
-  equal((await api('/asks/to', { session: 'agent-nuvem' })).status, 200)
   await pause(5500)
-  await ai('me cura')
-  await noticed(page, 'Nuvem is busy.')
+  const { sent_to, busy } = await ask('me cura', 'agent-nuvem')
+  equal([sent_to, busy], ['Nuvem', true])
   const got = await poll()
   equal([got?.id.startsWith('ask-'), got?.text.startsWith('me cura')], [true, true])
-  await api('/asks/to', { session: null })
 })
-await test('/ai para uma conversa com o plugin antigo diz para atualizá-lo', async () => {
+await test('o pedido para uma conversa com o plugin antigo diz para atualizá-lo', async () => {
   // O plugin 0.1.1 não manda `logs`.
   const poll = async () => (await (await api('/agent/poll', { session: 'antiga', title: 'Antiga', active_at: 1 })).json()).message
   equal(await poll(), null)
   equal((await (await api('/agents')).json()).outdated, ['antiga'])
-  equal((await api('/asks/to', { session: 'antiga' })).status, 200)
-  await poll()
-  await ai('me cura')
-  await noticed(page, 'Antiga has an old fxpilot plugin')
+  const { error } = await ask('me cura', 'antiga')
+  if (!error.includes('old fxpilot plugin')) throw new Error(error)
   equal(await poll(), null)
-  await api('/asks/to', { session: null })
 })
 listening = false
 second?.close()

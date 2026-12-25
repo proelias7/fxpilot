@@ -2,7 +2,7 @@
 //! API HTTP só em localhost, protegida pelo token do fxpilot (header x-fxpilot-token).
 
 use crate::actions::Actions;
-use crate::agents::{self, Agents, Message};
+use crate::agents::{self, Agents, Delivery, Message};
 use crate::asks::{self, Asks};
 use crate::cli;
 use crate::config::Config;
@@ -16,7 +16,7 @@ use crate::shell::{self, Shortcut};
 use crate::sim::Env;
 use crate::supervisor::Supervisor;
 use crate::updater::Updater;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{Method, StatusCode};
@@ -46,7 +46,7 @@ struct App {
     sup: Supervisor,
     updater: Updater,
     agents: Agents,
-    /// Os pedidos `/ai` feitos de dentro do jogo.
+    /// Os pedidos de ajuda feitos no preview.
     asks: Asks,
     /// Modo da janela: Emulator ou Jogo.
     mode: Mutex<Env>,
@@ -68,7 +68,7 @@ impl App {
             sup: Supervisor::new(cfg.clone()),
             updater,
             agents: Agents::default(),
-            asks: Asks::new(&cfg.dir),
+            asks: Asks::default(),
             mode: Mutex::new(saved_mode(&cfg)),
             identity: Mutex::new(false),
             discovery: OnceLock::new(),
@@ -196,9 +196,12 @@ struct ResultBody {
 }
 
 #[derive(Deserialize)]
-struct AskToBody {
-    /// O `session` de `/agents`; null limpa a escolha.
-    session: Option<String>,
+struct AskBody {
+    env: Env,
+    player: Player,
+    text: String,
+    /// O `session` de `/agents`; null só devolve o prompt, para a interface o colar numa janela do app do Claude.
+    to: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -479,56 +482,51 @@ async fn send_to_agent(
 /// Conversas que podem receber um desenho, e o servidor deste daemon: a interface guarda a escolha por servidor.
 async fn agent_list(State(app): State<Arc<App>>) -> Response {
     let open = app.agents.open();
-    let asks_to = app.asks.to_json(&open);
     let list = json!({
         "server_dir": agents::slashed(&app.cfg.server.dir),
         "conversations": open,
-        // Destas, as que o `/ai` não alcança.
+        // Destas, as que não recebem um log nem um pedido de ajuda.
         "outdated": app.agents.outdated(),
-        "asks_to": asks_to,
     });
     Json(list).into_response()
 }
 
-/// Escolhe a conversa que responde ao `/ai` do jogo.
-async fn asks_to(State(app): State<Arc<App>>, Json(body): Json<AskToBody>) -> Response {
-    let open = app.agents.open();
-    let chosen = match body.session {
-        Some(session) => match open.iter().find(|c| c.session == session) {
-            Some(found) => Some(found.clone()),
-            None => return (StatusCode::NOT_FOUND, Json(json!({ "error": "that conversation is not open" }))).into_response(),
-        },
-        None => None,
-    };
-    reply(app.asks.choose(chosen).map(|()| json!({ "asks_to": app.asks.to_json(&open) })))
+/// O pedido de ajuda do preview, para a conversa que a pessoa escolheu. Uma conversa ocupada o recebe quando voltar a perguntar.
+async fn ask(State(app): State<Arc<App>>, Json(body): Json<AskBody>) -> Response {
+    reply(send_ask(app, body).await)
 }
 
-/// Quanto a rota `asks` da bridge segura o pedido sem nada a entregar, e o prazo daqui para ela.
-const ASKS_WAIT_MS: u64 = 10_000;
-const ASKS_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// Busca na bridge de `env` o que os players digitaram com `/ai`. Nunca a instala nem sobe nada.
-async fn listen_asks(app: Arc<App>, env: Env) {
-    loop {
-        let bridge = &app.on(env).one().bridge;
-        if !crate::supervisor::port_open(bridge.endpoint()).await {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            continue;
+async fn send_ask(app: Arc<App>, body: AskBody) -> Result<Value> {
+    let (env, player) = (body.env, body.player);
+    let game = app.on(env).get(player)?;
+    let message = app.asks.message(&Actions::new(&app.cfg.dir), game, env, player, &body.text).await?;
+    let Some(session) = body.to else { return Ok(json!({ "id": message.id, "prompt": message.text })) };
+    let id = message.id.clone();
+    let (title, busy) = match app.agents.send_or_hold(&session, message).await {
+        Delivery::Taken(title) => (title, false),
+        Delivery::Closed if app.agents.outdated().contains(&session) => {
+            bail!("that conversation has an old fxpilot plugin: update the plugin, or choose its window")
         }
-        let Ok(mut answer) = bridge.post("asks", &json!({ "wait_ms": ASKS_WAIT_MS }), ASKS_TIMEOUT).await else {
-            // Bridge antiga (sem a rota), ou o servidor ainda subindo.
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            continue;
-        };
-        // Uma fila vazia do Lua pode chegar como [] em vez de um objeto.
-        let Some(Value::Array(asked)) = answer.get_mut("asks").map(Value::take) else { continue };
-        for ask in asked {
+        Delivery::Closed => bail!("that conversation is closed or not listening: choose another one"),
+        Delivery::Busy(held) => {
+            let title = held.title.clone();
             let app = app.clone();
             tokio::spawn(async move {
-                let actions = Actions::new(&app.cfg.dir);
-                app.asks.handle(&app.agents, app.on(env), &actions, env, &ask).await;
+                if !app.agents.wait_held(held).await {
+                    tell(&app, env, player, "The conversation closed before it got your request.").await;
+                }
             });
+            (title, true)
         }
+    };
+    Ok(json!({ "id": id, "sent_to": title, "busy": busy }))
+}
+
+/// Mostra um texto ao player no jogo.
+async fn tell(app: &App, env: Env, player: Player, text: &str) {
+    let Ok(game) = app.on(env).get(player) else { return };
+    if let Err(e) = Actions::new(&app.cfg.dir).say(game, text).await {
+        eprintln!("fxpilot: não avisei o player: {e:#}");
     }
 }
 
@@ -539,17 +537,12 @@ async fn agent_poll(State(app): State<Arc<App>>, Json(body): Json<PollBody>) -> 
 
 /// A conversa avisa se o prompt entrou; se não entrou, o desenho volta a ser pendente.
 async fn agent_result(State(app): State<Arc<App>>, Json(body): Json<ResultBody>) -> Response {
-    // Um pedido do jogo não é um desenho: se não entrou, quem o digitou é avisado.
+    // Um pedido de ajuda não é um desenho: se não entrou, quem o fez é avisado no jogo.
     if body.id.starts_with(asks::ID) {
         if !body.delivered
             && let Some((env, player)) = app.asks.owner(&body.id)
         {
-            tokio::spawn(async move {
-                let Ok(game) = app.on(env).get(player) else { return };
-                if let Err(e) = Actions::new(&app.cfg.dir).say(game, "It did not get into the conversation. Try again.").await {
-                    eprintln!("fxpilot: não avisei o player: {e:#}");
-                }
-            });
+            tokio::spawn(async move { tell(&app, env, player, "It did not get into the conversation. Try again.").await });
         }
         return Json(json!({ "ok": true })).into_response();
     }
@@ -644,7 +637,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/agents", get(agent_list))
         .route("/agent/poll", post(agent_poll))
         .route("/agent/result", post(agent_result))
-        .route("/asks/to", post(asks_to))
+        .route("/ask", post(ask))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .layer(CorsLayer::permissive())
         .with_state(app)
@@ -695,9 +688,6 @@ pub async fn run(cfg: Arc<Config>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&cfg.daemon.listen).await.with_context(|| format!("não abri {}", cfg.daemon.listen))?;
     eprintln!("fxpilot daemon em http://{}", cfg.daemon.listen);
     publish(&app, &listener);
-    for env in [Env::Sim, Env::Game] {
-        tokio::spawn(listen_asks(app.clone(), env));
-    }
     tokio::spawn(tidy(app));
     axum::serve(listener, router).await?;
     Ok(())
@@ -1292,38 +1282,55 @@ mod tests {
         assert_eq!(drawings.pending(), 1);
     }
 
-    /// O destino do `/ai` é uma conversa aberta que a pessoa escolhe, e fica lembrado.
+    /// O pedido do preview vai só à conversa dita; sem ela, volta o prompt pronto para colar.
     #[tokio::test]
-    async fn escolhe_quem_responde_ao_ai() {
-        let root = temp("destino-ai");
+    async fn pedido_de_ajuda_vai_para_a_conversa_escolhida() {
+        let root = temp("pedido");
         let (a, listen) = testing::daemon(&root).await;
         let client = DaemonClient::with_home(a.clone(), None).unwrap();
         let http = reqwest::Client::new();
-        let agents = || async {
-            let req = http.get(format!("http://{listen}/agents")).header("x-fxpilot-token", a.token().unwrap());
-            req.send().await.unwrap().json::<Value>().await.unwrap()["asks_to"].clone()
-        };
-        let choose = |session: Value| {
-            let req = http.post(format!("http://{listen}/asks/to")).header("x-fxpilot-token", a.token().unwrap());
+        let ask = |text: &str, to: Value| {
+            let req = http.post(format!("http://{listen}/ask")).header("x-fxpilot-token", a.token().unwrap());
+            let req = req.json(&json!({ "env": "sim", "player": 2, "text": text, "to": to }));
             async move {
-                let res = req.json(&json!({ "session": session })).send().await.unwrap();
+                let res = req.send().await.unwrap();
                 (res.status().as_u16(), res.json::<Value>().await.unwrap())
             }
         };
-        assert_eq!(agents().await, Value::Null);
-        let (status, answer) = choose(json!("s")).await;
-        assert_eq!((status, answer["error"].is_string()), (404, true));
+        let (status, answer) = ask(" \n ", Value::Null).await;
+        assert_eq!((status, answer["error"].as_str()), (500, Some("write what you need first")));
+        // O emulador está parado: vai sem a posição.
+        let (status, answer) = ask("me dá um fuzil", Value::Null).await;
+        assert!(
+            answer["prompt"]
+                .as_str()
+                .unwrap()
+                .starts_with("me dá um fuzil\n\n[Sent from the fxpilot preview, about player 2 in the emulator. ")
+        );
+        assert_eq!((status, &answer["sent_to"]), (200, &Value::Null));
+        let (status, answer) = ask("oi", json!("s")).await;
+        assert_eq!((status, answer["error"].as_str().unwrap().contains("closed")), (500, true));
+
         assert_eq!(client.poll("s", 1).await, Some(None));
-        let chosen = json!({ "session": "s", "title": "agent waiting", "open": true });
-        assert_eq!(choose(json!("s")).await, (200, json!({ "asks_to": chosen })));
-        assert_eq!(agents().await, chosen);
-        // Um daemon novo lembra a escolha.
-        assert_eq!(Asks::new(&a.dir).to_json(&[])["session"], "s");
+        let sending = tokio::spawn(ask("me cura", json!("s")));
+        let got = loop {
+            if let Some(Some(message)) = client.poll("s", 1).await {
+                break message;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(got["text"].as_str().unwrap().starts_with("me cura\n"));
+        assert_eq!(sending.await.unwrap(), (200, json!({ "id": got["id"], "sent_to": "agent waiting", "busy": false })));
+
+        // O plugin 0.1.1 não entende o pedido.
+        let agents = testing::agents(&a);
+        assert!(agents.poll("velha".into(), "Velha".into(), 1, false, false).is_none());
+        let (_, answer) = ask("oi", json!("velha")).await;
+        assert!(answer["error"].as_str().unwrap().contains("old fxpilot plugin"));
+
         // O resultado de um pedido não mexe nos desenhos.
         client.not_delivered("ask-1").await.unwrap();
         assert_eq!(Drawings::new(&a.dir).pending(), 0);
-        assert_eq!(choose(Value::Null).await, (200, json!({ "asks_to": null })));
-        assert_eq!(agents().await, Value::Null);
     }
 
     /// Com uma conversa aberta e sem destino escolhido, ninguém recebe.
@@ -1406,7 +1413,7 @@ mod tests {
             sup: Supervisor::new(cfg.clone()),
             updater: Updater::new(&cfg),
             agents: Agents::default(),
-            asks: Asks::new(&cfg.dir),
+            asks: Asks::default(),
             mode: Mutex::new(Env::Sim),
             identity: Mutex::new(false),
             discovery: OnceLock::new(),

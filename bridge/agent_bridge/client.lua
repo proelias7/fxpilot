@@ -116,10 +116,6 @@ function actions.say(args)
     return { ok = true }
 end
 
-RegisterNetEvent('agent_bridge:say', function(text)
-    actions.say({ text = text })
-end)
-
 -- pcall: um erro na ação sem resposta deixaria o fetch do núcleo pendurado para sempre.
 RegisterNUICallback('run', function(data, cb)
     local ok, result = pcall(actions[data.action], data.args or {})

@@ -36,6 +36,7 @@ const ICONS = {
   shrink: <path d="M13.3 6.7h-4v-4M9.3 6.7l4.2-4.2M2.7 9.3h4v4M6.7 9.3l-4.2 4.2" />,
   draw: <path d="M3 13l.7-3L10.8 2.9a1.4 1.4 0 0 1 2 0l.3.3a1.4 1.4 0 0 1 0 2L6 12.3zM9.6 4.1l2.3 2.3" />,
   chat: <path d="M3.5 3h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.5L4.5 13.6V11h-1a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM5.3 6h5.4M5.3 8.2h3.4" />,
+  send: <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" />,
   add: <path d="M8 3.5v9M3.5 8h9" />,
   remove: <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />,
   copy: <path d="M6.5 5.5h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM3.5 10.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1" />,
@@ -93,7 +94,7 @@ type ToolProps = {
 /** Botão de barra de ferramentas: só o ícone, com o nome na dica. */
 export function Tool({ label, hint, pressed, expanded, disabled, onClick, children }: ToolProps) {
   return (
-    <button className="tool" aria-label={label} aria-pressed={pressed} aria-expanded={expanded} title={hint ? `${label}: ${hint}` : label} disabled={disabled} onClick={onClick}>
+    <button type="button" className="tool" aria-label={label} aria-pressed={pressed} aria-expanded={expanded} title={hint ? `${label}: ${hint}` : label} disabled={disabled} onClick={onClick}>
       {children}
     </button>
   );

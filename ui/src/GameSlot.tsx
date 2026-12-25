@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ClientState, Player, dockGame, inTauri, openActions, previewGame, undockGame } from "./api";
+import AskBar from "./Ask";
 import { Icon, Tool } from "./Icon";
 import { latest } from "./latest";
 
@@ -130,14 +131,25 @@ export default function GameSlot({ player, client, named, startDisabled, onStart
     setWantDock(true);
   };
 
+  const [asking, setAsking] = useState(false);
+  const [note, setNote] = useState("");
+
   return (
     <section className="slot" aria-label={`Player ${player}`} data-player={player} data-docked={docked || previewing ? "" : undefined} onPointerDown={() => onSelect(player)}>
-      {(named || previewing) && (
+      {(named || up) && (
         <header className="bar">
           {named && (
             <span className="slot-name" title={`Player ${player}`}>
               <Icon name="player" />
               {player}
+            </span>
+          )}
+          {asking && loaded && <AskBar player={player} env="game" note={note} onNote={setNote} onClose={() => setAsking(false)} onNotice={onNotice} />}
+          {!asking && loaded && (
+            <span className="sim-tools">
+              <Tool label="Ask Claude" hint="say what you need in the game, like a weapon, money or a car. It goes with this player and where they are" onClick={() => setAsking(true)}>
+                <Icon name="chat" />
+              </Tool>
             </span>
           )}
           {previewing && (
