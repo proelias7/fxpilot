@@ -26,6 +26,7 @@ import { findMask } from './geometry/textures.ts'
 import { carryColors, type Entry, Log } from './log.ts'
 import { clips } from './clips.ts'
 import { parseGameBuild } from '../engine/src/core/engine/constraints.ts'
+import { ENFORCED, gameBuildOf } from './build.ts'
 import { clothes, props } from './props.ts'
 import { Tables } from './tables.ts'
 import { Loading } from './game/loading.ts'
@@ -294,6 +295,7 @@ export class Simulator {
         files: disk,
         http,
         watchdog: { timeoutMs: 15_000 },
+        gameBuild: gameBuildOf(lines),
         oneSync: !lines.some((line) => /^set\s+onesync\s+"?(off|false|0)\b/i.test(line)),
         database: (connection) => {
           const ready = seeding ?? seeded()
@@ -328,7 +330,8 @@ export class Simulator {
       server.scanResources()
       server.addResource('agent_bridge', { files: options.bridge })
       const run = (line: string) => server.security.runAs('system.console', () => server.console.commands.invoke(line, ''))
-      for (const line of lines) run(line)
+      // A build já valeu ao criar o servidor: o motor não a troca mais, e avisaria que é só de leitura.
+      for (const line of lines) if (!ENFORCED.test(line)) run(line)
       // Por último: o cfg do servidor não pode trocar o modo nem o token.
       run('set server_mode development')
       run(`set agent_bridge_token ${options.token}`)

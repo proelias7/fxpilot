@@ -13,6 +13,7 @@ import { readPaint, readWorn } from '../src/shapes.ts'
 import { POSED } from '../src/skeleton.ts'
 import { clothYdd } from './ydr.ts'
 import { ytd } from './ytd.mjs'
+import { gameBuildOf } from '../src/build.ts'
 
 const [MALE, FEMALE, SHIRT, SHOES] = [joaat('mp_m_freemode_01'), joaat('mp_f_freemode_01'), 11, 6]
 const root = mkdtempSync(join(tmpdir(), 'fxpilot-clothes-'))
@@ -157,4 +158,10 @@ test('a peça chega à tela com os ossos que levam cada ponto e a textura que o 
   const own = opened(readWorn(clothes.order(plain.shape)!)!).head.parts[0]
   const paint = opened(readPaint(clothes.paintOrder(own.paint)!)!)
   assert.equal(paint.piece(paint.head.data).readUInt16LE(0), 3)
+})
+
+test('a build do jogo é a que o cfg pede com set, e o último vale', () => {
+  assert.equal(gameBuildOf(['ensure x', 'set sv_enforceGameBuild 2944', 'set sv_enforceGameBuild 3095 # nota']), 3095)
+  assert.equal(gameBuildOf(['set sv_enforceGameBuild "mp2024_02"']), 3407)
+  assert.equal(gameBuildOf(['sv_enforceGameBuild 3095', '# set sv_enforceGameBuild 3095']), 3258)
 })
