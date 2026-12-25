@@ -419,6 +419,12 @@ async function open(player = 1) {
   }
 }
 const focus = async () => !!(await lua('return IsNuiFocused()'))
+/** Na tela dada, cada um dos `peds` à vista pisa no chão desenhado. */
+const onFloor = async (view, peds = 2) => {
+  const { floor, actors } = (await view.world()).scene
+  const feet = actors.filter(({ type }) => type === 'ped').map(({ z, air }) => Math.abs(z - 1 - floor) < 0.03 && air === 0)
+  equal(feet, Array(peds).fill(true))
+}
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 let page
 await test('a tecla é do jogo até uma NUI ter o foco', async () => {
@@ -473,6 +479,17 @@ await test('numa janela pequena, clique, digitação, controle, lista, rolagem e
   await pause(300)
   equal([await focus(), (await page.world()).scene.game], [false, true])
   await page.call('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
+})
+await test('a NUI que ninguém usou sai da memória e volta no primeiro uso, com a mensagem e o foco', async () => {
+  const there = (name) => page.evaluate(`[...document.querySelectorAll('iframe')].some(({ name }) => name === '${name}')`)
+  // Carregou como no jogo e ficou calada.
+  for (let i = 0; (await there('guardada')) && i < 80; i++) await pause(250)
+  equal([await there('guardada'), await there('avisa'), await there('painel')], [false, true, true])
+  await run({ do: 'command', command: 'guardada' }, { do: 'nui_wait', resource: 'guardada', text: 'Aberta 7' })
+  equal(await page.evaluate('document.activeElement.name'), 'guardada')
+  await run({ do: 'command', command: 'guardada' })
+  // Uma tool do agente também a traz.
+  equal(await call('nui_eval', { resource: 'guardada', player: 2, code: 'document.title' }), 'guardada')
 })
 await test('sem ninguém olhando, as NUIs desenham a metade dos quadros e os scripts seguem', async () => {
   /** Quadros de uma NUI em meio segundo; o pedido cancelado não conta. */
@@ -702,8 +719,6 @@ await test('a planta traz veículos no tamanho deles e o que os scripts desenham
   const [on, x, y] = await lua('SetGameplayCamRelativeHeading(0.0) local p = GetEntityCoords(PlayerPedId()) local on, x, y = GetScreenCoordFromWorldCoord(p.x, p.y, p.z) return { on, x, y }')
   equal([on, Math.round(x * 100), y > 0.5 && y < 0.7], [1, 50, true])
   equal(await lua("local a, b = GetModelDimensions(GetHashKey('adder')) return b.y > a.y"), true)
-  // Quem já tem as paredes daqui não as recebe de novo.
-  equal([!!world.plan, 'plan' in (await page.evaluate(`fetch('world.json?known=${world.plan.at.join()}').then((r) => r.json())`))], [true, false])
 })
 await test('sprites, markers com textura e textos chegam à tela como o script pediu', async () => {
   const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='
@@ -877,6 +892,11 @@ await test('as construções de um mapa aparecem com o modelo, escondem o que es
     return out`)
   equal(await colors('predio', ...points), ['azul', 'vermelho', 'azul', 'azul', 'azul', 'verde'])
   equal(await lua('return GetEntityCoords(PlayerPedId()).z'), 11)
+  // Sem as texturas fica a forma, que esconde do mesmo jeito; os objetos dos scripts continuam com as deles.
+  await page.evaluate(`__sim([{ type: 'view', textures: false }])`)
+  equal(await colors('predio-sem-textura', ...points), ['mundo', 'vermelho', 'mundo', 'mundo', 'mundo', 'mundo'])
+  await page.evaluate(`__sim([{ type: 'view', textures: true }])`)
+  equal(await colors('predio-com-textura', ...points), ['azul', 'vermelho', 'azul', 'azul', 'azul', 'verde'])
   // A parede muda de lugar no arquivo: aparece o que estava atrás dela.
   writeFileSync(mapFile, mapa([3015, 3005, 10]))
   await call('server_command', { command: 'refresh' })
@@ -1213,15 +1233,128 @@ await test('dois players perto pisam no mesmo chão em todas as telas, e quem es
   // As alturas que os scripts do ecco deram aos dois no mesmo lugar.
   equal(await put('11.5', '11.88'), [11.5, 11.5])
   const second = await open(2)
-  for (const view of [page, second]) {
-    const { floor, actors } = (await view.world()).scene
-    const feet = actors.filter(({ type }) => type === 'ped').map(({ z, air }) => Math.abs(z - 1 - floor) < 0.03 && air === 0)
-    equal(feet, [true, true])
-  }
+  for (const view of [page, second]) await onFloor(view)
   second.close()
   equal(await put('11.9', '11.5'), [11.5, 11.5])
   equal(await put('11.5', '15.0'), [11.5, 15])
 })
+// Um de cada vez: o daemon atende uma chamada de jogo por vez.
+const heights = async () => {
+  const all = []
+  for (const player of [1, 2]) all.push(Math.round((await lua('return GetEntityCoords(PlayerPedId()).z', { player })) * 100) / 100)
+  return all
+}
+/** Espera os dois ficarem nas alturas `want` e, em cada tela de `views`, no chão dela. */
+async function settled(want, views = [], peds = 2) {
+  for (const end = performance.now() + 5000; ; await pause(100)) {
+    try {
+      equal(await heights(), want)
+      for (const view of views) await onFloor(view, peds)
+      return
+    } catch (error) {
+      if (performance.now() > end) throw error
+    }
+  }
+}
+// Com casa decimal: um inteiro do Lua não vale como float numa native.
+const at = (x, y, z, player = 1, native = 'SetEntityCoordsNoOffset') =>
+  lua(`${native}(PlayerPedId(), ${[x, y, z].map((n) => n.toFixed(2)).join(', ')}${native === 'SetEntityCoords' ? '' : ', false, false, false'})`, { player })
+/** Espera o ped do player 1 sair do escopo do 2. */
+const away = async () =>
+  equal(await lua(`local function near() for _, id in ipairs(GetActivePlayers()) do if id ~= PlayerId() and DoesEntityExist(GetPlayerPed(id)) then return true end end return false end
+    local t = GetGameTimer() while near() and GetGameTimer() - t < 4000 do Wait(50) end return near()`, { player: 2 }), false)
+/** O player 2 sai de perto e um script o manda, com SetEntityCoords, a 3 m do 1. */
+async function arrive(x, y, z) {
+  await at(x + 700, y, 29.41, 2)
+  await away()
+  await at(x + 3, y, z, 2, 'SetEntityCoords')
+}
+/** Roda o teste com as duas telas e devolve os players aonde estavam. */
+async function together(body) {
+  const where = (player) => lua('local c = GetEntityCoords(PlayerPedId()) return { c.x, c.y, c.z }', { player })
+  const home = [await where(1), await where(2)]
+  const second = await open(2)
+  try {
+    await body([page, second])
+  } finally {
+    second.close()
+    for (const [i, [x, y, z]] of home.entries()) await at(x, y, z, i + 1)
+    await pause(300)
+  }
+}
+await test('quem um script manda para os pés de outro player, sem mapa, sobe para o chão dele', () =>
+  together(async (views) => {
+    await at(1500.0, 1500.0, 29.41)
+    await arrive(1500.0, 1500.0, 28.41)
+    await settled([29.41, 29.41], views)
+    await at(1503.0, 1500.0, 28.41, 2, 'SetEntityCoords')
+    await pause(500)
+    await settled([29.41, 29.41], views)
+    await arrive(1500.0, 1500.0, 29.41)
+    await settled([29.41, 29.41], views)
+    // Vai embora para um chão 1 m mais baixo: a cópia da rede ainda o mostra ali, e quem ficou não desce até ele.
+    const mine = () => lua('return GetEntityCoords(PlayerPedId()).z')
+    const stayed = await mine()
+    await at(2200.0, 1500.0, 28.41, 2)
+    await away()
+    await pause(500)
+    equal([await mine(), await heights()], [stayed, [29.41, 28.41]])
+  }))
+await test('1 m de diferença ainda é o mesmo chão, e 3,5 m é outro andar', () =>
+  together(async (views) => {
+    await at(1500.0, 1600.0, 29.5)
+    await at(1503.0, 1600.0, 28.5, 2)
+    await settled([28.5, 28.5], views)
+    // O 2 sobe antes: posto primeiro, o 1 desceria até ele.
+    await at(1503.0, 1600.0, 33.0, 2)
+    await at(1500.0, 1600.0, 29.5)
+    await pause(800)
+    await settled([29.5, 33])
+  }))
+await test('desligar o noclip no ar cai no chão que se vê, e longe dele fica na altura', () =>
+  together(async (views) => {
+    // Sobe 6 m em 30 frames, andando `dx` metros em cada um, e religa.
+    const fly = (dx) =>
+      lua(`local ped = PlayerPedId() local c = GetEntityCoords(ped)
+        SetEntityCollision(ped, false, false) SetEntityVisible(ped, false, false) Wait(50)
+        for i = 1, 30 do SetEntityCoordsNoOffset(ped, c.x + ${dx.toFixed(2)} * i, c.y, c.z + 0.2 * i, false, false, false) Wait(0) end
+        SetEntityCollision(ped, true, true) SetEntityVisible(ped, true, false)`)
+    await at(1500.0, 1700.0, 29.41)
+    await at(1503.0, 1700.0, 29.41, 2)
+    await settled([29.41, 29.41], views)
+    await fly(0)
+    await settled([29.41, 29.41], views)
+    await at(2200.0, 1700.0, 29.41, 2)
+    await away()
+    await fly(0.1)
+    await settled([29.41, 29.41], views, 1)
+    await fly(5.0)
+    await pause(800)
+    await settled([35.41, 29.41], views, 1)
+  }))
+await test('quem acaba de entrar e é mandado para os pés de outro player pisa no chão dele', () =>
+  together(async () => {
+    await at(1500.0, 1800.0, 29.41)
+    await api('/sim/disconnect?player=2', {})
+    await api('/sim/connect?player=2', {})
+    await at(1503.0, 1800.0, 28.41, 2, 'SetEntityCoords')
+    const second = await open(2)
+    try {
+      await settled([29.41, 29.41], [page, second])
+    } finally {
+      second.close()
+    }
+  }))
+await test('quem sai de um mapa continua no chão de quem está nele, mais baixo ou mais alto', () =>
+  together(async (views) => {
+    // A laje do mapa de teste acaba em x = 3020, com o chão em z = 10.
+    await at(3018.0, 2990.0, 11.0)
+    for (const z of [10.2, 11.8]) {
+      await at(3021.0, 2990.0, z, 2)
+      await pause(500)
+      await settled([11, 11], views)
+    }
+  }))
 await test('o que um script cria na altura do player cai no chão dele, e a tela do outro player concorda', async () => {
   await lua('SetEntityCoordsNoOffset(PlayerPedId(), 701.5, 500.0, 11.88, false, false, false)', { player: 2 })
   const bases = await lua(`
@@ -1374,6 +1507,9 @@ await test('até 4 players no emulador, cada um com a sua conta, cor, tela e log
 
   // As telas dividem um navegador, e o que uma guarda as outras não veem.
   const pages = await Promise.all([1, 2, 3, 4].map(open))
+  // A NUI que já se mostrou calada nem carrega para quem entra depois; a que chama os scripts, sim.
+  const framed = (name) => Promise.all([2, 3].map((i) => pages[i].evaluate(`document.querySelector('iframe[name=${name}]') !== null`)))
+  equal([await framed('guardada'), await framed('avisa')], [[false, false], [true, true]])
   const note = "new URLSearchParams(location.search).get('player')"
   for (const it of pages) await it.evaluate(`localStorage.setItem('quem', ${note}), document.cookie = 'quem=' + ${note}`)
   equal(await Promise.all(pages.map((it) => it.evaluate("localStorage.getItem('quem') + document.cookie"))), ['1quem=1', '2quem=2', '3quem=3', '4quem=4'])

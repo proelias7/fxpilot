@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 
-import { GameMap, hasMaps, indexMap } from '../src/geometry/map.ts'
+import { GameMap, hasMaps, indexMap, readCells, slice } from '../src/geometry/map.ts'
 import { joaat } from '../src/geometry/meta.ts'
 import { boxYbn, interior, ymap } from './meta.ts'
 import { boxYdr } from './ydr.ts'
@@ -82,11 +82,31 @@ test('a colisão que as peças cobrem não se desenha, a de outro mapa sim, e as
   const bare = resource('so_colisao', { 'patio.ybn': boxYbn([10, -10, 9], [30, 10, 10]) })
   map.fill(indexMap([floor, bare], root))
   assert.deepEqual([map.ground(0, 0, 12), map.ground(20, 0, 12)], [10, 10])
-  const { floors, bare: [, count] } = map.plan(10, 0, 10, 60)
-  const middles = (list: readonly number[]) => Array.from({ length: list.length / 7 }, (_, i) => Math.sign((list[i * 7]! + list[i * 7 + 2]! + list[i * 7 + 4]!) / 3 - 10))
-  assert.deepEqual([new Set(middles(floors.slice(0, count))), new Set(middles(floors.slice(count)))], [new Set([1]), new Set([-1])])
+  const sides = (whole: boolean) => {
+    const { floors } = slice(map.planOrder(10, 0, 10, 60, whole))
+    return new Set(Array.from({ length: floors.length / 7 }, (_, i) => Math.sign((floors[i * 7]! + floors[i * 7 + 2]! + floors[i * 7 + 4]!) / 3 - 10)))
+  }
+  assert.deepEqual([sides(false), sides(true)], [new Set([1]), new Set([-1, 1])])
   assert.deepEqual([hasMaps(floor.path), hasMaps(root)], [true, false])
   // Lidos de novo sem nada, nada fica do que havia.
   map.fill(indexMap([], root))
   assert.deepEqual([map.around(0, 0, 10, 100), map.ground(0, 0, 12), map.stamp], [[], undefined, 2])
+})
+
+test('a colisão de quem chega perto é lida antes, uma vez só, e vale como a que se lê na hora', async () => {
+  const map = new GameMap()
+  map.fill(indexMap([resource('longe', { 'perto.ybn': boxYbn([-10, -10, 9], [10, 10, 10]), 'longe.ybn': boxYbn([500, -10, 9], [520, 10, 10]) })], root))
+  const read: string[] = []
+  const approach = () =>
+    map.approach(30, 0, async (source) => {
+      read.push(source.file.split(/[\\/]/).at(-1)!)
+      return readCells(source)
+    })
+  approach()
+  approach()
+  await new Promise(setImmediate)
+  // Daqui em diante o arquivo não faz falta.
+  rmSync(join(root, 'longe/stream/perto.ybn'))
+  approach()
+  assert.deepEqual([read, map.ground(0, 0, 12)], [['perto.ybn'], 10])
 })

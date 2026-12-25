@@ -54,6 +54,9 @@ type Props = {
   /** O limite de FPS da tela com o teclado, o mesmo para todas. */
   fps: Fps;
   onFps: (fps: Fps) => void;
+  /** Se os mapas das resources vêm com as texturas, em todas as telas. */
+  textures: boolean;
+  onTextures: (on: boolean) => void;
   /** Esta tela passou a ser a em uso: ganhou o teclado ou um clique na barra. */
   onSelect: (player: Player) => void;
   onNotice: (text: string, error: boolean) => void;
@@ -63,7 +66,7 @@ type Props = {
  * Lugar de um jogador do emulador no palco. A tela dele é uma janela do próprio emulador, com as NUIs de verdade sobre o
  * mundo dele (sim/src/page/root.js): aqui ela só ganha lugar, e o mouse e o teclado vão do Windows direto para ela.
  */
-export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, fps, onFps, onSelect, onNotice }: Props) {
+export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, fps, onFps, textures, onTextures, onSelect, onNotice }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [read, setScreen] = useState<SimScreen | null | undefined>(undefined);
@@ -141,6 +144,10 @@ export default function SimSlot({ player, up, entering, first, players, expanded
   useEffect(() => {
     if (hosted !== null) void setSimView(player, { fps }).catch(() => {});
   }, [hosted, player, fps]);
+
+  useEffect(() => {
+    if (hosted !== null) void setSimView(player, { textures }).catch(() => {});
+  }, [hosted, player, textures]);
 
   // O medidor por cima da tela. A CPU e a RAM são do fxpilot inteiro: só a primeira tela as mostra, e as outras, o FPS delas.
   useEffect(() => {
@@ -241,6 +248,9 @@ export default function SimSlot({ player, up, entering, first, players, expanded
                       onClick={() => onFps(FPS[(FPS.indexOf(fps) + 1) % FPS.length])}
                     >
                       <span className="sim-fps">{fps}</span>
+                    </Tool>
+                    <Tool label="Map textures" hint="turn them off to load the maps of your resources faster, with the shapes only. It applies to every player" pressed={textures} onClick={() => onTextures(!textures)}>
+                      <Icon name="image" />
                     </Tool>
                     <Tool label="City" hint="the whole map" onClick={() => choose({ city: true })}>
                       <Icon name="globe" />

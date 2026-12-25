@@ -1,18 +1,16 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { cornersOf, drawableIn, embeddedIn, partsOf, type Texture, texturesOf } from './geometry/drawable.ts'
+import { cornersOf, type Texture, texturesOf } from './geometry/drawable.ts'
 import { type Archetype, joaat, readYtyp } from './geometry/meta.ts'
 import { Rsc } from './geometry/rsc.ts'
 import type { Box } from './models.ts'
+import { attempt, type Modelled, modelIn, type PaintOrder, type ShapeOrder, timeOf } from './shapes.ts'
 
 type Extension = 'ydr' | 'ydd' | 'yft' | 'ytd'
 
 /** O lado maior de uma imagem que um script põe direto na tela, que é de 1920. */
 const ON_SCREEN = 2048
-
-/** Por quanto tempo, em ms, um .ytd aberto fica à espera de outra textura dele: os dos mapas são grandes, e as peças pedem uma de cada vez. */
-const OPENED = 5000
 
 /** Os arquivos da pasta stream das resources, pelo hash do nome, e o que os .ytyp delas dizem dos modelos. */
 interface Index {
@@ -22,7 +20,7 @@ interface Index {
 
 /**
  * Os modelos que as resources trazem para os scripts criarem. De cada um só fica a caixa: a forma e as texturas são lidas
- * quando uma tela as pede, e quem as guarda é ela.
+ * quando uma tela as pede, noutra thread (Reader, em sim/src/aside.ts), e quem as guarda é ela.
  */
 export class Props {
   #folders: () => readonly string[] = () => []
@@ -42,8 +40,6 @@ export class Props {
   /** Os arquivos ou as resources mudaram: procura tudo de novo quando alguém perguntar. */
   forget(): void {
     this.#index = undefined
-    if (this.#opened !== undefined) clearTimeout(this.#opened.timer)
-    this.#opened = undefined
     this.#boxes.clear()
     this.#stamps.clear()
     this.#sizes.clear()
@@ -70,48 +66,22 @@ export class Props {
     return `${name}-${stamp}`
   }
 
-  /**
-   * A forma do modelo para a tela (sim/src/page/props.js): o tamanho de um cabeçalho em JSON, em 4 bytes, ele, e os pontos,
-   * os índices e as texturas nos lugares que ele diz. As texturas de um .ytd vão só com o nome por que pedi-las (paintOf):
-   * vários modelos dividem as mesmas.
-   */
-  shapeOf(model: number): Uint8Array | undefined {
+  /** O que ler para a forma do modelo (readShape, em sim/src/shapes.ts). */
+  shapeOrder(model: number): ShapeOrder {
     const name = model >>> 0
-    const found = attempt(() => this.#open(name))
-    if (found === undefined) return undefined
-    return attempt(() => {
-      const { rsc, at } = found
-      const parts = partsOf(rsc, at)
-      if (parts.length === 0) return undefined
-      const { files, archetypes } = this.#files()
-      const { textures = 0, dictionary = 0 } = archetypes.get(name) ?? {}
-      const wanted = new Set(parts.flatMap(({ texture }) => texture ?? []))
-      const embedded = embeddedIn(rsc, at)
-      const own = embedded === undefined ? [] : texturesOf(rsc, embedded, wanted, undefined, true)
-      const file = files.ytd.get(textures)
-      // As que o jogo base tem ficam sem.
-      return pack(parts, own, [name, textures, dictionary], file && `${textures}-${timeOf(file).toString(36)}`)
-    })
+    const { files, archetypes } = this.#files()
+    const { textures = 0, dictionary = 0 } = archetypes.get(name) ?? {}
+    const file = files.ytd.get(textures)
+    return { ...this.#modelled(name), dicts: [name, textures, dictionary], own: `model-${this.nameOf(model)}`, ytd: file && `ytd-${textures}-${timeOf(file).toString(36)}` }
   }
 
-  /** Uma textura de um .ytd para as peças de um modelo, como shapeOf a chama: o .ytd e o nome dela. */
-  paintOf(key: string): Uint8Array | undefined {
-    const [dict, name] = [Number.parseInt(key, 10), key.slice(key.indexOf('/') + 1)]
-    const file = this.#files().files.ytd.get(dict)
-    if (file === undefined) return undefined
-    return attempt(() => {
-      const found = texturesOf(this.#ytd(file), 0, new Set([name]), undefined, true)
-      return found.length === 0 ? undefined : pack([], found, [])
-    })
-  }
-
-  #opened: { readonly file: string; readonly rsc: Rsc; readonly timer: NodeJS.Timeout } | undefined
-
-  #ytd(file: string): Rsc {
-    if (this.#opened !== undefined) clearTimeout(this.#opened.timer)
-    const rsc = this.#opened?.file === file ? this.#opened.rsc : new Rsc(readFileSync(file))
-    this.#opened = { file, rsc, timer: setTimeout(() => (this.#opened = undefined), OPENED).unref() }
-    return rsc
+  /** O que ler para uma textura (readPaint), pelo nome que a forma dá a ela; undefined se ninguém mais a traz. */
+  paintOrder(key: string): PaintOrder | undefined {
+    const [from, name] = key.split('-', 2) as [string, string]
+    const texture = key.slice(key.indexOf('/') + 1)
+    if (from === 'model') return { ...this.#modelled(Number(name)), texture }
+    const file = this.#files().files.ytd.get(Number(name))
+    return file === undefined ? undefined : { file, texture }
   }
 
   /** Se uma resource traz o .ytd `dict`. */
@@ -136,23 +106,17 @@ export class Props {
   }
 
   #measure(name: number): Box | undefined {
-    const found = attempt(() => this.#open(name))
+    const found = attempt(() => modelIn(this.#modelled(name), (file) => new Rsc(readFileSync(file))))
     const archetype = this.#files().archetypes.get(name)
     const [min, max] = found !== undefined ? cornersOf(found.rsc, found.at) : archetype !== undefined ? [archetype.min, archetype.max] : []
     if (min === undefined || max === undefined || ![...min, ...max].every(Number.isFinite) || min.some((value, axis) => value > max[axis]!)) return undefined
     return [...min, ...max]
   }
 
-  #open(name: number): { rsc: Rsc; at: number } | undefined {
+  #modelled(name: number): Modelled {
     const { files, archetypes } = this.#files()
-    for (const extension of ['ydr', 'yft', 'ydd'] as const) {
-      const file = files[extension].get(extension === 'ydd' ? (archetypes.get(name)?.dictionary ?? 0) : name)
-      if (file === undefined) continue
-      const rsc = new Rsc(readFileSync(file))
-      const at = drawableIn(rsc, extension, name)
-      if (at !== undefined) return { rsc, at }
-    }
-    return undefined
+    const from = (['ydr', 'yft', 'ydd'] as const).map((extension) => [extension, files[extension].get(extension === 'ydd' ? (archetypes.get(name)?.dictionary ?? 0) : name)] as const)
+    return { name, files: from.filter((entry): entry is readonly ['ydr' | 'yft' | 'ydd', string] => entry[1] !== undefined) }
   }
 
   #files(): Index {
@@ -173,18 +137,6 @@ export class Props {
 
 export const props = new Props()
 
-/** O que `read` dá, ou undefined se o arquivo é um ponteiro do Git LFS, está criptografado ou foge do padrão. */
-function attempt<T>(read: () => T): T | undefined {
-  try {
-    return read()
-  } catch {
-    return undefined
-  }
-}
-
-/** Quando um arquivo foi salvo. */
-const timeOf = (file: string): number => attempt(() => Math.round(statSync(file).mtimeMs)) ?? 0
-
 function* streamed(folder: string): Generator<[file: string, name: string, extension: Extension | 'ytyp']> {
   for (const entry of attempt(() => readdirSync(folder, { withFileTypes: true })) ?? []) {
     const file = join(folder, entry.name)
@@ -192,35 +144,4 @@ function* streamed(folder: string): Generator<[file: string, name: string, exten
     const match = /^(.+)\.(ydr|ydd|yft|ytd|ytyp)$/i.exec(entry.name)
     if (match !== null) yield [file, match[1]!, match[2]!.toLowerCase() as Extension | 'ytyp']
   }
-}
-
-/**
- * `dicts` são os .ytd em que o jogo procura as texturas do modelo: por eles e pelo nome, um script as troca. Em `ytd` estão
- * as que não vêm em `textures`.
- */
-function pack(parts: ReturnType<typeof partsOf>, textures: readonly Texture[], dicts: readonly number[], ytd?: string): Uint8Array {
-  const pieces: Uint8Array[] = []
-  let size = 0
-  const put = (bytes: Uint8Array) => {
-    const from = size
-    pieces.push(bytes)
-    // A placa de vídeo pede cada um num múltiplo de 4.
-    const gap = -bytes.length & 3
-    if (gap > 0) pieces.push(new Uint8Array(gap))
-    size += bytes.length + gap
-    return [from, bytes.length]
-  }
-  const head = Buffer.from(
-    JSON.stringify({
-      dicts,
-      parts: parts.map(({ points, indices, texture, blend }) => {
-        const own = textures.findIndex(({ name }) => name === texture)
-        return { name: texture, points: put(points), indices: put(indices), texture: own, ...(own < 0 && texture !== undefined && ytd !== undefined ? { paint: `${ytd}/${texture}` } : {}), blend }
-      }),
-      textures: textures.map(({ format, width, height, levels, data }) => ({ format, width, height, levels, data: put(data) })),
-    }),
-  )
-  const length = Buffer.alloc(4)
-  length.writeUInt32LE(head.length)
-  return Buffer.concat([length, head, Buffer.alloc(-head.length & 3), ...pieces])
 }
