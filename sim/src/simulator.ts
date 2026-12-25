@@ -29,6 +29,7 @@ import { parseGameBuild } from '../engine/src/core/engine/constraints.ts'
 import { ENFORCED, gameBuildOf } from './build.ts'
 import { clothes, props } from './props.ts'
 import { Tables } from './tables.ts'
+import { BRIDGE } from './feed.ts'
 import { Loading } from './game/loading.ts'
 import { Field } from './game/field.ts'
 import { ServerNatives } from './game/server.ts'
@@ -187,8 +188,6 @@ export class Simulator {
   /** O que o servidor espera de fora: respostas HTTP e o banco abrindo. */
   readonly #pending: Set<Promise<unknown>>
   readonly #waits = new Map<symbol, Pace>()
-  /** Quem joga a mais de 60 quadros por segundo: quanto dura cada um dele, em ms. */
-  readonly #frames = new WeakMap<Client, number>()
   #touched = 0
   #real = 0
   #scouted = 0
@@ -362,6 +361,11 @@ export class Simulator {
   /** Resources no ar (e, com `starting`, as que estão subindo), com a pasta delas no disco. */
   #started(starting = false): { name: string; path: string }[] {
     return this.#placed([...this.engine.server.resources].filter(({ state }) => state === 'started' || (starting && state === 'starting')))
+  }
+
+  /** Se alguma resource no ar abre uma página na tela de quem entra. */
+  get pages(): boolean {
+    return [...this.engine.server.resources].some((resource) => resource.state === 'started' && resource.name !== BRIDGE && resource.entries('ui_page').length > 0)
   }
 
   /** Resources com o caminho delas no disco. */
@@ -609,21 +613,16 @@ export class Simulator {
   /** O mundo de um client agora, para a tela dele. */
   world(client: Client) {
     // O timer do Node no Windows só acorda a cada 16 ou 31 ms: sem isto o player andaria aos trancos na tela.
-    if (!this.#stopped && this.crash === undefined && performance.now() - this.#real > this.#frame * 0.8) this.#turn()
+    if (!this.#stopped && this.crash === undefined && performance.now() - this.#real > FRAME * 0.8) this.#turn()
     const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
     return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names)
   }
 
-  /** Quantos quadros por segundo o jogo de um client roda: o de quem joga pode ir além dos 60 de sempre. */
+  /** Quantos quadros por segundo o jogo de um client roda: 30 ou 60. */
   pace(client: Client, fps: number): void {
     if (this.#clients.get(client.number) !== client) return
-    this.#frames.set(client, 1000 / fps)
+    client.profile.frame = 1000 / fps
     ;(client.manager as unknown as Added).pace(1000 / fps)
-  }
-
-  /** O quadro mais curto entre os clients. */
-  get #frame(): number {
-    return Math.min(FRAME, ...[...this.#clients.values()].map((client) => this.#frames.get(client) ?? FRAME))
   }
 
   /** Uma tecla do teclado de um client, pelo nome dela no FiveM: aperta os controles e roda os comandos do RegisterKeyMapping. */
@@ -694,7 +693,7 @@ export class Simulator {
     if (this.#stopped || this.crash !== undefined) return
     clearTimeout(this.#timer as NodeJS.Timeout)
     clearImmediate(this.#timer as NodeJS.Immediate)
-    this.#timer = this.#hurry() ? setImmediate(this.#turn) : setTimeout(this.#turn, Math.max(1, this.#frame - (performance.now() - this.#real)))
+    this.#timer = this.#hurry() ? setImmediate(this.#turn) : setTimeout(this.#turn, Math.max(1, FRAME - (performance.now() - this.#real)))
   }
 
   readonly #turn = (): void => {

@@ -285,8 +285,33 @@ impl Game {
         Ok(Self { cdp: Cdp::new(devtools, cfg.nui_root(player), closed), bridge, cfg, player, last_nui: Default::default() })
     }
 
+    /// Se há uma página de NUIs para o DevTools. No emulador ela só abre quando alguém precisa: com `open`, abre já.
+    async fn page(&self, open: bool) -> Result<bool> {
+        if !self.cfg.simulated || self.cdp.connected().await {
+            return Ok(true);
+        }
+        let page = self.bridge.sim("page", &json!({ "player": self.player.number(), "open": open })).await?;
+        Ok(page["open"] == true)
+    }
+
+    /// O DevTools das NUIs, com a página delas aberta.
+    async fn nui(&self) -> Result<&Cdp> {
+        self.page(true).await?;
+        Ok(&self.cdp)
+    }
+
+    /// Avalia JavaScript na NUI de uma resource.
+    pub async fn nui_eval(&self, resource: &str, code: &str) -> Result<Value> {
+        self.nui().await?.eval(resource, code).await
+    }
+
     /// Executa uma ação da bridge no client, pelo NUI callback (não passa pelo servidor).
     pub async fn client(&self, action: &str, args: Value) -> Result<Value> {
+        if self.cfg.simulated {
+            // Direto ao emulador: sem isto, cada player precisaria de um navegador aberto só para receber as ações.
+            let body = json!({ "player": self.player.number(), "action": action, "args": args });
+            return self.bridge.sim("act", &body).await;
+        }
         self.bridge.ensure_current().await?;
         if !self.cdp.has_context("agent_bridge").await? {
             self.bridge.install().await?;
@@ -330,7 +355,7 @@ impl Game {
         let expr = js(LOCATE, &json!({ "text": text, "selector": selector }));
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
-            let found = self.cdp.eval(resource, &expr).await?;
+            let found = self.nui().await?.eval(resource, &expr).await?;
             if !found.is_null() {
                 return Ok(found);
             }
@@ -343,7 +368,7 @@ impl Game {
 
     /// Contador de mutações do DOM da NUI e ms desde a última. Instala o observador na primeira vez.
     async fn watch(&self, resource: &str) -> Result<(u64, u64)> {
-        let v = self.cdp.eval(resource, &js(WATCH, &Value::Null)).await?;
+        let v = self.nui().await?.eval(resource, &js(WATCH, &Value::Null)).await?;
         Ok((v["n"].as_u64().unwrap_or(0), v["idle"].as_u64().unwrap_or(0)))
     }
 
@@ -384,6 +409,9 @@ impl Game {
 
     /// Resources com texto visível agora, e quantos caracteres.
     async fn visible(&self) -> Result<Vec<(String, Value)>> {
+        if !self.page(false).await? {
+            return Ok(Vec::new());
+        }
         let names = self.cdp.resources().await?;
         let expr = js(VISIBLE_TEXT, &Value::Null);
         let results = futures_util::future::join_all(names.iter().map(|n| self.cdp.eval(n, &expr))).await;
@@ -464,7 +492,7 @@ impl Game {
             .clone()
             .or_else(|| self.last_nui.lock().unwrap().clone())
             .context("informe resource ou clique no campo antes com nui_click")?;
-        self.cdp.eval(&resource, &js(TYPE, &json!({ "selector": selector, "text": text }))).await
+        self.nui().await?.eval(&resource, &js(TYPE, &json!({ "selector": selector, "text": text }))).await
     }
 
     /// Tecla na NUI. Com `settle_ms` > 0 e uma NUI já clicada, espera ela reagir e devolve a tela nova em `screen`.
@@ -511,18 +539,18 @@ impl Game {
         }
         let mut up = base;
         up["type"] = json!("keyUp");
-        self.cdp.call("Input.dispatchKeyEvent", down).await?;
+        self.nui().await?.call("Input.dispatchKeyEvent", down).await?;
         self.cdp.call("Input.dispatchKeyEvent", up).await?;
         Ok(json!({ "ok": true }))
     }
 
     pub async fn nui_snapshot(&self, resource: &str) -> Result<Value> {
-        self.cdp.eval(resource, &js(SNAPSHOT, &Value::Null)).await
+        self.nui().await?.eval(resource, &js(SNAPSHOT, &Value::Null)).await
     }
 
     /// Resources cuja NUI tem texto visível agora (inclui HUDs).
     pub async fn nui_list(&self) -> Result<Value> {
-        let loaded = self.cdp.resources().await?.len();
+        let loaded = if self.page(false).await? { self.cdp.resources().await?.len() } else { 0 };
         let visible: Vec<Value> = self
             .visible()
             .await?
@@ -534,16 +562,24 @@ impl Game {
 
     /// JPEG em base64 do cenário do jogo, via screenshot-basic (a NUI não entra na captura).
     pub async fn screenshot_game(&self) -> Result<String> {
+        if self.cfg.simulated {
+            return self.shoot(false).await;
+        }
         let r = self.client("screenshot", json!({})).await?;
         let data = r["data"].as_str().with_context(|| format!("screenshot falhou: {r}"))?;
         Ok(data.split_once(',').map(|(_, b64)| b64).unwrap_or(data).to_string())
     }
 
+    /// JPEG em base64 da tela emulada, com ou sem as NUIs.
+    async fn shoot(&self, interfaces: bool) -> Result<String> {
+        let r = self.bridge.sim("shoot", &json!({ "player": self.player.number(), "interfaces": interfaces })).await?;
+        Ok(r["data"].as_str().context("o emulador não devolveu imagem")?.to_string())
+    }
+
     /// JPEG em base64 só da camada NUI (fundo preto onde seria o jogo; no emulador, o cenário dele).
     pub async fn screenshot_nui(&self) -> Result<String> {
         if self.cfg.simulated {
-            let r = self.bridge.sim("shoot", &json!({ "player": self.player.number() })).await?;
-            return Ok(r["data"].as_str().context("o emulador não devolveu imagem")?.to_string());
+            return self.shoot(true).await;
         }
         let r = self.cdp.call("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 70 })).await?;
         Ok(r["data"].as_str().context("o DevTools não devolveu imagem")?.to_string())
@@ -660,7 +696,9 @@ impl Game {
             }
             LogSource::Nui => {
                 // Garante a conexão: é ela que alimenta o buffer.
-                self.cdp.resources().await?;
+                if self.page(false).await? {
+                    self.cdp.resources().await?;
+                }
                 Ok(self.cdp.console.lock().unwrap().since(since.unwrap_or(0)))
             }
         }
@@ -699,7 +737,9 @@ impl Game {
             self.bridge.server("logs", &json!({ "since": 1_000_000_000_000_000u64 })).await.ok().and_then(|r| r["cursor"].as_u64())
         };
         let local = async {
-            let _ = self.cdp.resources().await;
+            if self.page(false).await.unwrap_or(false) {
+                let _ = self.cdp.resources().await;
+            }
             (self.client_log(None).await.ok().map(|(_, cursor)| cursor), self.cdp.console.lock().unwrap().seq)
         };
         let (server, (client, nui)) = tokio::join!(server, local);
@@ -760,7 +800,7 @@ impl Game {
             }
             Step::NuiType { text, resource, selector } => self.nui_type(resource, selector, text).await,
             Step::NuiKey { key } => self.nui_key(key, settle_ms).await,
-            Step::NuiEval { resource, code } => Ok(json!({ "value": self.cdp.eval(resource, code).await? })),
+            Step::NuiEval { resource, code } => Ok(json!({ "value": self.nui_eval(resource, code).await? })),
         }
     }
 }

@@ -210,8 +210,12 @@ export class Profile {
   readonly #ticksByPlayers = new Map<number, number>()
   #paused = false
 
+  /** Quanto dura um tick, em ms. No client muda com o limite de FPS. */
+  frame: number
+
   constructor(manager: ResourceManager, players: () => number) {
     this.#manager = manager
+    this.frame = manager.side === 'server' ? 50 : 1000 / 60
     this.#players = players
     Object.assign(manager, { profile: this })
     Object.assign(manager.natives, { counted: (native: Native) => this.#native(native) })
@@ -493,7 +497,7 @@ export class Profile {
     const buckets = this.#buckets
     const ticks = buckets.reduce((sum, bucket) => sum + bucket.ticks, 0)
     const records = [...this.#records.values()].filter(({ warm, resource }) => warm && resource.state === 'started')
-    const frame = this.side === 'server' ? 50 : 1000 / 60
+    const { frame } = this
     return {
       side: this.side,
       ticks,

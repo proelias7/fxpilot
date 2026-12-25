@@ -110,12 +110,23 @@ impl Supervisor {
         let state = |running: bool, owned: bool| json!({ "running": running, "owned": owned });
         let db_owned = alive(&mut *self.db.lock().await);
         let server_owned = self.server_owned().await;
+        // Uma base sem banco, como a de quem só faz um mod, não define a conexão: a janela mostra o resto.
+        let db = async {
+            match self.db_addr() {
+                Ok(addr) => port_open(&addr).await,
+                Err(_) => false,
+            }
+        };
+        let (one, two) = (self.cfg.devtools(Player::One), self.cfg.devtools(Player::Two));
+        // Juntas: o Windows demora a dizer que uma porta está fechada, e em fila a resposta levava mais de 1,5 s.
+        let (db, server, client, client2, sim) =
+            tokio::join!(db, port_open(&self.cfg.server.endpoint), port_open(&one), port_open(&two), self.sim.status());
         Ok(json!({
-            "db": state(port_open(&self.db_addr()?).await, db_owned),
-            "server": state(port_open(&self.cfg.server.endpoint).await, server_owned),
-            "client": state(port_open(&self.cfg.devtools(Player::One)).await, false),
-            "client2": state(port_open(&self.cfg.devtools(Player::Two)).await, false),
-            "sim": self.sim.status().await,
+            "db": state(db, db_owned),
+            "server": state(server, server_owned),
+            "client": state(client, false),
+            "client2": state(client2, false),
+            "sim": sim,
         }))
     }
 
@@ -187,13 +198,14 @@ impl Supervisor {
     }
 
     /// Sobe o simulador com uma cópia nova do banco real.
-    pub async fn start_sim(&self, joining: Option<Player>) -> Result<String> {
+    /// `watched`: a janela do fxpilot está aberta, e vai mostrar quem entrar.
+    pub async fn start_sim(&self, joining: Option<Player>, watched: bool) -> Result<String> {
         // Um pedido por vez: dois ao mesmo tempo fariam a cópia duas vezes e um pararia o banco do outro.
         let _starting = self.sim_starting.lock().await;
         if port_open(&self.cfg.sim.listen).await {
-            return self.sim.start(Seed::default(), joining).await;
+            return self.sim.start(Seed::default(), joining, watched).await;
         }
-        self.sim.start(self.seed().await?, joining).await
+        self.sim.start(self.seed().await?, joining, watched).await
     }
 
     /// O que enche o banco simulado: o snapshot de `sim.seed` ou, sem ele, uma cópia do banco real, que só é
@@ -356,7 +368,7 @@ impl Supervisor {
                 done.push(self.sim.stop().await?.into());
             }
             if start {
-                done.push(self.start_sim(None).await?);
+                done.push(self.start_sim(None, false).await?);
             }
             return Ok(json!({ "done": done, "status": { "sim": self.sim.status().await } }));
         }
@@ -430,6 +442,22 @@ mod script_tests {
         assert!(one.contains(&format!("'OrdinalIgnoreCase') -and -not {second}")), "{one}");
         let two = kill_script("C:/FiveM", Some(Player::Two));
         assert!(two.contains(&format!("'OrdinalIgnoreCase') -and {second}")), "{two}");
+    }
+
+    #[tokio::test]
+    async fn base_sem_banco_tem_estado() {
+        let dir = std::env::temp_dir().join(format!("fxpilot-sem-banco-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.cfg"), "ensure meucarro\n").unwrap();
+        let toml = format!(
+            "[server]\ndir = '{d}'\nexe = 'FXServer.exe'\nargs = []\ncfg = 'server.cfg'\nendpoint = '127.0.0.1:1'\nbridge_dir = 'resources'\n[db]\nbin_dir = '{d}'\nargs = []\n[client]\nexe = '{d}/FiveM.exe'\ndevtools = '127.0.0.1:1'\n[daemon]\nlisten = '127.0.0.1:1'\n[sim]\nlisten = '127.0.0.1:1'\n",
+            d = dir.display().to_string().replace('\\', "/")
+        );
+        std::fs::write(dir.join("fxpilot.toml"), toml).unwrap();
+        let cfg = Arc::new(Config::load(&dir.join("fxpilot.toml")).unwrap());
+        let status = Supervisor::new(cfg).status().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((&status["db"]["running"], &status["sim"]["running"]), (&json!(false), &json!(false)), "{status}");
     }
 }
 

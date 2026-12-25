@@ -77,7 +77,8 @@ async fn wake(conn: &Conn, resource: &str) -> Result<Option<i64>> {
     let expression = format!("window.__wake?.({}) ?? false", json!(resource));
     let r = conn.call("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true })).await?;
     if r["result"]["value"] != true {
-        return Ok(None);
+        // Ela pode ter acabado de carregar entre a procura do contexto e esta resposta.
+        return Ok(conn.context(resource));
     }
     for _ in 0..100 {
         if let Some(ctx) = conn.context(resource) {
@@ -225,6 +226,11 @@ impl Cdp {
         let c = Arc::new(self.connect().await?);
         *guard = Some(c.clone());
         Ok(c)
+    }
+
+    /// Se já há uma conexão com a página.
+    pub async fn connected(&self) -> bool {
+        self.conn.lock().await.as_ref().is_some_and(|c| c.alive.load(Ordering::Relaxed))
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {

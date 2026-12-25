@@ -25,20 +25,12 @@ pub struct Bridge {
     cfg: Arc<Config>,
     http: reqwest::Client,
     token: String,
-    rcon_password: String,
     last_install: Mutex<Option<Instant>>,
 }
 
 impl Bridge {
     pub fn new(cfg: Arc<Config>) -> Result<Self> {
-        Ok(Self {
-            http: reqwest::Client::builder().timeout(TIMEOUT).build()?,
-            token: cfg.token()?,
-            // O simulador usa o token no lugar da senha: o cfg do servidor pode nem ter RCON.
-            rcon_password: if cfg.simulated { cfg.token()? } else { cfg.convar("rcon_password")? },
-            last_install: Mutex::new(None),
-            cfg,
-        })
+        Ok(Self { http: reqwest::Client::builder().timeout(TIMEOUT).build()?, token: cfg.token()?, last_install: Mutex::new(None), cfg })
     }
 
     pub fn endpoint(&self) -> &str {
@@ -48,10 +40,12 @@ impl Bridge {
     /// Envia um comando ao console do servidor e devolve o que ele imprimiu.
     /// `first_wait` é quanto esperar pela primeira resposta (comandos como `set` não respondem).
     pub async fn rcon(&self, command: &str, first_wait: Duration) -> Result<String> {
+        // O simulador usa o token no lugar da senha: o cfg do servidor pode nem ter RCON, e isso só importa a quem o usa.
+        let password = if self.cfg.simulated { self.token.clone() } else { self.cfg.convar("rcon_password")? };
         let sock = UdpSocket::bind("127.0.0.1:0").await?;
         sock.connect(&self.cfg.server.endpoint).await?;
         let mut packet = vec![0xff; 4];
-        packet.extend_from_slice(format!("rcon {} {}\n", self.rcon_password, command).as_bytes());
+        packet.extend_from_slice(format!("rcon {} {}\n", password, command).as_bytes());
         sock.send(&packet).await?;
 
         let mut out = String::new();
@@ -133,7 +127,12 @@ impl Bridge {
     /// Pedido ao próprio simulador (conectar player, banco, log do client), fora de qualquer resource.
     pub async fn sim(&self, route: &str, body: &Value) -> Result<Value> {
         // Entrar carrega todas as resources no client: num servidor grande passa do prazo comum.
-        let timeout = if route == "connect" { Duration::from_secs(90) } else { TIMEOUT };
+        let timeout = match route {
+            "connect" => Duration::from_secs(90),
+            // Uma ação pode andar até longe ou esperar uma condição.
+            "act" => Duration::from_secs(120),
+            _ => TIMEOUT,
+        };
         self.send(&format!("sim/{route}"), body, timeout).await.map_err(|e| self.refused(route, e))
     }
 

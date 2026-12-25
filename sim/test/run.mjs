@@ -550,6 +550,32 @@ await test('sem ninguém olhando, as NUIs desenham a metade dos quadros e os scr
   // De quem é a tela: dá a cor dele ao console do F8.
   equal(await page.evaluate('document.body.dataset.player'), '1')
 })
+await test('o limite de 30 ou 60 FPS é um teto, para a tela e para os scripts', async () => {
+  // Quantos quadros por segundo a tela desenha em 2 s, e quantos os scripts dela têm por segundo de jogo: o relógio do jogo
+  // corre enquanto o `lua` espera.
+  const count = async () => {
+    await lua('Ticks = 0 Counting = true CreateThread(function() Since = GetGameTimer() while Counting do Wait(0) Ticks = Ticks + 1 Until = GetGameTimer() end end)')
+    const drawn = await page.evaluate(`new Promise((done) => {
+      let n = 0
+      let from
+      const step = (now) => { from ??= now; if (now - from >= 2000) return done((n * 1000) / (now - from)); n++; requestAnimationFrame(step) }
+      requestAnimationFrame(step)
+    })`)
+    return [drawn, await lua('Counting = false return Ticks * 1000 / (Until - Since)')]
+  }
+  const fits = async (fps, asked = fps) => {
+    await api('/sim/view?player=1', { fps: asked })
+    await pause(300)
+    await api('/sim/screen?player=1')
+    const [drawn, ticks] = await count()
+    if (drawn > fps + 0.5 || drawn < fps * 0.8 || Math.abs(ticks - fps) > 1) throw new Error(`limite ${asked}: ${drawn.toFixed(1)} quadros e ${ticks.toFixed(1)} ticks por segundo`)
+  }
+  await fits(30)
+  equal(Math.abs((await lua('Wait(0) return GetFrameTime()')) - 1 / 30) < 0.002, true)
+  await fits(60)
+  // Uma janela mais antiga ainda pede 200.
+  await fits(60, 200)
+})
 await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
   const look = async () => (await api('/sim/screen?player=1')).json()
   const { x, view, window, playing } = await look()
@@ -563,6 +589,26 @@ await test('a janela pergunta pela tela e escolhe o que ver nela', async () => {
   await api('/sim/view?player=1', { follow: true, interfaces: true })
   await pause(300)
   equal((await look()).view, { follow: true, interfaces: true })
+})
+await test('com tudo parado, a tela só recebe o mundo de novo quando ele muda', async () => {
+  let live = true
+  const looking = (async () => { while (live) await api('/sim/screen?player=1').then(() => pause(150)) })()
+  // Pedidos do mundo em 2 s: a cada quadro seriam uns 120.
+  const asked = () => page.evaluate("new Promise((done) => { let n = 0; const seen = new PerformanceObserver((list) => { for (const { name } of list.getEntries()) n += name.includes('world.json') }); seen.observe({ type: 'resource' }); setTimeout(() => { seen.disconnect(); done(n) }, 2000) })")
+  try {
+    await pause(2500)
+    const still = await asked()
+    if (still > 6) throw new Error(`${still} pedidos com tudo parado`)
+    const moving = asked()
+    // Pela tecla, e não por um script do agente: enquanto ele espera, o emulador adianta o relógio, e a volta acabaria num instante.
+    await page.press('w', 'KeyW', 87, ['keyDown'])
+    await pause(1000)
+    await page.press('w', 'KeyW', 87, ['keyUp'])
+    if ((await moving) < 15) throw new Error(`${await moving} pedidos com o player andando`)
+  } finally {
+    live = false
+    await looking
+  }
 })
 await test('segurar W anda para onde a câmera olha, e soltar para', async () => {
   const place = async () => {
@@ -2127,31 +2173,67 @@ await test('fechada a janela, o emulador para sozinho', async () => {
   equal(await running(), false)
 })
 
-await test('com create_tables = false nada é criado nem listado como pendente', async () => {
-  // O emulador sozinho, sem o daemon, que leu a config com a opção ligada.
+/** O emulador sozinho, sem o daemon, que leu a config com outras opções. */
+async function alone(options, body) {
   const bridge = Object.fromEntries(['fxmanifest.lua', 'shared.lua', 'server.lua', 'client.lua', 'ui.html'].map((name) => [name, readFileSync(join(here, '../../bridge/agent_bridge', name), 'utf8')]))
-  const settings = { dir: join(dir, 'server'), cfg: 'server.cfg', args: ['+exec', 'server.cfg'], only: [], http: false, seed: join(dir, 'snapshots/base.sql'), createTables: false, identifiers: [], map: false, bridge, token: 'teste', listen: '127.0.0.1:30940', devtools: 13982, players: 4, daemon: '127.0.0.1:30925', work: join(dir, '.sim') }
+  const settings = { dir: join(dir, 'server'), cfg: 'server.cfg', args: ['+exec', 'server.cfg'], only: [], http: false, seed: join(dir, 'snapshots/base.sql'), createTables: false, identifiers: [], map: false, bridge, token: 'teste', listen: '127.0.0.1:30940', devtools: 13982, players: 4, daemon: '127.0.0.1:30925', work: join(dir, '.sim'), browser, ...options }
   const sim = spawn(process.execPath, [join(here, '../dist/fxpilot-sim.js')], { stdio: ['pipe', 'pipe', 'inherit'] })
-  const rcon = createSocket('udp4')
   try {
     sim.stdin.write(`${JSON.stringify(settings)}\n`)
     const [ready] = await once(sim.stdout, 'data')
-    equal(JSON.parse(String(ready)).created, [])
-    const ask = async (route, body = {}) =>
-      (await fetch(`http://127.0.0.1:30940/sim/${route}`, { method: 'POST', headers: { 'x-agent-token': 'teste' }, body: JSON.stringify(body) })).json()
-    const { missing, next } = await ask('db_tables')
-    equal([missing, next.includes('desligado')], [[], true])
-    if (!(await ask('db_query', { sql: 'SELECT * FROM loja' })).error?.includes("doesn't exist")) throw new Error('loja foi criada')
-    const reply = once(rcon, 'message')
-    rcon.send(Buffer.concat([Buffer.alloc(4, 0xff), Buffer.from('rcon teste montada')]), 30940, '127.0.0.1')
-    const [answer] = await reply
-    if (!String(answer).includes("doesn't exist")) throw new Error(String(answer))
+    await body(JSON.parse(String(ready)), async (route, body = {}) =>
+      (await fetch(`http://127.0.0.1:30940/sim/${route}`, { method: 'POST', headers: { 'x-agent-token': 'teste' }, body: JSON.stringify(body) })).json())
   } finally {
-    rcon.close()
     sim.stdin.end()
     await once(sim, 'exit')
   }
-})
+}
+/** Um comando no console do emulador sozinho. */
+async function console_(command) {
+  const rcon = createSocket('udp4')
+  try {
+    const reply = once(rcon, 'message')
+    rcon.send(Buffer.concat([Buffer.alloc(4, 0xff), Buffer.from(`rcon teste ${command}`)]), 30940, '127.0.0.1')
+    return String((await reply)[0])
+  } finally {
+    rcon.close()
+  }
+}
+
+await test('sem NUI e sem ninguém olhando, o player joga sem navegador, e a tela abre no primeiro uso', () =>
+  alone({ only: ['pesada'] }, async (_ready, ask) => {
+    const pages = () => fetch('http://127.0.0.1:13982/json').then((r) => r.json(), () => []).then((all) => all.filter(({ url }) => url.includes('player=')).map(({ url }) => url.slice(-1)).sort())
+    const lua = async (player, code) => (await ask('act', { player, action: 'eval', args: { code } })).result
+    for (const player of [1, 2]) equal((await ask('connect', { player })).ok, true)
+    equal([await lua(1, 'return GetPlayerServerId(PlayerId()) > 0'), await ask('page', { player: 1 }), await pages()], [true, { open: false }, []])
+    equal((await ask('act', { player: 3, action: 'state' })).error.includes('chame game_connect'), true)
+    // Quem pede a captura abre só a dele.
+    equal([(await ask('shoot', { player: 1 })).data.length > 1000, await pages()], [true, ['1']])
+    // Uma NUI que sobe depois abre a tela dos dois, e a mensagem mandada antes de a página existir chega a ela.
+    await console_('ensure guardada')
+    for (const player of [1, 2]) await ask('act', { player, action: 'command', args: { command: 'guardada' } })
+    for (let i = 0; i < 50 && (await pages()).length < 2; i++) await pause(100)
+    equal(await pages(), ['1', '2'])
+    const socket = new WebSocket((await (await fetch('http://127.0.0.1:13982/json')).json()).find(({ url }) => url.endsWith('player=2')).webSocketDebuggerUrl)
+    await once(socket, 'open')
+    const shown = async () => {
+      socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: "document.querySelector('iframe[name=guardada]')?.contentDocument.querySelector('p')?.textContent" } }))
+      return JSON.parse((await once(socket, 'message'))[0].data).result.result.value
+    }
+    for (let i = 0; i < 50 && (await shown()) !== 'Aberta 7'; i++) await pause(100)
+    equal(await shown(), 'Aberta 7')
+    socket.close()
+  }))
+
+await test('com create_tables = false nada é criado nem listado como pendente', () =>
+  alone({}, async (ready, ask) => {
+    equal(ready.created, [])
+    const { missing, next } = await ask('db_tables')
+    equal([missing, next.includes('desligado')], [[], true])
+    if (!(await ask('db_query', { sql: 'SELECT * FROM loja' })).error?.includes("doesn't exist")) throw new Error('loja foi criada')
+    const answer = await console_('montada')
+    if (!answer.includes("doesn't exist")) throw new Error(answer)
+  }))
 
 child.kill()
 const last = token()
