@@ -5,6 +5,7 @@ import GameSlot from "./GameSlot";
 import { Icon, IconName, Tool } from "./Icon";
 import LogPane from "./LogPane";
 import PerfPane, { usePerf } from "./PerfPane";
+import Settings from "./Settings";
 import SimSlot from "./SimSlot";
 import Stage, { Divider } from "./Stage";
 import UpdateBar from "./Update";
@@ -172,6 +173,7 @@ export default function App() {
   const [textures, setTextures] = useState(() => localStorage.getItem("simTextures") !== "off");
   useEffect(() => localStorage.setItem("simTextures", textures ? "on" : "off"), [textures]);
   // Os jogadores do emulador com o som desligado. Fica lembrado, mesmo de quem sai e volta.
+  const [settings, setSettings] = useState(false);
   const [muted, setMuted] = useState(() => ([1, 2, 3, 4] as Player[]).filter((n) => (localStorage.getItem("mutedPlayers") ?? "").includes(String(n))));
   useEffect(() => localStorage.setItem("mutedPlayers", muted.join()), [muted]);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
@@ -579,6 +581,9 @@ export default function App() {
           <Icon name="draw" />
           Draw
         </button>
+        <Tool label="Settings" hint="what applies to every player, like the FPS limit" pressed={settings} onClick={() => setSettings(!settings)}>
+          <Icon name="settings" />
+        </Tool>
         <div className="tools" role="group" aria-label="Everything">
           {/* Um botão só: parado, inicia; rodando, para. O segundo clique de um clique duplo não desfaz o primeiro. */}
           <button
@@ -597,6 +602,7 @@ export default function App() {
         </div>
       </header>
 
+      {settings && <Settings fps={fps} onFps={setFps} textures={textures} onTextures={setTextures} onClose={() => setSettings(false)} />}
       <UpdateBar status={status} />
       {(offline || notice) && (
         <p className="notice" data-error={offline || notice?.error ? "" : undefined} role="status">
@@ -681,9 +687,7 @@ export default function App() {
                       expanded={full === n}
                       onExpand={expand}
                       fps={fps}
-                      onFps={setFps}
                       textures={textures}
-                      onTextures={setTextures}
                       muted={muted.includes(n)}
                       onMute={(on) => setMuted((all) => (on ? [...all, n] : all.filter((m) => m !== n)))}
                       onSelect={onSelect}

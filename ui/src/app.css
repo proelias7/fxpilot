@@ -79,20 +79,20 @@ input {
   display: grid;
   height: 100%;
   padding: 0 var(--gap) var(--gap);
-  grid-template: "topbar" 48px "update" auto "notice" auto "workspace" var(--size) "splitter" auto "logs" minmax(0, 1fr) / minmax(0, 1fr);
+  grid-template: "topbar" 48px "settings" auto "update" auto "notice" auto "workspace" var(--size) "splitter" auto "logs" minmax(0, 1fr) / minmax(0, 1fr);
 }
 
 /* Logs recolhidos: o palco ganha o lugar deles, e o game encaixado cresce junto. */
 .app[data-collapsed] {
-  grid-template-rows: 48px auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: 48px auto auto auto minmax(0, 1fr) auto auto;
 }
 
 .app[data-dock="right"] {
-  grid-template: "topbar topbar topbar" 48px "update update update" auto "notice notice notice" auto "workspace splitter logs" minmax(0, 1fr) / var(--size) auto minmax(0, 1fr);
+  grid-template: "topbar topbar topbar" 48px "settings settings settings" auto "update update update" auto "notice notice notice" auto "workspace splitter logs" minmax(0, 1fr) / var(--size) auto minmax(0, 1fr);
 }
 
 .app[data-dock="left"] {
-  grid-template: "topbar topbar topbar" 48px "update update update" auto "notice notice notice" auto "logs splitter workspace" minmax(0, 1fr) / minmax(0, 1fr) auto var(--size);
+  grid-template: "topbar topbar topbar" 48px "settings settings settings" auto "update update update" auto "notice notice notice" auto "logs splitter workspace" minmax(0, 1fr) / minmax(0, 1fr) auto var(--size);
 }
 
 .app[data-dock="right"][data-collapsed] {
@@ -105,6 +105,10 @@ input {
 
 .topbar {
   grid-area: topbar;
+}
+
+.settings {
+  grid-area: settings;
 }
 
 .update {
@@ -370,9 +374,47 @@ input {
   height: 22px;
 }
 
-.sim-fps {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+/* O que vale para todos os players: uma faixa embaixo da barra da janela. */
+.settings {
+  display: flex;
+  align-items: flex-start;
+  margin: 0 0 var(--gap);
+  padding: 10px 8px 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.settings-list {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 8px 40px;
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.setting h2,
+.setting p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.setting h2 {
+  font-weight: 700;
+}
+
+.setting p {
+  color: var(--muted);
+}
+
+.setting .tool {
+  padding: 0 9px;
 }
 
 .modes button {

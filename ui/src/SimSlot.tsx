@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FPS, Fps, Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, getUsage, inTauri, joinSim, setMeter, setSimView, undockScreen } from "./api";
+import { Fps, Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, getUsage, inTauri, joinSim, setMeter, setSimView, undockScreen } from "./api";
 import AskBar from "./Ask";
 import { Icon, Tool } from "./Icon";
 import { latest } from "./latest";
@@ -53,10 +53,8 @@ type Props = {
   onExpand: (player: Player | null) => void;
   /** O limite de FPS, o mesmo para todas as telas. */
   fps: Fps;
-  onFps: (fps: Fps) => void;
   /** Se os mapas das resources vêm com as texturas, em todas as telas. */
   textures: boolean;
-  onTextures: (on: boolean) => void;
   /** Sem som. Só a tela se cala: para os scripts, o som tocou. */
   muted: boolean;
   onMute: (muted: boolean) => void;
@@ -69,7 +67,7 @@ type Props = {
  * Lugar de um jogador do emulador no palco. A tela dele é uma janela do próprio emulador, com as NUIs de verdade sobre o
  * mundo dele (sim/src/page/root.js): aqui ela só ganha lugar, e o mouse e o teclado vão do Windows direto para ela.
  */
-export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, fps, onFps, textures, onTextures, muted, onMute, onSelect, onNotice }: Props) {
+export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, fps, textures, muted, onMute, onSelect, onNotice }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [read, setScreen] = useState<SimScreen | null | undefined>(undefined);
@@ -252,16 +250,6 @@ export default function SimSlot({ player, up, entering, first, players, expanded
                   <>
                     <Tool label="Ask Claude" hint="say what you need in the game, like a weapon, money or a car. It goes with this player and where they are" onClick={() => setAsking(true)}>
                       <Icon name="chat" />
-                    </Tool>
-                    <Tool
-                      label={`FPS limit: ${fps}`}
-                      hint="click to switch between 30 and 60. It applies to every player and to their scripts, as in the game. 30 uses less CPU"
-                      onClick={() => onFps(FPS[(FPS.indexOf(fps) + 1) % FPS.length])}
-                    >
-                      <span className="sim-fps">{fps}</span>
-                    </Tool>
-                    <Tool label="Map textures" hint="turn them off to load the maps of your resources faster, with the shapes only. It applies to every player" pressed={textures} onClick={() => onTextures(!textures)}>
-                      <Icon name="image" />
                     </Tool>
                     <Tool label={`Mute player ${player}`} hint="silences only this screen. The scripts keep playing their sounds as if it were on" pressed={muted} onClick={() => onMute(!muted)}>
                       <Icon name={muted ? "muted" : "sound"} />
