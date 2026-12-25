@@ -13,7 +13,10 @@ const env = { ...process.env, FXPILOT_NO_UPDATE: '1' }
 const daemon = spawn(join(bin, 'fxpilot.exe'), ['--config', config, 'daemon'], { env, cwd: dir, windowsHide: true, stdio: 'ignore' })
 const call = (tool, args = {}) => { writeFileSync(join(dir, 'a.json'), JSON.stringify(args)); return execFileSync(join(bin, 'fxpilot.exe'), ['--config', config, 'call', tool, `@${join(dir, 'a.json')}`], { env, cwd: dir, windowsHide: true }).toString() }
 await sleep(1500)
-const ui = spawn(join(bin, 'fxpilot-ui.exe'), ['--config', config], { env: { ...env, WEBVIEW2_USER_DATA_FOLDER: join(dir, 'wv'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=13991 --remote-allow-origins=*' }, cwd: dir, stdio: 'ignore' })
+// Pelo Start-Process: aberta por um processo sem janela, ela herdaria o "escondida" dele e não mostraria o palco.
+const opened = `(Start-Process -FilePath '${join(bin, 'fxpilot-ui.exe')}' -ArgumentList '--config','"${config}"' -WindowStyle Normal -PassThru).Id`
+const window = { ...env, WEBVIEW2_USER_DATA_FOLDER: join(dir, 'wv'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=13991 --remote-allow-origins=*' }
+const ui = { pid: Number(execFileSync('powershell', ['-NoProfile', '-Command', opened], { env: window, cwd: dir, windowsHide: true })) }
 function processes() {
   const script = `$use=@{}; Get-CimInstance Win32_PerfRawData_PerfProc_Process | % { $use[[int]$_.IDProcess]=$_ }
 Get-CimInstance Win32_Process | ? { $_.Name -match 'fxpilot|msedge|node' } | % { $u=$use[[int]$_.ProcessId]; $type=''
@@ -42,11 +45,13 @@ try {
   await sleep(9000)
   console.log('paginas', (await targets()).length); await measure('sem emulador')
   call('game_connect'); await sleep(9000); await measure('1 player no palco')
-  const main = (await targets())[0]
-  console.log('botoes', await evaluate(main, "[...document.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')||b.textContent.trim()).join(' ; ')"))
+  let main
+  for (const page of await targets()) if ((await evaluate(page, "document.querySelectorAll('button').length")) > 3) main = page
+  console.log('escondida:', await evaluate(main, 'document.hidden'))
+  console.log('botoes', await evaluate(main, "[...document.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')||b.title||b.textContent.trim()).join(' ; ')"))
   for (const turn of [1, 2]) {
     const t = performance.now()
-    await evaluate(main, "[...document.querySelectorAll('button')].find(b=>/^draw/i.test(b.getAttribute('aria-label')||b.textContent.trim())).click()")
+    await evaluate(main, "[...document.querySelectorAll('button')].find(b=>/^draw/i.test(b.title||b.getAttribute('aria-label')||b.textContent.trim())).click()")
     let shown; for (let i = 0; i < 50 && !shown; i++) { await sleep(100); for (const p of await targets()) if (p.id !== main.id && (await evaluate(p, "(() => { const c = document.querySelector('canvas'); return c && !document.hidden ? c.width + 'x' + c.height + ' cor ' + [...c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data] : null })()"))) shown = p }
     console.log(`desenho ${turn}:`, shown ? `${Math.round(performance.now() - t)} ms, ` + (await evaluate(shown, "(() => { const c = document.querySelector('canvas'); return c.width + 'x' + c.height + ' cor ' + [...c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data] })()")) : 'NAO ABRIU')
     await sleep(500)
@@ -55,7 +60,7 @@ try {
   }
 } catch (e) { console.log('ERRO', e) } finally {
   try { call('env_control', { target: 'sim', action: 'stop' }) } catch (e) { console.log(e.message.slice(0, 200)) }
-  ui.kill(); daemon.kill(); await sleep(2500)
+  process.kill(ui.pid); daemon.kill(); await sleep(2500)
   try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }) } catch (e) { console.log('sobrou a pasta', e.code) }
 }
 console.log('FIM')
