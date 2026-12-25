@@ -464,8 +464,11 @@ enum Got {
     Ask(String),
 }
 
-fn image(result: Result<String>) -> Result<CallToolResult, String> {
-    result.map(|b64| CallToolResult::success(vec![ContentBlock::image(b64, "image/jpeg")])).map_err(|e| format!("{e:#}"))
+/// A imagem e, se houver, a legenda dela, em texto.
+fn image(result: Result<(String, String)>) -> Result<CallToolResult, String> {
+    let (jpeg, note) = result.map_err(|e| format!("{e:#}"))?;
+    let note = (!note.is_empty()).then(|| ContentBlock::text(note));
+    Ok(CallToolResult::success(std::iter::once(ContentBlock::image(jpeg, "image/jpeg")).chain(note).collect()))
 }
 
 /// Precede os desenhos e logs que vão junto do resultado de outra tool.

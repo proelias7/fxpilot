@@ -440,12 +440,12 @@ export class Screen {
   }
 
   /** JPEG (base64) da tela inteira: as NUIs sobre o mundo ou, sem `interfaces`, só o cenário. */
-  shoot(interfaces = true): Promise<string> {
+  shoot(interfaces = true): Promise<{ data: string; note: string }> {
     return this.#alone(async () => {
-      await this.#run(`__shoot(true, ${interfaces})`)
+      const note = (await this.#run(`__shoot(true, ${interfaces})`)) as string
       try {
         const { data } = (await this.#call('Page.captureScreenshot', { format: 'jpeg', quality: 70 })) as { data: string }
-        return data
+        return { data, note }
       } finally {
         await this.#run('__shoot(false)').catch(() => {})
       }

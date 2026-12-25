@@ -466,6 +466,9 @@ await test('player 2 entra com o próprio log e a própria NUI', async () => {
 })
 await test('capturas em JPEG', async () => {
   for (const tool of ['game_screenshot', 'nui_screenshot']) equal((await call(tool)).mimeType, 'image/jpeg')
+  // O que se diz da captura vai em texto, e nunca na tela.
+  const { content } = (await rpc('tools/call', { name: 'game_screenshot', arguments: {} })).result
+  if (!/^x -?[\d.]+, y .*heading \d+/.test(content[1].text)) throw new Error(JSON.stringify(content[1]))
 })
 const token = () => readFileSync(join(dir, '.bridge-token'), 'utf8').trim()
 const api = (path, body) =>

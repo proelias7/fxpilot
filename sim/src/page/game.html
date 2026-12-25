@@ -34,13 +34,13 @@
     content: ""; position: fixed; z-index: 2147483647; inset: 0; pointer-events: none;
     border-radius: var(--r); box-shadow: 0 0 0 var(--r) #131821;
   }
-  /* No canto, o ícone Control, como o do modo Game (.overlay-actions em ui/src/app.css), e o medidor. Nada disso sai nas capturas. */
+  /* No canto, o ícone Control, como o do modo Game (.overlay-actions em ui/src/app.css), e o medidor. O ícone não sai nas capturas. */
   #corner {
     --px: calc(var(--ratio, 1) * 1px);
     position: fixed; z-index: 2147483647; left: calc(8 * var(--px)); top: calc(8 * var(--px)); display: flex; align-items: center; gap: calc(6 * var(--px));
     pointer-events: none;
   }
-  .shot #corner, #corner > [hidden] { display: none }
+  .shot #control, #corner > [hidden] { display: none }
   #control {
     display: grid; place-items: center; width: calc(36 * var(--px)); height: calc(36 * var(--px)); padding: 0; border: 0; border-radius: 50%;
     background: none; color: #fff; opacity: .7; cursor: pointer; pointer-events: auto; transition: opacity 150ms, background-color 150ms;

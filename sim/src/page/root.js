@@ -5,7 +5,7 @@ import { duiEvent, duisSettled, duiSolid, settleDuis } from './duis.js'
 import { paintGround } from './ground.js'
 import { moves } from './markers.js'
 import { picturesSettled } from './pictures.js'
-import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
+import { CITY, drawHud, drawWorld, statusOf, wholeCity } from './plan.js'
 import { dropUnseen, load, shapesSettled } from './props.js'
 import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
@@ -314,7 +314,6 @@ function paint(shot) {
   if (filmed && world.scene.game && world.sights) drawSights(g, world.sights, fit * Math.max(1, Math.min(2, text)))
   if (shot || view.interfaces) drawHud(g, world, { x: 0, y: 0, width: canvas.width, height: canvas.height }, arrived)
   settleDuis()
-  if (shot) drawStatus(g, world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
   // A câmera é do script: o mouse não a gira.
   canvas.classList.toggle('still', filmed && !world.scene.game)
 }
@@ -679,7 +678,8 @@ window.__shoot = async (on, interfaces = true) => {
   shooting = on
   document.body.classList.toggle('shot', on)
   document.body.classList.toggle('bare', !(on ? interfaces : view.interfaces))
-  if (!on) return
+  // Com tudo parado, `watch` espera o mundo mudar: sem isto a captura ficaria na tela de quem está olhando.
+  if (!on) return stir()
   await read(true)
   paint(true)
   // Os quadros do mapa que faltam: sem internet eles não chegam, e a captura não espera muito por eles. As construções vêm
@@ -691,6 +691,7 @@ window.__shoot = async (on, interfaces = true) => {
   paint(true)
   // A janela pode estar minimizada, e o próximo quadro demorar.
   await Promise.race([nextFrame().then(nextFrame), wait(200)])
+  return statusOf(world, world.paused ? 'Pause menu open: this is the city map' : captionOf(world.scene))
 }
 
 /** O tamanho das fotos por câmera livre: o que o agente enxerga de uma imagem, e menos para codificar. */
@@ -733,5 +734,6 @@ window.__film = async (shot) => {
     shooting = false
     // A tela ao vivo volta a se desenhar, com as peças de perto dela.
     painted = ''
+    stir()
   }
 }

@@ -615,29 +615,29 @@ impl Game {
         Ok(json!({ "visible": visible, "loaded": loaded }))
     }
 
-    /// JPEG em base64 do cenário do jogo, via screenshot-basic (a NUI não entra na captura).
-    pub async fn screenshot_game(&self) -> Result<String> {
+    /// JPEG em base64 do cenário do jogo, via screenshot-basic (a NUI não entra na captura), e o que o emulador diz dela.
+    pub async fn screenshot_game(&self) -> Result<(String, String)> {
         if self.cfg.simulated {
             return self.shoot(false).await;
         }
         let r = self.client("screenshot", json!({})).await?;
         let data = r["data"].as_str().with_context(|| format!("screenshot falhou: {r}"))?;
-        Ok(data.split_once(',').map(|(_, b64)| b64).unwrap_or(data).to_string())
+        Ok((data.split_once(',').map(|(_, b64)| b64).unwrap_or(data).to_string(), String::new()))
     }
 
-    /// JPEG em base64 da tela emulada, com ou sem as NUIs.
-    async fn shoot(&self, interfaces: bool) -> Result<String> {
+    /// JPEG em base64 da tela emulada, com ou sem as NUIs, e a legenda dela.
+    async fn shoot(&self, interfaces: bool) -> Result<(String, String)> {
         let r = self.bridge.sim("shoot", &json!({ "player": self.player.number(), "interfaces": interfaces })).await?;
-        Ok(r["data"].as_str().context("o emulador não devolveu imagem")?.to_string())
+        Ok((r["data"].as_str().context("o emulador não devolveu imagem")?.to_string(), r["note"].as_str().unwrap_or_default().to_string()))
     }
 
     /// JPEG em base64 só da camada NUI (fundo preto onde seria o jogo; no emulador, o cenário dele).
-    pub async fn screenshot_nui(&self) -> Result<String> {
+    pub async fn screenshot_nui(&self) -> Result<(String, String)> {
         if self.cfg.simulated {
             return self.shoot(true).await;
         }
         let r = self.cdp.call("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 70 })).await?;
-        Ok(r["data"].as_str().context("o DevTools não devolveu imagem")?.to_string())
+        Ok((r["data"].as_str().context("o DevTools não devolveu imagem")?.to_string(), String::new()))
     }
 
     /// Guarda os identificadores do player que está no servidor de verdade; ver `Config::identity_file`.

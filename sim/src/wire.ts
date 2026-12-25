@@ -125,7 +125,7 @@ export class Wire {
         if (args.open === true) await this.#control.screen(player)
         return { open: this.#control.opened(player) }
       case 'shoot':
-        return { data: await (await this.#control.screen(player)).shoot(args.interfaces !== false) }
+        return await (await this.#control.screen(player)).shoot(args.interfaces !== false)
       case 'act': {
         const client = clients.get(player)
         if (client === undefined) throw new Error(absent(player))

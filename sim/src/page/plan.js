@@ -384,29 +384,6 @@ export function drawHud(g, world, screen, arrived) {
   g.restore()
 }
 
-/** A posição do jogador e um aviso num cartão no canto, para as capturas. A janela do fxpilot mostra a posição na barra de cima. */
-export function drawStatus(g, world, note) {
-  const parts = [
-    ['X', world.x.toFixed(2)],
-    ['Y', world.y.toFixed(2)],
-    ['Z', world.z.toFixed(2)],
-    ['H', `${world.heading.toFixed(0)}°`],
-  ].flatMap(([name, value]) => [[name, '#98a2a6', 6], [value, '#eef1ef', 16]])
-  parts.push([world.map ? 'emulated' : 'emulated, no collision here', COLORS.player, note ? 16 : 0])
-  if (note) parts.push([note, '#98a2a6', 0])
-  g.font = `12px ${MONO}`
-  const width = parts.reduce((sum, [text, , gap]) => sum + g.measureText(text).width + gap, 0)
-  g.beginPath()
-  g.roundRect(10.5, 10.5, width + 24, 30, 10)
-  g.fillStyle = 'rgba(19,24,33,.92)'
-  g.fill()
-  g.strokeStyle = 'rgba(255,255,255,.15)'
-  g.lineWidth = 1
-  g.stroke()
-  let x = 22.5
-  for (const [text, color, gap] of parts) {
-    g.fillStyle = color
-    g.fillText(text, x, 30)
-    x += g.measureText(text).width + gap
-  }
-}
+/** O que o agente lê junto de uma captura: a posição do jogador e um aviso. Na tela nada disso aparece. */
+export const statusOf = (world, note) =>
+  [`x ${world.x.toFixed(2)}, y ${world.y.toFixed(2)}, z ${world.z.toFixed(2)}, heading ${world.heading.toFixed(0)}`, world.map ? '' : 'no collision here', note].filter(Boolean).join('. ')
