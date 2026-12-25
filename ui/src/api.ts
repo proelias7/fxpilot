@@ -93,8 +93,11 @@ export type SimScreen = { x: number; y: number; z: number; heading: number; map:
 
 /** null = o jogador ainda não entrou. Enquanto alguém pergunta, a tela desenha o mundo ao vivo. */
 export const getSimScreen = (player: Player) => call<SimScreen | null>(`/sim/screen?player=${player}`);
-/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8. */
-export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
+/** Os limites de quadros por segundo da tela em que se joga. */
+export const FPS = [30, 60] as const;
+export type Fps = (typeof FPS)[number];
+/** `city` mostra o mapa inteiro; `ratio` é a escala do monitor, para o tamanho dos textos; `console` abre o do F8; `fps` é o limite da tela. */
+export const setSimView = (player: Player, view: Partial<SimView> & { city?: true; ratio?: number; console?: true; fps?: Fps }) => call<unknown>(`/sim/view?player=${player}`, "POST", view);
 
 /** O que o fxpilot inteiro gasta: ele, o emulador e os navegadores das janelas. `cpu` é da máquina toda, em %. */
 export type Usage = { cpu: number | null; memory_mb: number };
@@ -157,7 +160,13 @@ export type DrawingEnded = { sent: boolean; copied: boolean; sentTo: string | nu
 /** O lugar da tela de um jogador na imagem do desenho, em pixels dela. */
 export type DrawingView = { player: Player; x: number; y: number; width: number; height: number };
 /** Congela todas as telas do palco numa imagem só, para desenhar por cima. */
-export const startDrawing = () => invoke<void>("start_drawing");
+/** A janela do desenho nasce no primeiro, já com a imagem congelada. */
+export const startDrawing = async () => {
+  await invoke<void>("start_drawing");
+  await invoke<void>("open_draw");
+};
+/** A página do desenho já escuta "draw-open". */
+export const drawReady = () => invoke<void>("draw_ready");
 /** Imagem congelada do palco: largura e altura (u32 LE) e os pixels em RGBA. */
 export const drawingFrame = () => invoke<ArrayBuffer>("drawing_frame");
 export const showDrawing = () => invoke<void>("show_drawing");

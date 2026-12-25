@@ -71,6 +71,28 @@ fn resource_of(origin: &str) -> String {
     origin.trim_start_matches("nui://").trim_start_matches("https://cfx-nui-").to_string()
 }
 
+/// O emulador guarda as NUIs que ninguém usou (`__wake`, em sim/src/page/root.js): traz a da resource de volta e a
+/// espera carregar. None se não há o que esperar, como no jogo de verdade.
+async fn wake(conn: &Conn, resource: &str) -> Result<Option<i64>> {
+    let expression = format!("window.__wake?.({}) ?? false", json!(resource));
+    let r = conn.call("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true })).await?;
+    if r["result"]["value"] != true {
+        // Ela pode ter acabado de carregar entre a procura do contexto e esta resposta.
+        return Ok(conn.context(resource));
+    }
+    for _ in 0..100 {
+        if let Some(ctx) = conn.context(resource) {
+            let ready = json!({ "expression": "document.readyState === 'complete' && location.href !== 'about:blank'", "contextId": ctx, "returnByValue": true });
+            // O contexto pode ser o da página vazia, que some quando a de verdade chega.
+            if conn.call("Runtime.evaluate", ready).await.is_ok_and(|r| r["result"]["value"] == true) {
+                return Ok(Some(ctx));
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Ok(conn.context(resource))
+}
+
 impl Cdp {
     pub fn new(addr: String, root: String, closed: String) -> Self {
         Self {
@@ -206,6 +228,11 @@ impl Cdp {
         Ok(c)
     }
 
+    /// Se já há uma conexão com a página.
+    pub async fn connected(&self) -> bool {
+        self.conn.lock().await.as_ref().is_some_and(|c| c.alive.load(Ordering::Relaxed))
+    }
+
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
         self.conn().await?.call(method, params).await
     }
@@ -226,7 +253,11 @@ impl Cdp {
     /// Avalia JS no contexto da NUI da resource e devolve o valor (promises são aguardadas).
     pub async fn eval(&self, resource: &str, expression: &str) -> Result<Value> {
         let conn = self.conn().await?;
-        let ctx = conn.context(resource).with_context(|| format!("a resource '{resource}' não tem NUI carregada"))?;
+        let ctx = match conn.context(resource) {
+            Some(ctx) => Some(ctx),
+            None => wake(&conn, resource).await?,
+        };
+        let ctx = ctx.with_context(|| format!("a resource '{resource}' não tem NUI carregada"))?;
         let r = conn
             .call("Runtime.evaluate", json!({ "expression": expression, "contextId": ctx, "awaitPromise": true, "returnByValue": true }))
             .await?;

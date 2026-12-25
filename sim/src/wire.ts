@@ -11,7 +11,9 @@ export interface Control {
   status(): unknown
   connect(player: number): Promise<unknown>
   disconnect(player: number): unknown
-  screen(player: number): Screen | undefined
+  /** A tela de um player, aberta agora se ainda não estava. */
+  screen(player: number): Promise<Screen>
+  opened(player: number): boolean
   /** A janela do fxpilot está olhando a tela deste player, ou esperando por ela. */
   look(player: number): ReturnType<Screen['look']> | undefined
   shutdown(): void
@@ -113,12 +115,20 @@ export class Wire {
         return client === undefined || look === undefined ? null : { ...placeOf(client.manager, map), ...look }
       }
       case 'view':
-        this.#control.screen(player)?.choose(args.view as Record<string, unknown>)
+        if (clients.has(player)) (await this.#control.screen(player)).choose(args.view as Record<string, unknown>)
         return { ok: true }
-      case 'shoot': {
-        const screen = this.#control.screen(player)
-        if (screen === undefined) throw new Error(`o player ${player} não está no emulador`)
-        return { data: await screen.shoot() }
+      case 'page':
+        if (args.open === true) await this.#control.screen(player)
+        return { open: this.#control.opened(player) }
+      case 'shoot':
+        return { data: await (await this.#control.screen(player)).shoot(args.interfaces !== false) }
+      case 'act': {
+        const client = clients.get(player)
+        if (client === undefined) throw new Error(absent(player))
+        const body = new TextEncoder().encode(JSON.stringify({ action: args.action, args: args.args }))
+        const answer = await this.#simulator.request(client, 'agent_bridge', { method: 'POST', path: '/run', query: '', headers: [], body })
+        if (answer.status !== 200) throw new Error('a resource agent_bridge está parada no emulador: ensure agent_bridge')
+        return JSON.parse(new TextDecoder().decode(answer.body))
       }
       case 'coords': {
         await this.#simulator.mapped
@@ -191,6 +201,8 @@ export class Wire {
     })
   }
 }
+
+export const absent = (player: number) => `o player ${player} não está no emulador: chame game_connect`
 
 function json(response: ServerResponse, value: unknown): void {
   response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value ?? null))

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, getUsage, inTauri, joinSim, setMeter, setSimView, undockScreen } from "./api";
+import { FPS, Fps, Player, Rect, SimScreen, SimView, dockScreen, getSimScreen, getUsage, inTauri, joinSim, setMeter, setSimView, undockScreen } from "./api";
 import { Icon, Tool } from "./Icon";
 import { latest } from "./latest";
 
@@ -50,6 +50,9 @@ type Props = {
   expanded: boolean;
   /** Expande a tela de um jogador; null volta a dividir o preview. */
   onExpand: (player: Player | null) => void;
+  /** O limite de FPS, o mesmo para todas as telas. */
+  fps: Fps;
+  onFps: (fps: Fps) => void;
   /** Esta tela passou a ser a em uso: ganhou o teclado ou um clique na barra. */
   onSelect: (player: Player) => void;
   onNotice: (text: string, error: boolean) => void;
@@ -59,7 +62,7 @@ type Props = {
  * Lugar de um jogador do emulador no palco. A tela dele é uma janela do próprio emulador, com as NUIs de verdade sobre o
  * mundo dele (sim/src/page/root.js): aqui ela só ganha lugar, e o mouse e o teclado vão do Windows direto para ela.
  */
-export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, onSelect, onNotice }: Props) {
+export default function SimSlot({ player, up, entering, first, players, expanded, onExpand, fps, onFps, onSelect, onNotice }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
   // undefined = ainda não respondeu; null = o jogador não entrou.
   const [read, setScreen] = useState<SimScreen | null | undefined>(undefined);
@@ -133,6 +136,10 @@ export default function SimSlot({ player, up, entering, first, players, expanded
       void undockScreen(player, hosted);
     };
   }, [hosted, player]);
+
+  useEffect(() => {
+    if (hosted !== null) void setSimView(player, { fps }).catch(() => {});
+  }, [hosted, player, fps]);
 
   // O medidor por cima da tela. A CPU e a RAM são do fxpilot inteiro: só a primeira tela as mostra, e as outras, o FPS delas.
   useEffect(() => {
@@ -212,6 +219,13 @@ export default function SimSlot({ player, up, entering, first, players, expanded
           <span className="tools">
             {screen && (
               <>
+                <Tool
+                  label={`FPS limit: ${fps}`}
+                  hint="click to switch between 30 and 60. It applies to every player and to their scripts, as in the game. 30 uses less CPU"
+                  onClick={() => onFps(FPS[(FPS.indexOf(fps) + 1) % FPS.length])}
+                >
+                  <span className="sim-fps">{fps}</span>
+                </Tool>
                 <Tool label="City" hint="the whole map" onClick={() => choose({ city: true })}>
                   <Icon name="globe" />
                 </Tool>

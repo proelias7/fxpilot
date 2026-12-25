@@ -9,7 +9,7 @@ import { CITY, drawHud, drawStatus, drawWorld, wholeCity } from './plan.js'
 import { shapesSettled } from './props.js'
 import { drawRadar } from './radar.js'
 import { captionOf, drawScene } from './scene.js'
-import { cityPixels, cityTile, forgetWanted, tilesSettled } from './tiles.js'
+import { cityTile, forgetWanted, tilesSettled } from './tiles.js'
 
 /** O tamanho da tela para as NUIs, o mesmo de SCREEN em sim/src/window.ts. */
 const WIDTH = 1920
@@ -23,15 +23,23 @@ const TURN = 0.2
 /** Até onde o meio da vista vai ao arrastar: a ilha e Cayo Perico. */
 const EDGE = { left: -4500, right: 6000, bottom: -6500, top: 8000 }
 /**
- * O mínimo, em ms, entre um quadro e o próximo (browser.ts): uns 60 por segundo com alguém olhando. Sem ninguém o mundo
- * não é desenhado, e as NUIs vão a 30, que é o que as animações delas precisam para durar o mesmo tempo.
+ * Quadros por segundo com alguém olhando, enquanto a janela não escolhe 30 ou 60. O jogo de cada player vai no mesmo limite.
+ * Sem ninguém o mundo não é desenhado, e as NUIs vão a 30, que é o que as animações delas precisam para durar o mesmo tempo.
  */
-const [SEEN, UNSEEN] = [12.5, 29]
-/** Quantos quadros o mundo fica parado até sair com o chão nítido, que custa quatro vezes mais, e até ser lido menos vezes. */
-const [SHARP, STILL] = [8, 60]
+const [SEEN, UNSEEN] = [60, 30]
+/** Quantos quadros o mundo fica parado até ser lido menos vezes. */
+const STILL = 60
+
+/**
+ * Uma NUI com que nenhum script falou, que não pediu nada e não mostra nada, este tempo em ms depois de carregar, sai da
+ * memória e volta no primeiro uso. Todas carregam na entrada, como no jogo: a que avisa os scripts de que está pronta fica.
+ */
+const SILENT = 15_000
 
 /** O nome da página da loading screen (sim/src/game/loading.ts). */
 const LOADING = 'loadingScreen'
+/** A resource do fxpilot: a página dela é por onde ele fala com o client. */
+const BRIDGE = 'agent_bridge'
 /** Para quem olha, ela dura ao menos o primeiro, em ms, e fechada espera até o segundo pelas interfaces que ainda carregam. */
 const [SHORTEST, LINGER] = [5000, 4000]
 /** Depois de carregar, ela ainda busca o próprio vídeo, a música e as imagens: o emulador só as serve antes de as resources subirem. */
@@ -53,15 +61,21 @@ let zoom = CLOSEST
 let ratio = 1
 let world
 let plan
-/** O mundo como veio, para não desenhar de novo o que não mudou. */
+/** O mundo como veio, e quantas vezes ele mudou, para não desenhar de novo o que está igual. */
 let last = ''
+let news = 0
 let painted = ''
 let repaints = 0
 let watched = false
 let shooting = false
 /** Muda quando chega um quadro do mapa, a forma de um objeto ou uma textura. */
 let version = 0
-const arrived = () => version++
+const arrived = () => {
+  version++
+  stir()
+}
+/** Acorda a volta de `watch`, que com tudo parado dorme até o mundo mudar: algo daqui mudou o que se vê. */
+let stir = () => {}
 
 /** Se o que se vê é o mapa: o do menu de pausa do jogo ou o que a janela do fxpilot escolheu. */
 const onMap = () => world?.paused || !view.follow
@@ -90,11 +104,15 @@ window.__sim = (events) => {
     else if (frame === undefined) continue
     else if (event.type === 'destroy') {
       frame.element.remove()
+      frame.place?.remove()
       frames.delete(event.name)
     } else if (event.type === 'message') {
+      wake(frame)
       if (frame.waiting) frame.waiting.push(event.json)
       else frame.element.contentWindow.postMessage(JSON.parse(event.json), '*')
-    } else if (event.type === 'focus') {
+    } else if (event.type === 'asked') frame.used = true
+    else if (event.type === 'focus') {
+      if (event.focused) wake(frame)
       frame.element.classList.toggle('focused', event.focused)
       if (event.focused) {
         // Por z-index: mover o iframe no documento o recarregaria.
@@ -109,21 +127,72 @@ window.__sim = (events) => {
   }
 }
 
-function create({ name, url }) {
+function create({ name, url, silent }) {
   frames.get(name)?.element.remove()
+  frames.get(name)?.place?.remove()
   const element = document.createElement('iframe')
   element.name = name
   element.allow = 'autoplay; clipboard-read; clipboard-write'
-  const created = { element, waiting: [] }
+  /** `used`: alguém falou com ela. `place`: onde ela estava no documento, enquanto está guardada. */
+  const created = { element, waiting: [], used: false, place: undefined }
   frames.set(name, created)
   // No jogo a página já carregou quando os scripts falam com ela; aqui a mensagem espera.
   element.addEventListener('load', () => {
     for (const json of created.waiting ?? []) element.contentWindow.postMessage(JSON.parse(json), '*')
     created.waiting = undefined
+    if (created.used) {
+      // O script pôs o foco nela antes de ela voltar.
+      if (element.classList.contains('focused') && element.style.zIndex === '1' && !typing()) element.focus()
+    } else if (name !== LOADING && name !== BRIDGE) setTimeout(() => rest(name, created), SILENT)
   })
   element.src = url
-  document.body.append(element)
+  if (silent) created.place = document.createComment('')
+  document.body.append(created.place ?? element)
   return created
+}
+
+/** Guarda a página: fora do documento ela não gasta memória. O lugar dela fica, porque a ordem diz qual cobre qual. */
+function put(frame) {
+  frame.place = document.createComment('')
+  frame.waiting = []
+  frame.element.replaceWith(frame.place)
+}
+
+/** Traz de volta uma página guardada, que carrega de novo. As mensagens esperam por ela, como na entrada. */
+function wake(frame) {
+  frame.used = true
+  if (frame.place === undefined) return
+  frame.place.replaceWith(frame.element)
+  frame.place = undefined
+}
+
+function rest(name, frame) {
+  if (frame.used || frames.get(name) !== frame || frame.place !== undefined || !idle(frame.element)) return
+  put(frame)
+  tell({ type: 'silent', name })
+}
+
+/** Se a página não mostra nem toca nada. */
+function idle({ contentDocument: page, contentWindow: inside }) {
+  // O navegador isolou a página, ou ela foi para outro lugar.
+  if (!page?.body) return false
+  if ([...page.querySelectorAll('audio, video')].some((media) => !media.paused)) return false
+  return ![page.body, ...page.body.querySelectorAll('*')].some((element) => {
+    const { width, height } = element.getBoundingClientRect()
+    if (width < 2 || height < 2 || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
+    if (/^(img|video|canvas|svg|input|iframe)$/i.test(element.tagName)) return true
+    const { backgroundImage, backgroundColor, borderTopWidth, boxShadow } = inside.getComputedStyle(element)
+    return backgroundImage !== 'none' || !/^(transparent|rgba\(.*, 0\))$/.test(backgroundColor) || borderTopWidth !== '0px' || boxShadow !== 'none' ||
+      [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim() !== '')
+  })
+}
+
+/** Para as tools do agente (src/cdp.rs): traz de volta a NUI de uma resource, e diz se ela ainda está carregando. */
+window.__wake = (name) => {
+  const [, frame] = [...frames].find(([own]) => own.toLowerCase() === name.toLowerCase()) ?? []
+  if (frame?.waiting === undefined) return false
+  wake(frame)
+  return true
 }
 
 /** Cobre a entrada do player com a loading screen, contando a ela o progresso como o jogo conta. */
@@ -162,7 +231,7 @@ async function uncover() {
   frame.element.classList.add('closing')
   const shortest = frame.since + SHORTEST
   const longest = performance.now() + LINGER
-  const early = () => performance.now() < shortest || (performance.now() < longest && [...frames.values()].some(({ waiting }) => waiting !== undefined))
+  const early = () => performance.now() < shortest || (performance.now() < longest && [...frames.values()].some(({ waiting, place }) => waiting !== undefined && place === undefined))
   while (watched && early()) await wait(50)
   clearInterval(frame.timer)
   if (watched) {
@@ -174,13 +243,18 @@ async function uncover() {
 }
 
 const tile = (x, y, z) => cityTile(x, y, z, arrived)
-const pixels = (x, y, z) => cityPixels(x, y, z, arrived)
 
-/** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
-async function read(camera) {
+/**
+ * Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. `turn`: para a volta de `watch`, que recebe vazio
+ * o que está igual ao da volta anterior; em 'still', o emulador só responde quando mudar.
+ */
+async function read(camera, turn = '') {
   const known = plan ? `&known=${plan.at.join()}` : ''
   const paused = world?.paused ?? false
-  last = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${known}${camera ? '' : '&above'}`)).text()
+  const text = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${known}${camera ? '' : '&above'}${turn && `&turn=${turn}`}`)).text()
+  if (text === '' || text === last) return
+  last = text
+  news++
   world = JSON.parse(last)
   // As paredes só vêm de novo quando o player se afasta delas.
   world.plan = plan = world.plan ?? plan
@@ -196,14 +270,14 @@ function paint(shot) {
   const filmed = !world.paused && (shot || view.follow)
   // Um marker que gira ou balança anda sozinho, sem o mundo mudar.
   const beat = filmed && world.drawn.markers.some(moves) ? performance.now() : 0
-  const key = [last, version, beat, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
+  const key = [news, version, beat, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
   repaints = key === painted ? repaints + 1 : 0
   painted = key
-  if (!shot && repaints > 0 && repaints !== SHARP) return
+  if (!shot && repaints > 0) return
   const fit = canvas.width / WIDTH
   const text = shot ? 1 : ratio
   forgetWanted()
-  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, pixels, version, shot || repaints > 0), text, arrived)
+  if (filmed) drawScene(g, world, paintGround(world.scene.camera, world.scene.floor, CITY, tile, version, canvas.width, canvas.height), text, arrived)
   else drawWorld(g, world, zoom * fit, center ?? world, tile, text)
   // O mapa inteiro na tela já mostra o que ele mostraria.
   if (filmed && world.radar && (shot || view.interfaces)) drawRadar(g, world.radar, tile, arrived, shot)
@@ -214,15 +288,41 @@ function paint(shot) {
   canvas.classList.toggle('still', filmed && !world.scene.game)
 }
 
+/** O limite de quadros por segundo que a janela escolheu. */
+let limit = SEEN
+
+function setPace() {
+  window.__pace = 1000 / (watched ? limit : UNSEEN)
+}
+
+/** O número da volta que vale: parada e retomada logo, a de antes pode ainda estar esperando o mundo. */
+let rounds = 0
+
 async function watch(on) {
   if (watched === on) return
   watched = on
-  window.__pace = on ? SEEN : UNSEEN
-  while (watched) {
+  setPace()
+  const round = ++rounds
+  // O que ficou desenhado pode ser de antes de alguém sair.
+  repaints = 0
+  let reading
+  while (watched && round === rounds) {
+    if (repaints > STILL && !covered() && !shooting) {
+      const stirred = new Promise((done) => (stir = done))
+      reading ??= read(!onMap(), 'still').catch(() => wait(500)).finally(() => {
+        reading = undefined
+        stir()
+      })
+      await stirred
+      if (watched && !shooting) paint(false)
+      continue
+    }
+    // A vez do próximo já conta enquanto o mundo vem do emulador: um depois do outro, eles não passariam de 60.
+    const next = nextFrame()
     if (covered()) await wait(100)
     else if (!shooting) {
       try {
-        await read(!onMap())
+        await read(!onMap(), 'now')
         if (!shooting) paint(false)
       } catch (error) {
         // O simulador está saindo.
@@ -230,14 +330,20 @@ async function watch(on) {
         await wait(500)
       }
     }
-    if (repaints > STILL) await wait(20)
-    await nextFrame()
+    await next
     turns++
   }
 }
 
 /** Uma escolha dos botões da janela. */
-function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent }) {
+function change({ interfaces, follow, city, ratio: scale, console: opened, meter: spent, fps }) {
+  if (fps > 0) {
+    // Uma janela mais antiga ainda pede 100 ou 200.
+    fps = fps > 30 ? 60 : 30
+    // Sem ninguém olhando, só o desenho cai: o jogo segue no limite escolhido.
+    if (limit !== (limit = fps)) tell({ type: 'pace', fps })
+    return setPace()
+  }
   if (spent) return void measure(spent)
   if (opened) __console(true)
   if (scale > 0) document.body.style.setProperty('--ratio', String((ratio = scale)))
@@ -252,6 +358,7 @@ function change({ interfaces, follow, city, ratio: scale, console: opened, meter
     ;({ scale: zoom, ...center } = wholeCity(WIDTH, HEIGHT))
   }
   document.body.classList.toggle('bare', !view.interfaces)
+  stir()
   tell({ type: 'view', view })
 }
 
@@ -273,10 +380,13 @@ async function measure(news) {
     const start = performance.now()
     turns = 0
     let ticks = 0
-    for (; performance.now() - start < 1000; ticks++) await nextFrame()
+    // Contar pede todos os quadros ao navegador: com tudo parado basta uma amostra.
+    const still = repaints > STILL
+    for (; performance.now() - start < (still ? 250 : 1000); ticks++) await nextFrame()
     // Parado, ou com a loading screen, o mundo não é desenhado: vale o ritmo da página, que é o das interfaces.
     const drawn = repaints > STILL || covered() || !watched ? ticks : Math.min(ticks, turns)
     show(Math.round((drawn * 1000) / (performance.now() - start)))
+    if (still) await wait(1750)
   }
   meter.hidden = true
 }
@@ -317,12 +427,14 @@ canvas.addEventListener('pointermove', ({ buttons, movementX, movementY }) => {
     x: clamp(x - movementX / (zoom * fit), EDGE.left, EDGE.right),
     y: clamp(y + movementY / (zoom * fit), EDGE.bottom, EDGE.top),
   }
+  stir()
 })
 canvas.addEventListener('wheel', (event) => {
   event.preventDefault()
   if (!onMap()) return tell({ type: 'look', right: 0, down: 0, zoom: Math.exp(event.deltaY / 800) })
   // De longe, até a ilha inteira caber.
   zoom = clamp(zoom * Math.exp(-event.deltaY / 500), wholeCity(WIDTH, HEIGHT).scale, CLOSEST)
+  stir()
 }, { passive: false })
 // Aqui a tecla é do jogo: a barra não rola, e o Tab não passa para a NUI de ninguém. O Alt+F4 é do Windows.
 addEventListener('keydown', (event) => event.altKey || typing() || event.preventDefault())

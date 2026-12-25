@@ -321,7 +321,7 @@ async fn set_mode(State(app): State<Arc<App>>, Path(name): Path<String>) -> Resp
 
 /// Passa a vigiar o perfil leve aplicado por um processo que já vai sair (comando `call`).
 async fn watch_profile(State(app): State<Arc<App>>) -> Response {
-    crate::profile::restore_if_closed(&app.cfg).await;
+    crate::profile::restore_if_closed(&app.cfg);
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -361,7 +361,7 @@ async fn map_tile(Path((zoom, x, y)): Path<(u32, u32, u32)>) -> Response {
 /// Põe o player no simulador, subindo-o se preciso.
 async fn sim_connect(State(app): State<Arc<App>>, Query(q): Query<PlayerQuery>) -> Response {
     app.set_mode(Env::Sim);
-    if let Err(e) = app.sup.start_sim(Some(q.player)).await {
+    if let Err(e) = app.sup.start_sim(Some(q.player), app.windows.since() == Some(Duration::ZERO)).await {
         return reply(Err(e));
     }
     reply(app.sup.sim.connect(q.player).await)
@@ -607,7 +607,7 @@ fn daemon_args(config: &std::path::Path, no_update: bool) -> String {
 
 pub async fn run(cfg: Arc<Config>) -> Result<()> {
     // Sobra de uma queda: se o FiveM não está aberto, devolve as configurações gráficas do usuário.
-    crate::profile::restore_if_closed(&cfg).await;
+    crate::profile::restore_if_closed(&cfg);
     // Criado na partida: guarda o caminho do executável antes de qualquer troca.
     let updater = Updater::new(&cfg);
     let app = Arc::new(App::new(cfg.clone(), updater)?);

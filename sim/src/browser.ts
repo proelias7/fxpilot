@@ -1,4 +1,4 @@
-import type { NuiFrame, NuiResponse } from '../engine/src/core/engine/index.ts'
+import type { NuiResponse } from '../engine/src/core/engine/index.ts'
 import duis from './page/duis.js?raw'
 import figure from './page/figure.js?raw'
 import page from './page/game.html?raw'
@@ -15,16 +15,29 @@ import scene from './page/scene.js?raw'
 import tiles from './page/tiles.js?raw'
 import icons from '../engine/src/dev/ui/map-icons.ts?script'
 import jquery from '../engine/src/dev/public/game/ui/jquery.js?raw'
+import { BRIDGE, type Feed, hosted } from './feed.ts'
 import { LOADING } from './game/loading.ts'
 import { gameKey } from './keys.ts'
 import { type Client, type Simulator, sleep } from './simulator.ts'
 import { props as models } from './props.ts'
+import { turns } from './turns.ts'
 import { type Browser, type Page, ROOT, SCREEN as SIZE } from './window.ts'
+
+/** As resources cuja NUI carregou calada na tela de algum player (root.js). */
+export const silent = new Set<string>()
 
 /** Metros à volta do player cujas paredes a página desenha. */
 const RADIUS = 200
 /** Sem a janela do fxpilot perguntando pela tela por este tempo, a página para de desenhar o mundo. */
 export const UNWATCHED = 3000
+/**
+ * Depois de uma carga grande (a entrada, um mapa), o navegador guarda para si a memória que as páginas largaram. A limpeza a
+ * devolve, mas para a tela por uns 100 ms: ela espera este tempo em ms sem ninguém usar a tela, e só se repete bem depois.
+ */
+const [QUIET, AGAIN] = [10_000, 300_000]
+
+/** Quanto a página espera o mundo mudar antes de perguntar de novo, em ms. */
+const PATIENCE = 1000
 
 const HTML = [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
 const SCRIPT = [{ name: 'Content-Type', value: 'application/javascript; charset=utf-8' }]
@@ -47,21 +60,8 @@ const FRAME_SCRIPT = `(() => {
   // página raiz abre a vez de todas juntas, a cada __pace ms (root.js); o quadro em si continua sendo o do navegador.
   const native = window.requestAnimationFrame.bind(window)
   if (window === window.top) {
-    window.__pace = 29
-    const waiting = new Set()
-    let last = 0
-    let timer
-    const open = () => {
-      timer = undefined
-      native(() => { last = performance.now() })
-      const all = [...waiting]
-      waiting.clear()
-      for (const go of all) go()
-    }
-    window.__turn = (go) => {
-      waiting.add(go)
-      timer ??= setTimeout(open, last + window.__pace - performance.now())
-    }
+    window.__pace = 1000 / 30
+    window.__turn = (${turns})(window, native)
   }
   let turn
   try {
@@ -180,12 +180,16 @@ type Told =
   | { readonly type: 'waypoint'; readonly x: number; readonly y: number; readonly near: number }
   /** Um comando do console do F8. */
   | { readonly type: 'command'; readonly line: string }
+  /** Quantos quadros por segundo a tela passou a desenhar. */
+  | { readonly type: 'pace'; readonly fps: number }
+  /** Uma NUI que ninguém usou saiu da memória. */
+  | { readonly type: 'silent'; readonly name: string }
   /** A loading screen do servidor já carregou e está à vista. */
   | { readonly type: 'covered' }
   | { readonly type: 'look'; readonly right: number; readonly down: number; readonly zoom: number }
 
 /** O que a janela do fxpilot escolheu ver (sim/src/page/root.js). */
-interface View {
+export interface View {
   readonly interfaces: boolean
   readonly follow: boolean
 }
@@ -195,6 +199,8 @@ export interface ScreenOptions {
   readonly player: number
   /** De onde vêm os quadros do mapa desenhado: o endereço do daemon e a chave dele. */
   readonly map: { readonly url: string; readonly token: string }
+  /** O que os scripts já mandaram às páginas, e o que ainda vão mandar. */
+  readonly feed: Feed
   /** A tela fechou sem ninguém pedir. */
   readonly onLost: () => void
 }
@@ -229,6 +235,13 @@ export class Screen {
   /** A janela tem o teclado: quem testa está jogando nela. */
   #playing = false
   #watched: NodeJS.Timeout | undefined
+  /** A próxima limpeza da memória das páginas. */
+  #cleaning: NodeJS.Timeout | undefined
+  /** As NUIs que já chamaram os scripts. */
+  readonly #heardFrom = new Set<string>()
+  /** O último mundo que a página recebeu na volta dela, e o número da volta. */
+  #sent = ''
+  #turn = 0
   /** Teclas do jogo que estão seguradas. */
   readonly #held = new Set<string>()
 
@@ -304,20 +317,10 @@ export class Screen {
     }
     this.#tell({ type: 'player', number: this.#options.player })
     const nui = this.#client.manager.nui!
-    const tell = (event: unknown) => {
+    this.#options.feed.pour((event) => {
       this.#simulator.touch()
       this.#tell(event)
-    }
-    const create = (frame: NuiFrame) => tell({ type: 'create', name: frame.resource, url: hosted(frame.url) })
-    for (const frame of nui.frames) create(frame)
-    const { duis } = this.#client.body.drawn.pictures
-    duis.onEvent = (event) => tell({ type: 'dui', event: 'url' in event ? { ...event, url: hosted(event.url) } : event })
-    for (const page of duis.pages) duis.onEvent({ do: 'open', ...page })
-    nui.onCreate.connect(create)
-    nui.onDestroy.connect((name) => tell({ type: 'destroy', name }))
-    nui.onMessage.connect((name, json) => tell({ type: 'message', name, json }))
-    nui.onFrameFocus.connect((name, focused) => tell({ type: 'focus', name, focused }))
-    nui.onZIndex.connect((name, zIndex) => tell({ type: 'zIndex', name, zIndex }))
+    })
     // Uma NUI que abre com a tecla de andar segurada não deixa o player andando.
     nui.onFocus.connect((focus) => {
       if (focus && !nui.keepingInput) this.#release()
@@ -334,6 +337,36 @@ export class Screen {
     this.#served = names.length
     const hosts = ['https://cfx-nui-*', ...names.flatMap((name) => [`http://${name}/*`, `https://${name}/*`])]
     await this.#call('Fetch.enable', { patterns: hosts.map((urlPattern) => ({ urlPattern })) })
+  }
+
+  /** Alguém usou a tela: a limpeza espera ela ficar quieta. */
+  #stir(after = QUIET): void {
+    clearTimeout(this.#cleaning)
+    if (this.#closing) return
+    this.#cleaning = setTimeout(() => {
+      // Andando com a tecla segurada nenhuma tecla nova chega.
+      if (this.#held.size > 0) return this.#stir()
+      void this.#call('HeapProfiler.collectGarbage').catch(() => {})
+      this.#stir(AGAIN)
+    }, after).unref()
+  }
+
+  /** Uma NUI que carregou calada: a dos próximos players só carrega quando for usada, até a resource reiniciar. */
+  #silent(name: string): void {
+    const resource = [...this.#simulator.engine.server.resources].find((resource) => resource.name === name)
+    if (resource === undefined || silent.has(name)) return
+    silent.add(name)
+    // Sem devolver o resultado: um `false` impediria a resource de parar.
+    resource.onStop.connect(() => void silent.delete(name))
+  }
+
+  /** Uma NUI chamou os scripts: ela não é das caladas. */
+  #asked(headers: Record<string, string>): void {
+    const from = headers.Origin ?? headers.origin ?? headers.Referer ?? headers.referer ?? ''
+    const frame = this.#client.manager.nui!.frames.find(({ url }) => URL.canParse(hosted(url)) && from.startsWith(new URL(hosted(url)).origin))
+    if (frame === undefined || this.#heardFrom.has(frame.resource)) return
+    this.#heardFrom.add(frame.resource)
+    this.#tell({ type: 'asked', name: frame.resource })
   }
 
   /** Uma coisa para a página raiz fazer (`__sim`, em sim/src/page/root.js). */
@@ -382,7 +415,10 @@ export class Screen {
   /** O que uma página contou: uma tecla, onde está o mouse, para onde ele girou a câmera ou como ficou a vista. */
   #heard(told: Told): void {
     const nui = this.#client.manager.nui!
+    this.#stir()
     if (told.type === 'view') this.#view = told.view
+    else if (told.type === 'silent') this.#silent(told.name)
+    else if (told.type === 'pace') this.#simulator.pace(this.#client, Math.max(30, Math.min(60, told.fps)))
     else if (told.type === 'covered') this.#covered()
     else if (told.type === 'command') void this.#simulator.typed(this.#client, told.line).then((lines) => this.#tell({ type: 'said', lines }))
     else if (told.type === 'look') this.#client.body.scene.look(told.right, told.down, told.zoom)
@@ -415,6 +451,24 @@ export class Screen {
     return this.#simulator.world(this.#client, RADIUS, known)
   }
 
+  /**
+   * O mundo para a volta da página (`watch`, em root.js), ou vazio se está como ela já o tem. Com tudo parado ela pede para
+   * esperar a mudança: o navegador inteiro dorme, em vez de receber e ler o mesmo mundo 60 vezes por segundo.
+   */
+  async #news(query: URLSearchParams): Promise<string> {
+    if (!query.has('turn')) return JSON.stringify(this.#world(query))
+    const turn = ++this.#turn
+    const until = query.get('turn') === 'still' ? performance.now() + PATIENCE : 0
+    for (;;) {
+      const world = JSON.stringify(this.#world(query))
+      if (world !== this.#sent) return (this.#sent = world)
+      if (performance.now() >= until) return ''
+      await sleep(this.#client.profile.frame)
+      // Outra volta começou, com outra vista: esta não vale mais.
+      if (turn !== this.#turn || this.#closing) return ''
+    }
+  }
+
   /** Solta o que estiver segurado: a janela perdeu o teclado. */
   #release(): void {
     for (const key of this.#held) this.#simulator.key(this.#client, key, false)
@@ -424,6 +478,7 @@ export class Screen {
   async close(): Promise<void> {
     this.#closing = true
     clearTimeout(this.#watched)
+    clearTimeout(this.#cleaning)
     this.#socket.close()
     await this.#page.close()
   }
@@ -484,7 +539,7 @@ export class Screen {
       this.#heard(JSON.parse((message.params as { payload: string }).payload) as Told)
     } else if (message.method === 'Page.frameNavigated') {
       const { url } = (message.params as { frame: { url: string } }).frame
-      if (url.startsWith('https://cfx-nui-agent_bridge/')) this.#bridgeLoaded()
+      if (url.startsWith(`https://cfx-nui-${BRIDGE}/`)) this.#bridgeLoaded()
     } else if (message.method === 'Fetch.requestPaused') {
       void this.#serve(message.params as unknown as Paused).catch(() => {
         // A página que pediu já saiu.
@@ -506,9 +561,9 @@ export class Screen {
       const file = url.pathname.replace('/ui/', '')
       if (file === 'root.html') return void (await fulfill(200, HTML, page))
       if (SCRIPTS[file] !== undefined) return void (await fulfill(200, SCRIPT, SCRIPTS[file]))
-      if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, JSON.stringify(this.#world(url.searchParams))))
+      if (file === 'world.json') return void (await fulfill(200, JSON_TYPE, await this.#news(url.searchParams)))
       if (file.startsWith('prop/')) {
-        const shape = models.shapeOf(Number(file.slice(5)))
+        const shape = models.shapeOf(Number.parseInt(file.slice(5), 10))
         return void (await fulfill(shape === undefined ? 404 : 200, [{ name: 'Content-Type', value: 'application/octet-stream' }], shape ?? ''))
       }
       if (file === 'radar-mask') {
@@ -547,11 +602,7 @@ export class Screen {
         const { postData } = (await this.#call('Network.getRequestPostData', { requestId: networkId })) as { postData: string }
         body = Buffer.from(postData)
       }
-      const picture = url.host === 'agent_bridge' && body.subarray(0, 24).toString().startsWith('{"action":"screenshot"')
-      if (picture) {
-        const data = JSON.stringify({ data: await this.shoot(false) })
-        return void (await fulfill(200, [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }], data))
-      }
+      this.#asked(request.headers)
       response = await this.#simulator.request(this.#client, url.host, {
         method: request.method,
         path: url.pathname,
@@ -575,9 +626,6 @@ interface Paused {
     readonly postDataEntries?: readonly { bytes?: string }[]
   }
 }
-
-/** Só o navegador do FiveM tem o esquema nui://; cada resource também está em https://cfx-nui-<nome>. */
-const hosted = (text: string) => text.replaceAll('nui://', 'https://cfx-nui-')
 
 const TEXT = /^(text\/|application\/(javascript|json|xml)|image\/svg)/
 

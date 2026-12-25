@@ -6,6 +6,8 @@ const PARALLEL = 4
 /** Quadro que falhou tenta de novo depois deste tempo, que dobra até o máximo. */
 const RETRY = 1_000
 const RETRY_MAX = 30_000
+/** Quantos quadros ficam abertos: o mapa inteiro na tela pede uns 60. Os que ninguém pede há mais tempo, em ms, saem. */
+const [KEPT, UNUSED] = [64, 2000]
 
 const tiles = new Map()
 let wanted = []
@@ -30,7 +32,8 @@ export function forgetWanted() {
 function entry(zoom, x, y, onLoad) {
   const key = `${zoom}/${x}/${y}`
   let tile = tiles.get(key)
-  if (!tile) tiles.set(key, (tile = { failures: 0, retryAt: 0 }))
+  if (!tile) tiles.set(key, (tile = { failures: 0, retryAt: 0, used: 0 }))
+  tile.used = performance.now()
   if (!tile.image && !tile.loading && performance.now() >= tile.retryAt && !wanted.some((w) => w.tile === tile)) {
     wanted.push({ tile, key, onLoad })
     // Só depois de o desenho terminar de pedir.
@@ -44,17 +47,15 @@ export function cityTile(zoom, x, y, onLoad) {
   return entry(zoom, x, y, onLoad).image
 }
 
-const reader = new OffscreenCanvas(256, 256).getContext('2d', { willReadFrequently: true })
-
-/** As cores do quadro, uma por ponto (ABGR), para quem o põe em perspectiva. */
-export function cityPixels(zoom, x, y, onLoad) {
-  const tile = entry(zoom, x, y, onLoad)
-  if (!tile.image) return undefined
-  if (!tile.pixels) {
-    reader.drawImage(tile.image, 0, 0)
-    tile.pixels = new Uint32Array(reader.getImageData(0, 0, 256, 256).data.buffer)
+/** Fecha os quadros por onde o player já passou: o fxpilot os tem no disco, e eles voltam na hora. */
+function clean() {
+  const open = [...tiles].filter(([, { image }]) => image)
+  const now = performance.now()
+  for (const [key, tile] of open.sort(([, a], [, b]) => a.used - b.used).slice(0, Math.max(0, open.length - KEPT))) {
+    if (now - tile.used < UNUSED) return
+    tile.image.close()
+    tiles.delete(key)
   }
-  return tile.pixels
 }
 
 function next() {
@@ -66,6 +67,7 @@ function next() {
       .then(async (response) => {
         if (!response.ok) throw new Error(String(response.status))
         tile.image = await createImageBitmap(await response.blob())
+        clean()
         onLoad()
       })
       .catch(() => {

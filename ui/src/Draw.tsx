@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { DrawingView, drawingDelivered, drawingFrame, endDrawing, pasteInChat, sendDrawing, showDrawing } from "./api";
+import { DrawingView, drawReady, drawingDelivered, drawingFrame, endDrawing, pasteInChat, sendDrawing, showDrawing } from "./api";
 import Balloon from "./Balloon";
 import { useDestinations } from "./Destination";
 import { Point, Shape, Tool, fontSize, paint, target } from "./shapes";
@@ -47,7 +47,7 @@ type Session = { views: DrawingView[]; image: HTMLCanvasElement };
 export default function Draw() {
   const [session, setSession] = useState<Session | null>(null);
   useEffect(() => {
-    const off = listen<DrawingView[]>("draw-started", async ({ payload: views }) => {
+    const off = listen<DrawingView[]>("draw-open", async ({ payload: views }) => {
       try {
         const buffer = await drawingFrame();
         const [width, height] = new Uint32Array(buffer, 0, 2);
@@ -62,7 +62,14 @@ export default function Draw() {
     });
     // O backend também encerra sozinho, quando o game sai do palco.
     const ended = listen("draw-ended", () => setSession(null));
-    return () => [off, ended].forEach((p) => void p.then((f) => f()));
+    let live = true;
+    void Promise.all([off, ended]).then(() => {
+      if (live) void drawReady();
+    });
+    return () => {
+      live = false;
+      [off, ended].forEach((p) => void p.then((f) => f()));
+    };
   }, []);
   return session && <Sheet {...session} />;
 }

@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 
 import {
   Engine,
@@ -24,6 +26,7 @@ import { findMask } from './geometry/textures.ts'
 import { carryColors, type Entry, Log } from './log.ts'
 import { props } from './props.ts'
 import { Tables } from './tables.ts'
+import { BRIDGE } from './feed.ts'
 import { Loading } from './game/loading.ts'
 import { ServerNatives } from './game/server.ts'
 import { learnWeapons } from './game/weapons.ts'
@@ -35,6 +38,15 @@ import { Profile } from './profile.ts'
 import { Body, describeWorld } from './world.ts'
 
 const FRAME = 1000 / 60
+/**
+ * Limpeza completa da memória do Node. A de um client está quase toda fora do que ele conta, e sem pedir ela ficaria
+ * muito tempo ocupada; subir as resources também deixa a dele com o dobro do tamanho. Leva uns 100 ms.
+ */
+const clean = (() => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as (options: { type: 'major'; execution: 'sync'; flavor: 'last-resort' }) => void
+  return () => gc({ type: 'major', execution: 'sync', flavor: 'last-resort' })
+})()
 /** Quanto o relógio pode ficar para trás antes de desistir de alcançar a hora real. */
 const MAX_LAG = 250
 /** Quanto tempo de máquina cada rajada do relógio acelerado usa antes de devolver a vez à NUI e à rede. */
@@ -92,9 +104,15 @@ export interface Client {
 }
 
 /** O que build.mjs acrescenta ao motor. */
-interface Starting {
+interface Added {
   /** Recebe a partida das resources de um client, no lugar do próximo tick dele. */
   beforeStart: ((run: () => void) => void) | undefined
+  /** O nome do processo do client na saída do motor. */
+  readonly process: string
+  /** De quantos em quantos ms o client roda um quadro. */
+  pace(interval: number): void
+  /** Para de rodar um client que saiu, e larga a memória dele. */
+  leave(): void
 }
 
 type Pace = keyof typeof QUIET
@@ -333,6 +351,11 @@ export class Simulator {
     return this.#placed([...this.engine.server.resources].filter(({ state }) => state === 'started' || (starting && state === 'starting')))
   }
 
+  /** Se alguma resource no ar abre uma página na tela de quem entra. */
+  get pages(): boolean {
+    return [...this.engine.server.resources].some((resource) => resource.state === 'started' && resource.name !== BRIDGE && resource.entries('ui_page').length > 0)
+  }
+
   /** Resources com o caminho delas no disco. */
   #placed(resources: readonly { name: string; path: string }[]): { name: string; path: string }[] {
     return resources.map(({ name, path }) => ({ name, path: join(this.#options.dir, normalizePath(path)) }))
@@ -344,13 +367,16 @@ export class Simulator {
    */
   async connect(number: number, ready: (client: Client) => void, cover: () => Promise<void>): Promise<Client> {
     const existing = this.#clients.get(number)
-    if (existing !== undefined && existing.player.state === 'joined') return existing
+    if (existing?.player.state === 'joined') return existing
+    // Expulso pelo servidor, ele volta como outro client.
+    if (existing !== undefined) this.#forget(existing.manager)
     const name = number === 1 ? 'Agente' : `Agente ${number}`
     const { client: manager, player } = await this.engine.connect(
       { name, identifiers: identifiersOf(name, number, this.#options.identifiers) },
       { watchdog: { timeoutMs: 15_000 } },
     )
-    const log = this.#clientLogs.get(`client ${this.engine.clients.length}`) ?? new Log()
+    const added = manager as unknown as Added
+    const log = this.#clientLogs.get(added.process) ?? new Log()
     const playerOf = (netId: number | undefined) => {
       const other = netId === undefined ? undefined : [...this.#clients.values()].find(({ player }) => player.netId === netId)
       return netId === undefined ? { number } : other && { number: other.number, posture: other.body.posture }
@@ -362,9 +388,8 @@ export class Simulator {
     // Esperando a entrada, o relógio pode correr; esperando a tela, não: quem já está no jogo o veria acelerar.
     const done = this.expect('wait')
     let started = false
-    const starting = manager as unknown as Starting
-    starting.beforeStart = (run) => {
-      starting.beforeStart = undefined
+    added.beforeStart = (run) => {
+      added.beforeStart = undefined
       done()
       const covered = Promise.race([cover().catch(() => {}), sleep(COVER)])
       void Promise.all([covered, this.mapped]).then(() =>
@@ -391,20 +416,38 @@ export class Simulator {
     if (player.state !== 'joined') {
       this.#clients.delete(number)
       if (player.state === 'connecting' && this.crash === undefined) this.#survive(() => player.quit('Exiting'))
+      this.#forget(manager)
       const reason = this.crash ?? player.rejection ?? cardText(player.card) ?? player.message ?? `ficou em "${player.state}"`
       const database = this.#options.seedProblem === undefined ? '' : `. O banco emulado está vazio: ${this.#options.seedProblem}`
       throw new Error(`o player ${number} não entrou no servidor emulado: ${reason}${database}`)
     }
     client.loading.loaded(this.notes)
+    clean()
     return client
   }
 
   disconnect(number: number): boolean {
     const client = this.#clients.get(number)
     if (client === undefined) return false
-    this.#survive(() => client.player.quit('Exiting'))
-    this.#clients.delete(number)
+    try {
+      this.#survive(() => client.player.quit('Exiting'))
+    } finally {
+      this.#clients.delete(number)
+      this.#forget(client.manager)
+    }
     return true
+  }
+
+  #forget(manager: ResourceManager): void {
+    const added = manager as unknown as Added
+    this.#clientLogs.delete(added.process)
+    try {
+      added.leave()
+    } catch (error) {
+      this.notes.push({ channel: 'emulador', text: `part of the memory of a player who left stays in use: ${(error as Error).message}` })
+    }
+    // Quem chamou ainda o segura.
+    setTimeout(clean, 1000).unref()
   }
 
   /** Comando no console do servidor; devolve o que ele imprimiu até o tick seguinte. */
@@ -497,9 +540,16 @@ export class Simulator {
   /** O mundo de um client agora, para a tela dele. */
   world(client: Client, radius: number, known?: readonly number[]) {
     // O timer do Node no Windows só acorda a cada 16 ou 31 ms: sem isto o player andaria aos trancos na tela.
-    if (!this.#stopped && this.crash === undefined && performance.now() - this.#real > FRAME - 3) this.#turn()
+    if (!this.#stopped && this.crash === undefined && performance.now() - this.#real > FRAME * 0.8) this.#turn()
     const players = new Map([...this.#clients.values()].map(({ player }) => [player.netId, player.name]))
     return describeWorld(this.engine, client.manager, client.body, client.player.name, players, this.map, this.#names, radius, known)
+  }
+
+  /** Quantos quadros por segundo o jogo de um client roda: 30 ou 60. */
+  pace(client: Client, fps: number): void {
+    if (this.#clients.get(client.number) !== client) return
+    client.profile.frame = 1000 / fps
+    ;(client.manager as unknown as Added).pace(1000 / fps)
   }
 
   /** Uma tecla do teclado de um client, pelo nome dela no FiveM: aperta os controles e roda os comandos do RegisterKeyMapping. */

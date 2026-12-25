@@ -71,12 +71,79 @@ pub fn tie(child: &Child) {
 pub fn tie(_child: &Child) {}
 
 /// Algum processo cujo nome de imagem começa com `prefix` (sem diferenciar maiúsculas) está de pé?
-/// None se não deu para saber (ex.: fora do Windows, sem `tasklist`).
-pub async fn process_running(prefix: &str) -> Option<bool> {
-    let out = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).no_window().output().await.ok()?;
-    if !out.status.success() {
-        return None;
+/// None se não deu para saber (ex.: fora do Windows). Pergunta direto ao Windows: o `tasklist` escreve a lista de
+/// poucos em poucos bytes, e lê-la a cada 3 s, com o FiveM aberto, custava 40% de um núcleo.
+#[cfg(windows)]
+pub fn process_running(prefix: &str) -> Option<bool> {
+    use std::ffi::c_void;
+
+    /// PROCESSENTRY32W.
+    #[repr(C)]
+    struct Entry {
+        size: u32,
+        usage: u32,
+        pid: u32,
+        heap: usize,
+        module: u32,
+        threads: u32,
+        parent: u32,
+        priority: i32,
+        flags: u32,
+        name: [u16; 260],
+    }
+    const PROCESSES: u32 = 2;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+        fn Process32FirstW(snapshot: *mut c_void, entry: *mut Entry) -> i32;
+        fn Process32NextW(snapshot: *mut c_void, entry: *mut Entry) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
     }
     let prefix = prefix.to_lowercase();
-    Some(String::from_utf8_lossy(&out.stdout).to_lowercase().lines().any(|l| l.trim_start_matches('"').starts_with(&prefix)))
+    let mut entry = Entry {
+        size: size_of::<Entry>() as u32,
+        usage: 0,
+        pid: 0,
+        heap: 0,
+        module: 0,
+        threads: 0,
+        parent: 0,
+        priority: 0,
+        flags: 0,
+        name: [0; 260],
+    };
+    // SAFETY: `entry` tem o formato e o tamanho que as chamadas pedem, e o handle só é usado até o CloseHandle.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(PROCESSES, 0);
+        // INVALID_HANDLE_VALUE
+        if snapshot as isize == -1 {
+            return None;
+        }
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        let listed = more;
+        let mut found = false;
+        while more && !found {
+            let end = entry.name.iter().position(|c| *c == 0).unwrap_or(entry.name.len());
+            found = String::from_utf16_lossy(&entry.name[..end]).to_lowercase().starts_with(&prefix);
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        listed.then_some(found)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn process_running(_prefix: &str) -> Option<bool> {
+    None
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acha_um_processo_pelo_comeco_do_nome() {
+        assert_eq!(process_running("EXPLORER"), Some(true));
+        assert_eq!(process_running("fxpilot-nao-existe"), Some(false));
+    }
 }

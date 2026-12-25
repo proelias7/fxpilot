@@ -1,11 +1,14 @@
-//! Quanto o fxpilot inteiro gasta de CPU e de memória, para o medidor por cima do preview.
+//! Quanto esta janela do fxpilot gasta de CPU e de memória, para o medidor por cima do preview.
 //!
 //! A conta é da família toda, e não de cada tela: as telas dos jogadores dividem um navegador e um emulador só.
+//! Outras cópias do fxpilot abertas no PC ficam de fora.
 
 use serde::Serialize;
 use std::collections::HashMap;
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::State;
 use windows::Win32::Foundation::{CloseHandle, FILETIME};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -14,8 +17,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
-/// O que o fxpilot abre para si: o emulador e os navegadores das janelas. O servidor, o banco e o FiveM não são dele.
-const HELPERS: [&str; 2] = ["node.exe", "msedgewebview2.exe"];
+/// O que o fxpilot abre para si: o emulador, as telas dele e os navegadores das janelas. O servidor, o banco e o
+/// FiveM não são dele.
+const HELPERS: [&str; 4] = ["node.exe", "msedgewebview2.exe", "fxpilot.exe", "fxpilot-ui.exe"];
 
 #[derive(Serialize)]
 pub struct Usage {
@@ -33,7 +37,8 @@ pub struct LastUsage(Mutex<Option<(Instant, HashMap<u32, u64>)>>);
 pub fn usage(last: State<LastUsage>) -> Result<Usage, String> {
     let mut times = HashMap::new();
     let mut memory = 0;
-    for pid in family(&processes().map_err(|e| e.to_string())?) {
+    let all = processes().map_err(|e| e.to_string())?;
+    for pid in family(&all, std::process::id(), daemon_pid()) {
         // Um processo pode sair no meio da conta.
         if let Some((time, bytes)) = measure(pid) {
             times.insert(pid, time);
@@ -71,9 +76,24 @@ fn processes() -> windows::core::Result<Vec<Process>> {
     Ok(found)
 }
 
-/// Os processos do fxpilot e os ajudantes que eles abriram, em qualquer profundidade.
-fn family(all: &[Process]) -> Vec<u32> {
-    let mut ours: Vec<u32> = all.iter().filter(|(_, _, name)| name.starts_with("fxpilot")).map(|(pid, ..)| *pid).collect();
+/// O pid que o daemon desta config anunciou em `~/.fxpilot/daemons/<porta>.json`. None se ele não responde.
+fn daemon_pid() -> Option<u32> {
+    let cfg: toml::Table = std::fs::read_to_string(crate::config_path().ok()?).ok()?.parse().ok()?;
+    let addr: SocketAddr = cfg.get("daemon")?.get("listen")?.as_str()?.parse().ok()?;
+    // O arquivo de um daemon que caiu fica para trás.
+    TcpStream::connect_timeout(&addr, Duration::from_millis(200)).ok()?;
+    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    let file = home.join(".fxpilot").join("daemons").join(format!("{}.json", addr.port()));
+    let info: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    info["pid"].as_u64()?.try_into().ok()
+}
+
+/// A janela, o daemon que ela usa e o que os dois abriram, em qualquer profundidade. O daemon entra à parte porque
+/// pode não ser filho dela: um agente ou o shell pode tê-lo aberto antes.
+fn family(all: &[Process], window: u32, daemon: Option<u32>) -> Vec<u32> {
+    let mut ours = vec![window];
+    // O pid anunciado pode já ser de outro programa.
+    ours.extend(daemon.filter(|d| *d != window && all.iter().any(|(pid, _, name)| pid == d && name.starts_with("fxpilot"))));
     let mut seen = 0;
     while seen < ours.len() {
         let parent = ours[seen];
@@ -109,4 +129,51 @@ fn memory(read: impl Fn(*mut PROCESS_MEMORY_COUNTERS, u32) -> bool) -> u64 {
     let mut basic = PROCESS_MEMORY_COUNTERS::default();
     read(&mut basic, size_of_val(&basic) as u32);
     basic.WorkingSetSize as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(list: &[(u32, u32, &str)]) -> Vec<Process> {
+        list.iter().map(|(pid, from, name)| (*pid, *from, name.to_string())).collect()
+    }
+
+    fn sorted(mut pids: Vec<u32>) -> Vec<u32> {
+        pids.sort();
+        pids
+    }
+
+    #[test]
+    fn so_conta_a_arvore_desta_janela() {
+        // Duas cópias abertas: a 10, com o daemon 20 aberto pelo shell, e a 110, com o daemon 120 que ela abriu.
+        let all = open(&[
+            (1, 0, "cmd.exe"),
+            (10, 1, "fxpilot-ui.exe"),
+            (11, 10, "msedgewebview2.exe"),
+            (12, 11, "msedgewebview2.exe"),
+            (20, 1, "fxpilot.exe"),
+            (21, 20, "node.exe"),
+            (22, 21, "fxpilot-ui.exe"),
+            (23, 22, "msedgewebview2.exe"),
+            (24, 20, "fxserver.exe"),
+            (25, 24, "node.exe"),
+            (26, 20, "mariadbd.exe"),
+            (110, 1, "fxpilot-ui.exe"),
+            (111, 110, "msedgewebview2.exe"),
+            (120, 110, "fxpilot.exe"),
+            (121, 120, "node.exe"),
+            (122, 121, "fxpilot-ui.exe"),
+        ]);
+        assert_eq!(sorted(family(&all, 10, Some(20))), [10, 11, 12, 20, 21, 22, 23]);
+        assert_eq!(sorted(family(&all, 110, Some(120))), [110, 111, 120, 121, 122]);
+        // Sem resposta do daemon, só a janela.
+        assert_eq!(sorted(family(&all, 10, None)), [10, 11, 12]);
+    }
+
+    #[test]
+    fn pid_reaproveitado_nao_entra_nem_faz_laco() {
+        let all = open(&[(10, 30, "fxpilot-ui.exe"), (20, 1, "chrome.exe"), (21, 20, "node.exe"), (30, 10, "node.exe")]);
+        assert_eq!(sorted(family(&all, 10, Some(20))), [10, 30]);
+    }
 }

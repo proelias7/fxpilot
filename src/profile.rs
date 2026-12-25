@@ -280,8 +280,8 @@ pub fn restore(cfg: &Config) {
 }
 
 /// Algum processo do FiveM (FiveM.exe, FiveM_bXXXX_GTAProcess.exe...) está de pé? None se não deu para saber.
-pub async fn fivem_running() -> Option<bool> {
-    crate::proc::process_running("fivem").await
+pub fn fivem_running() -> Option<bool> {
+    crate::proc::process_running("fivem")
 }
 
 /// Há algo a devolver (backup, marcador ou DLL desativada) de uma execução leve anterior?
@@ -295,8 +295,8 @@ pub fn pending(cfg: &Config) -> bool {
 
 /// Na partida do daemon: FiveM fechado = devolve o que uma queda deixou; FiveM aberto com pendência
 /// (daemon trocado de versão no meio da execução) = volta a vigiar o fechamento.
-pub async fn restore_if_closed(cfg: &Config) {
-    match fivem_running().await {
+pub fn restore_if_closed(cfg: &Config) {
+    match fivem_running() {
         Some(false) => restore(cfg),
         Some(true) if pending(cfg) => restore_when_closed(cfg),
         _ => {}
@@ -311,19 +311,19 @@ pub fn restore_when_closed(cfg: &Config) {
         // Até 3 min para o processo aparecer; se nunca aparecer, a abertura falhou.
         let mut seen = false;
         for _ in 0..60 {
-            if fivem_running().await == Some(true) {
+            if fivem_running() == Some(true) {
                 seen = true;
                 break;
             }
             sleep(Duration::from_secs(3)).await;
         }
         if seen {
-            while fivem_running().await != Some(false) {
+            while fivem_running() != Some(false) {
                 sleep(Duration::from_secs(3)).await;
             }
             // Folga para o FiveM terminar de gravar.
             sleep(Duration::from_secs(2)).await;
-        } else if fivem_running().await.is_none() {
+        } else if fivem_running().is_none() {
             return;
         }
         restore_paths(plugins.as_deref());

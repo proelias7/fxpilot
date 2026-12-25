@@ -420,7 +420,7 @@ impl Fxdev {
 
     #[tool(description = "Avalia JavaScript no contexto da NUI de uma resource e devolve o valor.")]
     async fn nui_eval(&self, Parameters(a): Parameters<NuiEvalArgs>) -> Result<CallToolResult, String> {
-        reply(self.player(a.env, a.player)?.cdp.eval(&a.resource, &a.code).await)
+        reply(self.player(a.env, a.player)?.nui_eval(&a.resource, &a.code).await)
     }
 
     #[tool(

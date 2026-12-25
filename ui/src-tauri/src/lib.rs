@@ -10,6 +10,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, RECT, WPARAM};
@@ -631,6 +632,8 @@ fn lock_actions(app: &AppHandle, player: Player, locked: bool) {
 
 /// Desenho em andamento, por cima de todas as telas do palco. Um de cada vez.
 struct DrawingState {
+    /// O lugar de cada tela na imagem, para a página.
+    places: Vec<DrawingView>,
     /// As telas congeladas e onde cada uma está agora.
     views: Vec<(Player, RECT)>,
     /// Imagem do palco ao abrir: largura e altura (u32 LE) seguidas dos pixels em RGBA.
@@ -675,6 +678,33 @@ fn around(views: &[(Player, RECT)]) -> Option<RECT> {
 
 #[derive(Default)]
 struct Drawing(Mutex<Option<DrawingState>>);
+
+/// A página da janela "draw" já escuta? O `Drawing` fica travado enquanto se lê ou se muda.
+#[derive(Default)]
+struct DrawReady(AtomicBool);
+
+/// Abre a janela de desenho, escondida, no primeiro desenho: quem não desenha não paga por ela.
+/// `async`: criar uma janela num comando síncrono trava no Windows.
+#[tauri::command]
+async fn open_draw(app: AppHandle) -> Result<(), String> {
+    if app.get_webview_window("draw").is_some() {
+        return Ok(());
+    }
+    let config = app.config().app.windows.iter().find(|w| w.label == "draw").ok_or("drawing window not configured")?;
+    let built = WebviewWindowBuilder::from_config(&app, config).and_then(|b| b.build());
+    built.map(|_| ()).map_err(|e| {
+        close_drawing(&app, DrawingEnded::default());
+        e.to_string()
+    })
+}
+
+/// A página do desenho já escuta: um desenho que começou antes dela é entregue agora.
+#[tauri::command]
+fn draw_ready(app: AppHandle, drawing: State<Drawing>, ready: State<DrawReady>) -> Result<(), String> {
+    let state = drawing.0.lock().unwrap();
+    ready.0.store(true, Ordering::Relaxed);
+    state.as_ref().map_or(Ok(()), |d| app.emit_to("draw", "draw-open", &d.places)).map_err(|e| e.to_string())
+}
 
 /// Copia da tela o retângulo dado (pixels físicos). Pega o game como o usuário o vê, com a NUI.
 unsafe fn capture(rect: &RECT) -> Result<Vec<u8>, String> {
@@ -748,10 +778,10 @@ fn place_overlays(window: &WebviewWindow, player: Player, game: HWND, rect: &Rec
     place_actions(window.app_handle(), player, game, &r);
 }
 
-/// Começa um desenho: congela a imagem de todas as telas do palco e avisa a janela "draw", que aparece
+/// Começa um desenho: congela a imagem de todas as telas do palco e avisa a janela "draw" (ver `open_draw`), que aparece
 /// (`show_drawing`) depois de pintar essa imagem.
 #[tauri::command]
-fn start_drawing(window: WebviewWindow, drawing: State<Drawing>) -> Result<(), String> {
+fn start_drawing(window: WebviewWindow, drawing: State<Drawing>, ready: State<DrawReady>) -> Result<(), String> {
     let app = window.app_handle();
     let views = views_on_stage(app);
     let area = around(&views).ok_or("no player is on the preview yet")?;
@@ -786,8 +816,11 @@ fn start_drawing(window: WebviewWindow, drawing: State<Drawing>) -> Result<(), S
             height: r.bottom - r.top,
         })
         .collect();
-    *state = Some(DrawingState { views, frame });
-    app.emit("draw-started", places).map_err(|e| e.to_string())
+    if ready.0.load(Ordering::Relaxed) {
+        app.emit_to("draw", "draw-open", &places).map_err(|e| e.to_string())?;
+    }
+    *state = Some(DrawingState { places, views, frame });
+    app.emit("draw-started", ()).map_err(|e| e.to_string())
 }
 
 /// A imagem congelada, em bytes crus (o JSON seria lento para uma tela inteira).
@@ -988,6 +1021,7 @@ pub fn run() {
         .manage(Dock::new())
         .manage(Preview::new())
         .manage(Drawing::default())
+        .manage(DrawReady::default())
         .manage(Screens::default())
         .manage(ActionsReady::default())
         .manage(usage::LastUsage::default())
@@ -1012,6 +1046,8 @@ pub fn run() {
             control_game,
             open_actions,
             actions_ready,
+            open_draw,
+            draw_ready,
             start_drawing,
             drawing_frame,
             show_drawing,

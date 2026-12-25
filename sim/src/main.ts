@@ -4,10 +4,12 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { isMainThread } from 'node:worker_threads'
 
 import { work } from './aside.ts'
-import { Screen, UNWATCHED } from './browser.ts'
+import { Screen, silent, UNWATCHED } from './browser.ts'
+import { Feed } from './feed.ts'
 import { type Assets, type Client, Simulator, type SimulatorOptions } from './simulator.ts'
+import { Stage } from './stage.ts'
 import { Browser, closeLeftover } from './window.ts'
-import { Wire } from './wire.ts'
+import { absent, Wire } from './wire.ts'
 
 /** O que o fxpilot manda pela entrada padrão, numa linha de JSON. */
 interface Settings extends Omit<SimulatorOptions, 'port'> {
@@ -26,6 +28,8 @@ interface Settings extends Omit<SimulatorOptions, 'port'> {
   readonly work: string
   /** O player que vai entrar assim que o servidor subir. */
   readonly joining?: number
+  /** A janela do fxpilot está aberta, e vai mostrar quem entrar. */
+  readonly watched: boolean
 }
 
 const module = (name: string) => WebAssembly.compile(readFileSync(new URL(name, import.meta.url)))
@@ -69,7 +73,8 @@ const browser = new Browser({
   profile: join(settings.work, 'browser'),
   warn: (text) => warn(text),
 })
-if (settings.joining !== undefined) await browser.prepare(settings.joining)
+let expected = settings.watched ? settings.joining : undefined
+if (expected !== undefined) await browser.prepare(expected)
 const simulator = await Simulator.start({ ...settings, port: Number(port) }, assets).catch(async (error: unknown) => {
   // Sem servidor ninguém entra: a janela que já estava abrindo não pode sobrar.
   await Promise.race([browser.close(), sleep(3000)])
@@ -77,7 +82,7 @@ const simulator = await Simulator.start({ ...settings, port: Number(port) }, ass
 })
 warn = (text) => void simulator.notes.push({ channel: 'screen', text })
 early.forEach(warn)
-const screens = new Map<number, Screen>()
+const stages = new Map<number, Stage>()
 /** Quando a janela do fxpilot perguntou por cada player, mesmo antes de ele ter uma tela. */
 const asked = new Map<number, number>()
 /** Conexões em curso: dois pedidos ao mesmo tempo entram uma vez só. */
@@ -85,46 +90,53 @@ const joining = new Map<number, Promise<unknown>>()
 
 async function enter(player: number): Promise<unknown> {
   if (!(player >= 1 && player <= settings.players)) throw new Error(`player inválido: ${player}`)
-  if (simulator.clients.has(player) && screens.has(player)) return { ok: true, already: true }
+  if (simulator.clients.has(player) && stages.has(player)) return { ok: true, already: true }
   const started = performance.now()
-  const opening: Promise<Screen>[] = []
-  const open = (client: Client) => {
-    const screen = Screen.open(simulator, client, browser, {
-      player,
-      map: { url: `http://${settings.daemon}`, token: settings.token },
-      onLost: () => {
-        simulator.notes.push({ channel: 'screen', text: `the screen of player ${player} closed, so the player left` })
-        leave(player)
+  let first: Promise<Screen> | undefined
+  const arrive = (client: Client) => {
+    const feed = new Feed(client, silent)
+    const stage = new Stage(
+      client,
+      feed,
+      async () => {
+        const screen = await Screen.open(simulator, client, browser, {
+          player,
+          map: { url: `http://${settings.daemon}`, token: settings.token },
+          feed,
+          onLost: () => {
+            simulator.notes.push({ channel: 'screen', text: `the screen of player ${player} closed, so the player left` })
+            leave(player)
+          },
+        })
+        if (watched(player)) screen.look()
+        return screen
       },
-    })
-    // Pode falhar antes de o player terminar de entrar: sem quem a ouça, a falha derrubaria o simulador.
-    screen.then((opened) => {
-      // Já no palco, com a loading screen, enquanto o player entra.
-      screens.set(player, opened)
-      if (performance.now() - (asked.get(player) ?? -Infinity) < UNWATCHED) opened.look()
-    }, () => {})
-    opening.push(screen)
+      warn,
+    )
+    // Já no palco, com a loading screen, enquanto o player entra. Uma falha é contada no fim da entrada.
+    stages.set(player, stage)
+    if (watched(player) || expected === player || simulator.pages || client.loading.url !== undefined) first = stage.screen()
+    first?.catch(() => {})
   }
   try {
-    await simulator.connect(player, open, async () => (await opening[0])!.load())
+    await simulator.connect(player, arrive, async () => (await first)?.load())
+    // Sem a tela que alguém espera não há player: a próxima tentativa começa do zero.
+    await (await first)?.ready()
+    if (expected === player) expected = undefined
   } catch (error) {
     // Quem não entrou não fica com o navegador aberto.
-    await opening[0]?.then((screen) => screen.close(), () => {})
-    screens.delete(player)
+    leave(player)
     throw error
   }
-  const screen = await opening[0]!.catch((error: unknown) => {
-    // Sem tela não há player: a próxima tentativa começa do zero.
-    simulator.disconnect(player)
-    throw error
-  })
-  await screen.ready()
   return { ok: true, ms: Math.round(performance.now() - started) }
 }
 
+/** A janela do fxpilot perguntou há pouco pela tela deste player. */
+const watched = (player: number) => performance.now() - (asked.get(player) ?? -Infinity) < UNWATCHED
+
 function leave(player: number): unknown {
-  void screens.get(player)?.close()
-  screens.delete(player)
+  void stages.get(player)?.close()
+  stages.delete(player)
   return { ok: simulator.disconnect(player) }
 }
 
@@ -133,7 +145,7 @@ let stopping = false
 function shutdown(): void {
   if (stopping) return
   stopping = true
-  const closed = Promise.all([browser.close(), ...[...screens.values()].map((screen) => screen.close())])
+  const closed = Promise.all([browser.close(), ...[...stages.values()].map((stage) => stage.close())])
   simulator.stop()
   wire.close()
   void Promise.race([closed, sleep(3000)]).then(() => process.exit(0))
@@ -161,10 +173,15 @@ const wire = new Wire(
       return joined
     },
     disconnect: leave,
-    screen: (player) => screens.get(player),
+    screen: (player) => stages.get(player)?.screen() ?? Promise.reject(new Error(absent(player))),
+    opened: (player) => {
+      const stage = stages.get(player)
+      if (stage === undefined) throw new Error(absent(player))
+      return stage.open
+    },
     look: (player) => {
       asked.set(player, performance.now())
-      return screens.get(player)?.look()
+      return stages.get(player)?.look()
     },
     shutdown,
   },

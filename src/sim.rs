@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -101,15 +101,21 @@ fn extract(home: &Path) -> Result<PathBuf> {
 pub struct Simulator {
     cfg: Arc<Config>,
     child: Mutex<Option<Child>>,
+    bridge: OnceLock<Bridge>,
 }
 
 impl Simulator {
     pub fn new(cfg: Arc<Config>) -> Self {
-        Self { cfg, child: Mutex::new(None) }
+        Self { cfg, child: Mutex::new(None), bridge: OnceLock::new() }
     }
 
-    fn bridge(&self) -> Result<Bridge> {
-        Bridge::new(Arc::new(self.cfg.simulated()))
+    /// Uma só: a janela pergunta pela tela várias vezes por segundo, e um cliente HTTP novo a cada vez abriria outra
+    /// conexão.
+    fn bridge(&self) -> Result<&Bridge> {
+        if self.bridge.get().is_none() {
+            let _ = self.bridge.set(Bridge::new(Arc::new(self.cfg.simulated()))?);
+        }
+        Ok(self.bridge.get().unwrap())
     }
 
     pub async fn status(&self) -> Value {
@@ -158,7 +164,7 @@ impl Simulator {
         self.bridge()?.sim("disconnect", &json!({ "player": player.number() })).await
     }
 
-    fn settings(&self, seed: &Seed, joining: Option<Player>) -> Result<Value> {
+    fn settings(&self, seed: &Seed, joining: Option<Player>, watched: bool) -> Result<Value> {
         let cfg = &self.cfg;
         let bridge: Map<String, Value> = FILES.iter().map(|(name, text)| (name.to_string(), json!(text))).collect();
         Ok(json!({
@@ -183,11 +189,13 @@ impl Simulator {
             "daemon": cfg.daemon.listen,
             "work": cfg.dir.join(".sim"),
             "joining": joining.map(Player::number),
+            "watched": watched,
         }))
     }
 
-    /// `joining`: quem vai entrar assim que ele subir; a janela dele já vai abrindo.
-    pub async fn start(&self, seed: Seed, joining: Option<Player>) -> Result<String> {
+    /// `joining`: quem vai entrar assim que ele subir; com a do fxpilot aberta (`watched`), a
+    /// dele já vai abrindo.
+    pub async fn start(&self, seed: Seed, joining: Option<Player>, watched: bool) -> Result<String> {
         let mut guard = self.child.lock().await;
         if port_open(&self.cfg.sim.listen).await {
             return Ok("o emulador já estava rodando".into());
@@ -198,6 +206,8 @@ impl Simulator {
         let mut child = Command::new(&self.cfg.sim.node)
             // Um servidor grande passa do limite padrão de memória do Node.
             .arg("--max-old-space-size=6144")
+            // A área dos objetos novos ia a 64 MB e ficava lá: no ecco com 2 players, o motor gastava uns 95 MB a mais.
+            .arg("--max-semi-space-size=8")
             .arg(&script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -208,7 +218,7 @@ impl Simulator {
             .spawn()
             .with_context(|| format!("não rodei {}: o emulador precisa do Node 22 ou mais novo (sim.node)", self.cfg.sim.node.display()))?;
         tie(&child);
-        child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings(&seed, joining)?).as_bytes()).await?;
+        child.stdin.as_mut().unwrap().write_all(format!("{}\n", self.settings(&seed, joining, watched)?).as_bytes()).await?;
         let mut line = String::new();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let read = timeout(START, out.read_line(&mut line)).await;
