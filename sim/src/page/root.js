@@ -61,15 +61,21 @@ let zoom = CLOSEST
 let ratio = 1
 let world
 let plan
-/** O mundo como veio, para não desenhar de novo o que não mudou. */
+/** O mundo como veio, e quantas vezes ele mudou, para não desenhar de novo o que está igual. */
 let last = ''
+let news = 0
 let painted = ''
 let repaints = 0
 let watched = false
 let shooting = false
 /** Muda quando chega um quadro do mapa, a forma de um objeto ou uma textura. */
 let version = 0
-const arrived = () => version++
+const arrived = () => {
+  version++
+  stir()
+}
+/** Acorda a volta de `watch`, que com tudo parado dorme até o mundo mudar: algo daqui mudou o que se vê. */
+let stir = () => {}
 
 /** Se o que se vê é o mapa: o do menu de pausa do jogo ou o que a janela do fxpilot escolheu. */
 const onMap = () => world?.paused || !view.follow
@@ -238,11 +244,17 @@ async function uncover() {
 
 const tile = (x, y, z) => cityTile(x, y, z, arrived)
 
-/** Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. */
-async function read(camera) {
+/**
+ * Lê o mundo como se vê pela câmera ou, com o norte para cima, no mapa. `turn`: para a volta de `watch`, que recebe vazio
+ * o que está igual ao da volta anterior; em 'still', o emulador só responde quando mudar.
+ */
+async function read(camera, turn = '') {
   const known = plan ? `&known=${plan.at.join()}` : ''
   const paused = world?.paused ?? false
-  last = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${known}${camera ? '' : '&above'}`)).text()
+  const text = await (await fetch(`world.json?scale=${zoom.toFixed(2)}${known}${camera ? '' : '&above'}${turn && `&turn=${turn}`}`)).text()
+  if (text === '' || text === last) return
+  last = text
+  news++
   world = JSON.parse(last)
   // As paredes só vêm de novo quando o player se afasta delas.
   world.plan = plan = world.plan ?? plan
@@ -258,7 +270,7 @@ function paint(shot) {
   const filmed = !world.paused && (shot || view.follow)
   // Um marker que gira ou balança anda sozinho, sem o mundo mudar.
   const beat = filmed && world.drawn.markers.some(moves) ? performance.now() : 0
-  const key = [last, version, beat, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
+  const key = [news, version, beat, canvas.width, canvas.height, shot, zoom, ratio, filmed, center?.x, center?.y, view.interfaces].join()
   repaints = key === painted ? repaints + 1 : 0
   painted = key
   if (!shot && repaints > 0) return
@@ -283,17 +295,34 @@ function setPace() {
   window.__pace = 1000 / (watched ? limit : UNSEEN)
 }
 
+/** O número da volta que vale: parada e retomada logo, a de antes pode ainda estar esperando o mundo. */
+let rounds = 0
+
 async function watch(on) {
   if (watched === on) return
   watched = on
   setPace()
-  while (watched) {
+  const round = ++rounds
+  // O que ficou desenhado pode ser de antes de alguém sair.
+  repaints = 0
+  let reading
+  while (watched && round === rounds) {
+    if (repaints > STILL && !covered() && !shooting) {
+      const stirred = new Promise((done) => (stir = done))
+      reading ??= read(!onMap(), 'still').catch(() => wait(500)).finally(() => {
+        reading = undefined
+        stir()
+      })
+      await stirred
+      if (watched && !shooting) paint(false)
+      continue
+    }
     // A vez do próximo já conta enquanto o mundo vem do emulador: um depois do outro, eles não passariam de 60.
     const next = nextFrame()
     if (covered()) await wait(100)
     else if (!shooting) {
       try {
-        await read(!onMap())
+        await read(!onMap(), 'now')
         if (!shooting) paint(false)
       } catch (error) {
         // O simulador está saindo.
@@ -301,7 +330,6 @@ async function watch(on) {
         await wait(500)
       }
     }
-    if (repaints > STILL) await wait(20)
     await next
     turns++
   }
@@ -330,6 +358,7 @@ function change({ interfaces, follow, city, ratio: scale, console: opened, meter
     ;({ scale: zoom, ...center } = wholeCity(WIDTH, HEIGHT))
   }
   document.body.classList.toggle('bare', !view.interfaces)
+  stir()
   tell({ type: 'view', view })
 }
 
@@ -351,10 +380,13 @@ async function measure(news) {
     const start = performance.now()
     turns = 0
     let ticks = 0
-    for (; performance.now() - start < 1000; ticks++) await nextFrame()
+    // Contar pede todos os quadros ao navegador: com tudo parado basta uma amostra.
+    const still = repaints > STILL
+    for (; performance.now() - start < (still ? 250 : 1000); ticks++) await nextFrame()
     // Parado, ou com a loading screen, o mundo não é desenhado: vale o ritmo da página, que é o das interfaces.
     const drawn = repaints > STILL || covered() || !watched ? ticks : Math.min(ticks, turns)
     show(Math.round((drawn * 1000) / (performance.now() - start)))
+    if (still) await wait(1750)
   }
   meter.hidden = true
 }
@@ -395,12 +427,14 @@ canvas.addEventListener('pointermove', ({ buttons, movementX, movementY }) => {
     x: clamp(x - movementX / (zoom * fit), EDGE.left, EDGE.right),
     y: clamp(y + movementY / (zoom * fit), EDGE.bottom, EDGE.top),
   }
+  stir()
 })
 canvas.addEventListener('wheel', (event) => {
   event.preventDefault()
   if (!onMap()) return tell({ type: 'look', right: 0, down: 0, zoom: Math.exp(event.deltaY / 800) })
   // De longe, até a ilha inteira caber.
   zoom = clamp(zoom * Math.exp(-event.deltaY / 500), wholeCity(WIDTH, HEIGHT).scale, CLOSEST)
+  stir()
 }, { passive: false })
 // Aqui a tecla é do jogo: a barra não rola, e o Tab não passa para a NUI de ninguém. O Alt+F4 é do Windows.
 addEventListener('keydown', (event) => event.altKey || typing() || event.preventDefault())

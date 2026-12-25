@@ -228,6 +228,11 @@ impl Cdp {
         Ok(c)
     }
 
+    /// Se já há uma conexão com a página.
+    pub async fn connected(&self) -> bool {
+        self.conn.lock().await.as_ref().is_some_and(|c| c.alive.load(Ordering::Relaxed))
+    }
+
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
         self.conn().await?.call(method, params).await
     }

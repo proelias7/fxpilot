@@ -187,13 +187,14 @@ impl Supervisor {
     }
 
     /// Sobe o simulador com uma cópia nova do banco real.
-    pub async fn start_sim(&self, joining: Option<Player>) -> Result<String> {
+    /// `watched`: a janela do fxpilot está aberta, e vai mostrar quem entrar.
+    pub async fn start_sim(&self, joining: Option<Player>, watched: bool) -> Result<String> {
         // Um pedido por vez: dois ao mesmo tempo fariam a cópia duas vezes e um pararia o banco do outro.
         let _starting = self.sim_starting.lock().await;
         if port_open(&self.cfg.sim.listen).await {
-            return self.sim.start(Seed::default(), joining).await;
+            return self.sim.start(Seed::default(), joining, watched).await;
         }
-        self.sim.start(self.seed().await?, joining).await
+        self.sim.start(self.seed().await?, joining, watched).await
     }
 
     /// O que enche o banco simulado: o snapshot de `sim.seed` ou, sem ele, uma cópia do banco real, que só é
@@ -356,7 +357,7 @@ impl Supervisor {
                 done.push(self.sim.stop().await?.into());
             }
             if start {
-                done.push(self.start_sim(None).await?);
+                done.push(self.start_sim(None, false).await?);
             }
             return Ok(json!({ "done": done, "status": { "sim": self.sim.status().await } }));
         }

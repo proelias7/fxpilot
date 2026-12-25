@@ -26,6 +26,7 @@ import { findMask } from './geometry/textures.ts'
 import { carryColors, type Entry, Log } from './log.ts'
 import { props } from './props.ts'
 import { Tables } from './tables.ts'
+import { BRIDGE } from './feed.ts'
 import { Loading } from './game/loading.ts'
 import { ServerNatives } from './game/server.ts'
 import { learnWeapons } from './game/weapons.ts'
@@ -348,6 +349,11 @@ export class Simulator {
   /** Resources no ar (e, com `starting`, as que estão subindo), com a pasta delas no disco. */
   #started(starting = false): { name: string; path: string }[] {
     return this.#placed([...this.engine.server.resources].filter(({ state }) => state === 'started' || (starting && state === 'starting')))
+  }
+
+  /** Se alguma resource no ar abre uma página na tela de quem entra. */
+  get pages(): boolean {
+    return [...this.engine.server.resources].some((resource) => resource.state === 'started' && resource.name !== BRIDGE && resource.entries('ui_page').length > 0)
   }
 
   /** Resources com o caminho delas no disco. */
