@@ -1118,6 +1118,14 @@ await test('o que uma resource traz só entra no jogo com ela iniciada, e sai qu
   await lua('Wait(500)')
   equal(await colors('pacote-iniciado', ...points, shirt), ['vermelho', 'azul', 'vermelho'])
   equal(await worn(), [11])
+  // A peça que ninguém veste mais sai da memória da tela, mesmo que caiba, e volta quando a vestem.
+  const clothed = async () => (await held()).filter((model) => String(model).startsWith('wear/')).length
+  equal(await clothed(), 1)
+  await lua('SetPedComponentVariation(_G.Manequim, 11, 7, 0, 0)')
+  for (let i = 0; i < 90 && (await clothed()) > 0; i++) await pause(500)
+  equal(await clothed(), 0)
+  await lua('SetPedComponentVariation(_G.Manequim, 11, 15, 0, 0) Wait(500)')
+  equal(await colors('pacote-de-volta', shirt), ['vermelho'])
   equal((await known()).slice(1), [4, 7, true, 7])
   const loaded = await held()
   equal(['caixote', 'tapume'].map((name) => loaded.some((model) => model.startsWith(`${joaat(name)}-`))), [true, true])

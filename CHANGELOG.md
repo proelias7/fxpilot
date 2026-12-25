@@ -113,6 +113,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). 
 
 ### Corrigido
 
+- Emulator: a roupa que ninguém veste mais sai da memória em até meio minuto, para quem passa por um menu de roupas inteiro.
+- Emulator: quem ainda não tem o personagem escolhido, ou usa um ped sem modelo em arquivo, aparece com o corpo exportado do GTA, e não com o boneco.
 - Emulator: os logs de Server, Client e NUI e as notas não citam mais o nome do motor nem chamam o fxpilot de emulador; onde o motor escrevia o próprio nome (mensagens, rastros de erro e nomes internos), agora é `fxpilot`.
 - Emulador: o noclip funciona como no jogo: quem o script esconde some de verdade (na tela dos outros players também), a câmera atravessa as paredes e acompanha qualquer velocidade, o W e o S andam igual e o chão fica parado lá embaixo.
 - Emulador: players perto um do outro pisam sempre no mesmo chão, também quando um é teleportado na altura dos pés do outro, e desligar o noclip no ar cai no chão que se vê.

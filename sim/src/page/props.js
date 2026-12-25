@@ -173,6 +173,13 @@ let cleaning
 /** Quem não aparece desde este instante não fica guardado. */
 let stale = 0
 let dropping
+/** A roupa que ninguém veste há este tempo, em ms, sai da memória mesmo que caiba: quem passa por um menu inteiro não a enche. */
+const WORN_FOR = 10_000
+/** De quanto em quanto tempo, em ms, se procura essa roupa, só enquanto há peça nova. */
+const SORTING = 20_000
+/** Como `stale`, só para as roupas. */
+let shed = 0
+let sorting
 
 /** Prepara a placa na primeira vez; null se o navegador não a tem. */
 function start() {
@@ -235,6 +242,7 @@ export function shapeOf(model, arrived, plain = false) {
     shape = { model, state: 'loading', dicts: [], parts: [], paints: [], bytes: 0, used: performance.now(), kept: false, dressed: false }
     shapes.set(model, shape)
     void fetchShape(model, shape, arrived, plain).then(arrived)
+    if (isWorn(model)) sortClothes(arrived)
   }
   shape.used = performance.now()
   if (shape.state !== 'ready') return undefined
@@ -265,6 +273,23 @@ export function dropUnseen(arrived) {
     clean()
     arrived()
   }, 1000)
+}
+
+const isWorn = (model) => typeof model === 'string' && model.startsWith('wear/')
+
+/** Daqui a pouco, solta as roupas que ninguém veste mais. */
+function sortClothes(arrived) {
+  sorting ??= setTimeout(() => {
+    const now = performance.now()
+    // As que estão à vista precisam aparecer uma vez para ficar, como em `dropUnseen`.
+    arrived()
+    setTimeout(() => {
+      shed = now - WORN_FOR
+      clean()
+      sorting = undefined
+      if ([...shapes].some(([model, { used }]) => isWorn(model) && used < now)) sortClothes(arrived)
+    }, 1000)
+  }, SORTING)
 }
 
 /** Tira da placa as texturas de tudo; quem ainda as quer pede de novo. */
@@ -517,9 +542,9 @@ function clean() {
   const loose = [...shapes].filter(([, { kept, state }]) => !kept && state === 'ready').sort(([, a], [, b]) => a.used - b.used)
   let total = loose.reduce((sum, [model]) => sum + weightOf(model), 0)
   for (const [model, shape] of loose) {
-    const unseen = shape.used < stale
-    if (!unseen && total <= BUDGET) return
-    if (!unseen && now - shape.used < (total > BUDGET + SPARE ? 1000 : HOLD)) break
+    const unseen = shape.used < stale || (isWorn(model) && shape.used < shed)
+    if (!unseen && total <= BUDGET) continue
+    if (!unseen && now - shape.used < (total > BUDGET + SPARE ? 1000 : HOLD)) continue
     total -= weightOf(model)
     for (const { array, buffers } of shape.parts) {
       gl.deleteVertexArray(array)
