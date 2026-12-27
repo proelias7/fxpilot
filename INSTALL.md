@@ -83,4 +83,6 @@ Open the server and FiveM only through fxpilot. Never start `FiveM.exe`, a `five
 - **The executable disappears, or is blocked:** the antivirus may have quarantined it, because it is unsigned. With the user's permission, add its folder to the exclusions, in an **administrator** PowerShell: `Add-MpPreference -ExclusionPath "$env:USERPROFILE\.fxpilot\bin"`. With another antivirus, ask the user to add it by hand.
 - **No Git, or `npx` cannot download:** get the zip from the [latest release](https://github.com/proelias7/fxpilot/releases/latest), extract it, create the [`fxpilot.toml`](docs/configuration.md) next to the executables and [register it by hand](docs/agents.md#register-by-hand).
 
+- **Claude Code says the plugin's marketplace was not updated, because the address may belong to somebody else:** the repository was recreated in version 0.2.0. A plugin installed before that keeps working, but has to be added again once: `claude plugin marketplace remove fxpilot`, then `claude plugin marketplace add proelias7/fxpilot` and `claude plugin install fxpilot@fxpilot`.
+
 Updates are automatic. To turn them off or uninstall, see [Configuration](docs/configuration.md#updates).
