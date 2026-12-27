@@ -1,0 +1,82 @@
+# Modelo de configuração do fxpilot. Copie para fxpilot.toml (ignorado pelo git).
+# O modo Emulator, o padrão, só precisa de server.dir: troque o <...> abaixo pela pasta do seu servidor, ou apague a
+# linha para usar o servidor básico embutido.
+# O resto tem padrão. O que está em "Só para o modo Game" fica comentado, com o valor padrão: descomente para mudar.
+# Use barras normais (/) nos caminhos.
+
+[server]
+# Pasta do servidor (a que tem o cfg e resources/). Sem ela, o Emulator roda o servidor básico embutido.
+dir = "<PASTA_DO_SERVIDOR>"          # ex.: D:/fivem/meu-servidor
+# cfg que dá ensure nas resources, relativo a dir. No modo Game é o do +exec, e dele saem o rcon_password
+# e a conexão do banco.
+cfg = "server.cfg"
+
+# Só para o modo Game (FXServer):
+# Executável e argumentos, relativos a dir. O Emulator também lê os +set e +exec de args; com outro cfg, mude os dois.
+# exe = "artifacts/FXServer.exe"
+# args = ["+set", "onesync", "on", "+exec", "server.cfg"]
+# Endereço do servidor (HTTP e RCON).
+# endpoint = "127.0.0.1:30120"
+# Onde instalar a resource agent_bridge, relativo a dir. Precisa estar dentro de resources/.
+# bridge_dir = "resources/[local]"
+
+# Só para o modo Game (banco). Serve também para o Emulator copiar o seu banco (com o mysql_connection_string
+# no cfg); sem banco na máquina, o Emulator começa com um vazio, mais as tabelas dos .sql das resources.
+# [db]
+# true: o fxpilot baixa um MariaDB portátil para mariadb/ (ao lado deste arquivo), cria o banco e o
+# usuário do mysql_connection_string e cuida dele sozinho. Use uma porta livre no connection string (ex.: 3307).
+# false: usa o MariaDB/MySQL já instalado na máquina, em bin_dir.
+# embedded = false
+# Versão do MariaDB embutido (archive.mariadb.org). Só vale com embedded = true.
+# version = "11.8.3"
+# Só com embedded = false: pasta com mysqld, mysqladmin, mysqldump e mysql.
+# bin_dir = "C:/Program Files/MariaDB 11.4/bin"
+# Argumentos extras do mysqld quando o fxpilot sobe o banco.
+# args = []
+# heidisql.exe do botão "Banco de Dados". Sem isso: o instalado em Program Files ou o portátil baixado em heidisql/.
+# editor = "C:/Program Files/HeidiSQL/heidisql.exe"
+
+# Só para o modo Game (FiveM).
+# [client]
+# Padrão: %LOCALAPPDATA%/FiveM/FiveM.exe. Para outro lugar, o caminho por extenso.
+# exe = "C:/Users/voce/AppData/Local/FiveM/FiveM.exe"
+# DevTools da NUI do FiveM.
+# devtools = "127.0.0.1:13172"
+# DevTools do player 2 (FiveM.exe -cl2), para testar multiplayer. Os dois usam a mesma porta: o primeiro
+# FiveM fica com o IPv4 e o segundo com o IPv6. Sem isso: [::1] na porta de devtools.
+# devtools2 = "[::1]:13172"
+# Abre a interface do fxpilot (fxpilot-ui.exe) junto quando o fxpilot abre o FiveM (game_connect e env_control).
+# open_ui = true
+# Perfil gráfico leve (qualidade mínima, janela pequena) só para o FiveM aberto pelo fxpilot.
+# Seu gta5_settings.xml é salvo antes e restaurado quando o FiveM fecha.
+# [client.light]
+# enabled = true    # false = o FiveM abre com as suas configurações
+# width = 1280
+# height = 720
+# disable_reshade = true  # renomeia as DLLs do ReShade em FiveM.app/plugins (*.fxpilot-off) enquanto o perfil leve estiver ativo
+
+[daemon]
+# API local do supervisor (status, start/stop, logs). Usada pelo MCP e pela interface.
+listen = "127.0.0.1:30125"
+
+# Emulador (modo Emulator, o padrão das tools): roda as resources sem FiveM, FXServer nem MariaDB. Tudo aqui é opcional.
+# [sim]
+# listen = "127.0.0.1:30140"      # servidor emulado
+# devtools = "127.0.0.1:13182"    # as telas de todos os players
+# resources = ["vrp", "painel"]   # só estas e as dependências delas; vazio = as do cfg do servidor
+# seed = "nome"                   # snapshot (db_snapshot) fixo; sem ele, uma cópia nova do banco real a cada início
+# create_tables = true            # cria só no emulador as tabelas que os scripts usam e o banco não tem (db_tables)
+# identifiers = ["license:...", "steam:..."]   # quem é o player 1; sem isso, quem entrou por último no servidor de verdade. Os players 2 a 4 são sempre contas novas
+# http = false                    # true deixa os scripts fazerem pedidos HTTP de verdade (webhooks, APIs)
+# map = true                      # lê a colisão dos mapas das resources
+# peds = "C:/Users/voce/.fxpilot/peds"   # os corpos mp_m_freemode_01 e mp_f_freemode_01 exportados do seu GTA V; sem isso, ~/.fxpilot/peds
+# vehicles = "C:/Users/voce/.fxpilot/vehicles"   # os veículos do jogo (.yft, .ytd e metas) exportados do seu GTA V; sem isso, ~/.fxpilot/vehicles
+# sounds = "C:/Users/voce/.fxpilot/sounds"   # os sons dos veículos do jogo (.awc e .rel) exportados do seu GTA V; sem isso, ~/.fxpilot/sounds
+# weapons = "C:/Users/voce/.fxpilot/weapons"   # as armas do jogo (.ydr, .ytd e metas) exportadas do seu GTA V; sem isso, ~/.fxpilot/weapons
+# node = "node"                   # Node 24.16 ou mais novo
+# browser = "C:/Program Files/Google/Chrome/Application/chrome.exe"   # sem janela, só se o fxpilot-ui.exe não abrir; sem isso, dá erro em vez de abrir o seu Edge
+
+# Atualização automática pelo release mais novo do GitHub (vale na próxima abertura). Também dá para
+# desligar com a variável de ambiente FXPILOT_NO_UPDATE=1.
+# [update]
+# auto = false

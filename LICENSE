@@ -1,0 +1,43 @@
+fxpilot Terms of Use
+
+Copyright (c) 2026 proelias7. All rights reserved.
+
+These terms cover fxpilot 0.2.0 and later: the programs, the installer, the
+plugins, the website and the documentation ("fxpilot"). By using fxpilot you
+accept them.
+
+1. You may use it for free. You may download, install and run fxpilot on any
+   number of your computers, for personal or commercial work. That includes
+   making scripts you sell and working on a server that earns money.
+
+2. What you make is yours. These terms claim no rights over your scripts,
+   resources, servers or anything else you create or test with fxpilot.
+
+3. You may not:
+   - sell, rent or sublicense fxpilot;
+   - redistribute it, whole or in part, changed or not. Share a link to
+     https://github.com/proelias7/fxpilot instead;
+   - copy or adapt its code, interface or data to make another product;
+   - remove its copyright or license notices.
+
+   Your agent and your tools may keep the copies they need to install, update,
+   back up and run fxpilot for you.
+
+4. Third-party software. fxpilot includes software made by others, under the
+   licenses in THIRD_PARTY_NOTICES.md. Those licenses apply to that software,
+   and nothing here limits the rights they give you.
+
+5. Earlier versions. fxpilot 0.1.x was released under the MIT License and stays
+   under it. These terms do not change the rights you already have over those
+   versions.
+
+6. Ending. Your permission ends if you break these terms. Rights the law gives
+   you that cannot be waived still apply.
+
+7. No warranty. FXPILOT IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED. TO THE EXTENT THE LAW ALLOWS, THE AUTHOR IS NOT LIABLE
+   FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM FXPILOT OR ITS USE.
+
+fxpilot is not affiliated with Cfx.re, Rockstar Games or Take-Two Interactive.
+
+For any other use, ask first: https://github.com/proelias7/fxpilot/issues
