@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "fxpilot": {
+      "type": "stdio",
+      "command": "cmd",
+      "args": ["/d", "/c", "call", "${CLAUDE_PLUGIN_ROOT}\\scripts\\mcp.cmd"]
+    }
+  }
+}
